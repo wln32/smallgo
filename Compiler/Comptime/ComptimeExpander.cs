@@ -166,6 +166,19 @@ public sealed class ComptimeExpander {
             case ClassLitExpr cl:
                 foreach (var init in cl.Inits) init.Value = RewriteExpr(init.Value);
                 return cl;
+            case IndexExpr idx:
+                idx.Target = RewriteExpr(idx.Target);
+                idx.Index = RewriteExpr(idx.Index);
+                return idx;
+            case ListLitExpr listLit:
+                for (int i = 0; i < listLit.Items.Count; i++) listLit.Items[i] = RewriteExpr(listLit.Items[i]);
+                return listLit;
+            case MapLitExpr mapLit:
+                foreach (var entry in mapLit.Entries) {
+                    entry.Key = RewriteExpr(entry.Key);
+                    entry.Value = RewriteExpr(entry.Value);
+                }
+                return mapLit;
             default:
                 return expr;
         }

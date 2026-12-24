@@ -1,0 +1,4 @@
+public func main() {
+    xs := List[int64]{1, "two"}
+    println(len(xs))
+}

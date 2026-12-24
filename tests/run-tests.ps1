@@ -124,7 +124,8 @@ foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'errors\*.sg') | Sort-O
     }
     $missing = @()
     foreach ($needle in (Get-Content $errFile | Where-Object { $_.Trim() -ne '' })) {
-        if ($lastStderr -notlike "*$($needle.Trim())*") { $missing += $needle.Trim() }
+        # plain substring match: wildcards would treat '[' ']' in messages as character classes
+        if (-not $lastStderr.Contains($needle.Trim())) { $missing += $needle.Trim() }
     }
     if ($missing.Count -gt 0) {
         Write-Host "FAIL $($case.Name): missing expected diagnostic(s)" -ForegroundColor Red

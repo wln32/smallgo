@@ -27,13 +27,13 @@ public static class AstPrinter {
             case ClassDecl cls:
                 sb.AppendLine($"{pad}{(cls.IsPublic ? "public " : "")}class {cls.Name}");
                 foreach (var f in cls.Fields) {
-                    sb.AppendLine($"{Indent(depth + 1)}{(f.IsPublic ? "public " : "")}{f.Name} {f.TypeName}");
+                    sb.AppendLine($"{Indent(depth + 1)}{(f.IsPublic ? "public " : "")}{f.Name} {f.Type}");
                 }
                 break;
 
             case FuncDecl fn: {
-                string recv = fn.Receiver == null ? "" : $"({fn.Receiver.Name} {fn.Receiver.TypeName}) ";
-                string parameters = string.Join(", ", fn.Params.Select(p => $"{p.Name} {p.TypeName}"));
+                string recv = fn.Receiver == null ? "" : $"({fn.Receiver.Name} {fn.Receiver.Type}) ";
+                string parameters = string.Join(", ", fn.Params.Select(p => $"{p.Name} {p.Type}"));
                 string ret = fn.ReturnType == null ? "" : " " + fn.ReturnType;
                 sb.AppendLine($"{pad}{(fn.IsPublic ? "public " : "")}func {recv}{fn.Name}({parameters}){ret}");
                 PrintBlock(sb, fn.Body, types, depth + 1);
@@ -42,7 +42,7 @@ public static class AstPrinter {
 
             case ValueDecl vd: {
                 string kind = vd.IsConst ? "const" : "var";
-                string type = vd.TypeName == null ? "" : " " + vd.TypeName;
+                string type = vd.Type == null ? "" : " " + vd.Type;
                 sb.AppendLine($"{pad}{(vd.IsPublic ? "public " : "")}{kind} {vd.Name}{type}");
                 if (vd.Init != null) PrintExprLine(sb, "=", vd.Init, types, depth + 1);
                 break;
@@ -63,7 +63,7 @@ public static class AstPrinter {
                 PrintBlock(sb, b, types, depth);
                 break;
             case LocalVarDecl v:
-                sb.AppendLine($"{pad}{(v.IsConst ? "const" : "var")} {v.Name}{(v.TypeName == null ? "" : " " + v.TypeName)}{TypeOf(v, types)}");
+                sb.AppendLine($"{pad}{(v.IsConst ? "const" : "var")} {v.Name}{(v.Type == null ? "" : " " + v.Type)}{TypeOf(v, types)}");
                 if (v.Init != null) PrintExprLine(sb, "=", v.Init, types, depth + 1);
                 break;
             case ShortDeclStmt sd:
@@ -128,6 +128,10 @@ public static class AstPrinter {
                 var parts = cl.Inits.Select(init => init.Name == null ? Raw(init.Value, types) : $"{init.Name}: {Raw(init.Value, types)}");
                 return $"{cl.ClassName}{{{string.Join(", ", parts)}}}";
             }
+            case IndexExpr idx: return $"{Raw(idx.Target, types)}[{Raw(idx.Index, types)}]";
+            case ListLitExpr listLit: return $"{listLit.Type}{{{string.Join(", ", listLit.Items.Select(i => Raw(i, types)))}}}";
+            case MapLitExpr mapLit:
+                return $"{mapLit.Type}{{{string.Join(", ", mapLit.Entries.Select(e => $"{Raw(e.Key, types)}: {Raw(e.Value, types)}"))}}}";
             case ComptimeExpr ce: return $"comptime{ce.Source}";
             default: return "<?>";
         }

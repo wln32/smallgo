@@ -76,16 +76,51 @@ public sealed class Checker {
 
     private void Error(SourcePos pos, string message) => _diags.Error(pos, message);
 
-    private SgType ResolveType(string name, SourcePos pos) {
-        switch (name) {
-            case "int64": return SgType.Int;
-            case "float64": return SgType.Float;
-            case "bool": return SgType.Bool;
-            case "string": return SgType.String;
+    private SgType ResolveType(TypeRef type) {
+        switch (type.Name) {
+            case "int64": return Scalar(type, SgType.Int);
+            case "float64": return Scalar(type, SgType.Float);
+            case "bool": return Scalar(type, SgType.Bool);
+            case "string": return Scalar(type, SgType.String);
+
+            case "List": {
+                if (type.Args.Count != 1) {
+                    Error(type.Pos, "'List' needs exactly one type argument, e.g. List[int64]");
+                    return SgType.Error;
+                }
+                return SgType.ListOf(ResolveType(type.Args[0]));
+            }
+
+            case "Map": {
+                if (type.Args.Count != 2) {
+                    Error(type.Pos, "'Map' needs exactly two type arguments, e.g. Map[string, int64]");
+                    return SgType.Error;
+                }
+                var key = ResolveType(type.Args[0]);
+                var value = ResolveType(type.Args[1]);
+                if (key.Kind != TypeKind.Error && key.Kind is not (TypeKind.Int or TypeKind.String or TypeKind.Bool)) {
+                    Error(type.Args[0].Pos, $"map keys must be int64, string or bool, got {key.Display}");
+                    return SgType.Error;
+                }
+                return SgType.MapOf(key, value);
+            }
         }
-        if (_result.Classes.ContainsKey(name)) return SgType.Class(name);
-        Error(pos, $"unknown type '{name}' (SmallGo v1 has int64, float64, bool, string and classes)");
+
+        if (_result.Classes.ContainsKey(type.Name)) {
+            if (type.Args.Count > 0) {
+                Error(type.Pos, $"'{type.Name}' takes no type arguments (generic classes are not supported yet)");
+                return SgType.Error;
+            }
+            return SgType.Class(type.Name);
+        }
+
+        Error(type.Pos, $"unknown type '{type}' (SmallGo has int64, float64, bool, string, List[T], Map[K, V] and classes)");
         return SgType.Error;
+    }
+
+    private SgType Scalar(TypeRef type, SgType scalar) {
+        if (type.Args.Count > 0) Error(type.Pos, $"type '{type.Name}' does not take type arguments");
+        return scalar;
     }
 
     private static bool IsTypeName(string name) =>
@@ -112,7 +147,7 @@ public sealed class Checker {
                 if (info.Pos.File != cls.Pos.File || info.Pos.Offset != cls.Pos.Offset) continue;
                 int index = 0;
                 foreach (var field in cls.Fields) {
-                    var type = ResolveType(field.TypeName, field.Pos);
+                    var type = ResolveType(field.Type);
                     if (info.FieldByName.ContainsKey(field.Name)) {
                         Error(field.Pos, $"class '{cls.Name}' already has a field named '{field.Name}'");
                         continue;
@@ -137,10 +172,10 @@ public sealed class Checker {
                 var seen = new HashSet<string>();
                 foreach (var p in fn.Params) {
                     if (!seen.Add(p.Name)) Error(p.Pos, $"duplicate parameter '{p.Name}'");
-                    paramTypes.Add(ResolveType(p.TypeName, p.Pos));
+                    paramTypes.Add(ResolveType(p.Type));
                 }
                 info.ParamTypes = paramTypes.ToArray();
-                info.ReturnType = fn.ReturnType == null ? SgType.Void : ResolveType(fn.ReturnType, fn.Pos);
+                info.ReturnType = fn.ReturnType == null ? SgType.Void : ResolveType(fn.ReturnType);
 
                 if (fn.Receiver == null) {
                     if (_result.Functions.ContainsKey(fn.Name)) {
@@ -155,8 +190,8 @@ public sealed class Checker {
                     continue;
                 }
 
-                if (!_result.Classes.TryGetValue(fn.Receiver.TypeName, out var owner)) {
-                    Error(fn.Receiver.Pos, $"unknown receiver type '{fn.Receiver.TypeName}' (methods must be declared on a class)");
+                if (fn.Receiver.Type.Args.Count > 0 || !_result.Classes.TryGetValue(fn.Receiver.Type.Name, out var owner)) {
+                    Error(fn.Receiver.Pos, $"unknown receiver type '{fn.Receiver.Type}' (methods must be declared on a class)");
                     continue;
                 }
                 if (owner.FieldByName.ContainsKey(fn.Name)) {
@@ -191,7 +226,7 @@ public sealed class Checker {
                     Error(vd.Pos, $"'{vd.Name}' is already declared as a {(vd.IsConst ? "constant" : "variable")} name that collides with another declaration");
                     continue;
                 }
-                var info = new VarInfo(vd.Name, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.TypeName, vd.Init);
+                var info = new VarInfo(vd.Name, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
                 _result.Globals[vd.Name] = info;
                 _result.GlobalOrder.Add(info);
             }
@@ -208,7 +243,7 @@ public sealed class Checker {
             _scope = new Scope(null);
 
             SgType? declared = null;
-            if (info.DeclaredTypeName != null) declared = ResolveType(info.DeclaredTypeName, info.Pos);
+            if (info.DeclaredType != null) declared = ResolveType(info.DeclaredType);
 
             if (info.Init != null) {
                 var initType = CheckExpr(info.Init);
@@ -284,7 +319,7 @@ public sealed class Checker {
 
             case LocalVarDecl v: {
                 SgType? declared = null;
-                if (v.TypeName != null) declared = ResolveType(v.TypeName, v.Pos);
+                if (v.Type != null) declared = ResolveType(v.Type);
                 if (v.Init != null) {
                     var initType = CheckExpr(v.Init);
                     if (declared != null) {
@@ -441,6 +476,10 @@ public sealed class Checker {
                 if (t.Kind == TypeKind.Error) return SgType.Error;
                 return t;
             }
+            case IndexExpr idx: {
+                // xs[i] = v and m[k] = v: the element type is what gets assigned
+                return CheckIndex(idx);
+            }
             default:
                 Error(target.Pos, "cannot assign to this expression");
                 return SgType.Error;
@@ -483,6 +522,9 @@ public sealed class Checker {
             case CallExpr c: return CheckCall(c);
             case SelectorExpr s: return CheckSelector(s);
             case ClassLitExpr cl: return CheckClassLiteral(cl);
+            case IndexExpr idx: return CheckIndex(idx);
+            case ListLitExpr lit: return CheckListLiteral(lit);
+            case MapLitExpr lit: return CheckMapLiteral(lit);
             case ComptimeExpr ce:
                 Error(ce.Pos, "internal error: a comptime expression survived expansion");
                 return SgType.Error;
@@ -510,6 +552,11 @@ public sealed class Checker {
         }
         if (IsTypeName(id.Name)) {
             Error(id.Pos, $"type '{id.Name}' is not a value");
+            return SgType.Error;
+        }
+        if (id.Name is "List" or "Map") {
+            string example = id.Name == "List" ? "List[int64]{}" : "Map[string, int64]{}";
+            Error(id.Pos, $"'{id.Name}' is a type, not a value; build one with a literal like {example}");
             return SgType.Error;
         }
         Error(id.Pos, $"undefined: {id.Name}");
@@ -653,17 +700,18 @@ public sealed class Checker {
             pa = pb = SgType.Nil;
             return true;
         }
-        if (a.Kind == TypeKind.Nil && b.IsClass) {
+        if (a.Kind == TypeKind.Nil && b.IsReference) {
             pa = SgType.Nil;
             pb = b;
             return true;
         }
-        if (b.Kind == TypeKind.Nil && a.IsClass) {
+        if (b.Kind == TypeKind.Nil && a.IsReference) {
             pa = a;
             pb = SgType.Nil;
             return true;
         }
-        if (a.IsClass && b.IsClass && a.ClassName == b.ClassName) {
+        // classes, lists and maps are compared by reference identity (same type required)
+        if (a.IsReference && b.IsReference && a.SameAs(b)) {
             pa = a;
             pb = b;
             return true;
@@ -735,11 +783,59 @@ public sealed class Checker {
                 }
                 var t = CheckExpr(c.Args[0]);
                 if (t.Kind == TypeKind.Error) return SgType.Error;
-                if (t.Kind != TypeKind.String) {
-                    Error(c.Pos, $"'len' expects a string, got {t.Display}");
+                if (t.Kind is TypeKind.String or TypeKind.List or TypeKind.Map) return SgType.Int;
+                Error(c.Pos, $"'len' expects a string, List[T] or Map[K, V], got {t.Display}");
+                return SgType.Error;
+            }
+
+            case "append": {
+                if (c.Args.Count != 2) {
+                    Error(c.Pos, "'append' takes exactly two arguments: append(list, value)");
+                    foreach (var a in c.Args) CheckExpr(a);
                     return SgType.Error;
                 }
-                return SgType.Int;
+                var t = CheckExpr(c.Args[0]);
+                CheckExpr(c.Args[1]);
+                if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (t.Kind != TypeKind.List) {
+                    Error(c.Pos, $"'append' expects a List[T] as its first argument, got {t.Display}");
+                    return SgType.Error;
+                }
+                Pin(c.Args[1], t.ElemType!, c.Args[1].Pos, $"an element of {t.Display}");
+                return t;
+            }
+
+            case "has":
+            case "delete": {
+                if (c.Args.Count != 2) {
+                    Error(c.Pos, $"'{name}' takes exactly two arguments: {name}(map, key)");
+                    foreach (var a in c.Args) CheckExpr(a);
+                    return SgType.Error;
+                }
+                var t = CheckExpr(c.Args[0]);
+                CheckExpr(c.Args[1]);
+                if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (t.Kind != TypeKind.Map) {
+                    Error(c.Pos, $"'{name}' expects a Map[K, V] as its first argument, got {t.Display}");
+                    return SgType.Error;
+                }
+                Pin(c.Args[1], t.KeyType!, c.Args[1].Pos, $"a key of {t.Display}");
+                return name == "has" ? SgType.Bool : SgType.Void;
+            }
+
+            case "keys":
+            case "values": {
+                if (c.Args.Count != 1) {
+                    Error(c.Pos, $"'{name}' takes exactly one argument: {name}(map)");
+                    return SgType.Error;
+                }
+                var t = CheckExpr(c.Args[0]);
+                if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (t.Kind != TypeKind.Map) {
+                    Error(c.Pos, $"'{name}' expects a Map[K, V], got {t.Display}");
+                    return SgType.Error;
+                }
+                return SgType.ListOf(name == "keys" ? t.KeyType! : t.ElemType!);
             }
             case "str": {
                 if (c.Args.Count != 1) {
@@ -825,6 +921,58 @@ public sealed class Checker {
         return SgType.Error;
     }
 
+    private SgType CheckIndex(IndexExpr idx) {
+        var target = CheckExpr(idx.Target);
+        if (target.Kind == TypeKind.Error) {
+            CheckExpr(idx.Index);
+            return SgType.Error;
+        }
+        if (target.Kind == TypeKind.List) {
+            CheckExpr(idx.Index);
+            Pin(idx.Index, SgType.Int, idx.Index.Pos, $"an index into {target.Display}");
+            return target.ElemType!;
+        }
+        if (target.Kind == TypeKind.Map) {
+            CheckExpr(idx.Index);
+            Pin(idx.Index, target.KeyType!, idx.Index.Pos, $"a key of {target.Display}");
+            return target.ElemType!;
+        }
+        CheckExpr(idx.Index);
+        Error(idx.Pos, $"type {target.Display} cannot be indexed (only List[T] and Map[K, V] can)");
+        return SgType.Error;
+    }
+
+    private SgType CheckListLiteral(ListLitExpr lit) {
+        var type = ResolveType(lit.Type);
+        if (type.Kind != TypeKind.List) {
+            foreach (var item in lit.Items) CheckExpr(item);
+            return SgType.Error;
+        }
+        foreach (var item in lit.Items) {
+            CheckExpr(item);
+            Pin(item, type.ElemType!, item.Pos, $"an element of {type.Display}");
+        }
+        return type;
+    }
+
+    private SgType CheckMapLiteral(MapLitExpr lit) {
+        var type = ResolveType(lit.Type);
+        if (type.Kind != TypeKind.Map) {
+            foreach (var entry in lit.Entries) {
+                CheckExpr(entry.Key);
+                CheckExpr(entry.Value);
+            }
+            return SgType.Error;
+        }
+        foreach (var entry in lit.Entries) {
+            CheckExpr(entry.Key);
+            Pin(entry.Key, type.KeyType!, entry.Key.Pos, $"a key of {type.Display}");
+            CheckExpr(entry.Value);
+            Pin(entry.Value, type.ElemType!, entry.Value.Pos, $"a value of {type.Display}");
+        }
+        return type;
+    }
+
     private SgType CheckClassLiteral(ClassLitExpr cl) {
         if (!_result.Classes.TryGetValue(cl.ClassName, out var cls)) {
             Error(cl.Pos, $"unknown class '{cl.ClassName}'");
@@ -876,7 +1024,7 @@ public sealed class Checker {
         if (!_result.Types.TryGetValue(e, out var t)) return;
         if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
         if (t.SameAs(target)) return;
-        if (t.Kind == TypeKind.Nil && target.Kind == TypeKind.Class) return;
+        if (t.Kind == TypeKind.Nil && target.IsReference) return;
 
         if (t.IsUntyped) {
             if (target.Kind == TypeKind.UntypedFloat && t.Kind == TypeKind.UntypedInt) {

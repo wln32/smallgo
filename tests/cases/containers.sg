@@ -1,0 +1,134 @@
+// built-in List[T] and Map[K, V]: reference semantics, nil zero value, builtin functions
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+func sum(xs List[int64]) int64 {
+    var total int64 = 0
+    for i := 0; i < len(xs); i++ {
+        total += xs[i]
+    }
+    return total
+}
+
+func (p Point) Describe() string {
+    return "(" + str(p.x) + "," + str(p.y) + ")"
+}
+
+public func main() {
+    // literals and indexing
+    xs := List[int64]{1, 2, 3}
+    println(xs)
+    println(len(xs))
+    println(xs[0])
+    println(xs[2])
+    println(sum(xs))
+
+    // reference semantics: append and index writes are visible through other names
+    ys := xs
+    xs = append(xs, 4)
+    println(ys)
+    println(len(xs))
+    ys[0] = 100
+    println(xs)
+    println(sum(xs))
+
+    // a list of classes
+    points := List[Point]{Point{x: 1, y: 2}, Point{x: 3, y: 4}}
+    println(len(points))
+    println(points[1].Describe())
+    points[1].x = 30
+    println(points[1].Describe())
+
+    // nested containers
+    nested := List[List[int64]]{List[int64]{1, 2}, List[int64]{}}
+    println(nested)
+    println(len(nested))
+    println(len(nested[1]))
+    nested[1] = append(nested[1], 9)
+    println(nested)
+
+    // maps
+    m := Map[string, int64]{"a": 1, "b": 2}
+    println(m)
+    println(len(m))
+    println(m["a"])
+    println(has(m, "a"))
+    println(has(m, "zzz"))
+    println(m["zzz"])          // missing key reads as the zero value
+    m["c"] = 3
+    println(len(m))
+    println(keys(m))
+    println(values(m))
+    delete(m, "b")
+    println(keys(m))
+    println(m)
+
+    // int keys, bool keys, nested map values
+    nums := Map[int64, string]{2: "two", 1: "one"}
+    println(nums)
+    println(keys(nums))
+    grid := Map[string, List[int64]]{"row": List[int64]{7, 8}}
+    println(grid)
+    println(grid["row"][1])
+    flags := Map[bool, string]{true: "yes", false: "no"}
+    println(flags)
+
+    // zero value is nil; len(nil) is 0, reads are safe, writes are not
+    var empty List[int64]
+    var missing Map[string, int64]
+    println(empty == nil)
+    println(missing == nil)
+    println(len(empty))
+    println(len(missing))
+    println(has(missing, "k"))
+    println(missing["k"])
+    println(len(keys(missing)))
+    println(empty == xs)
+    println(xs == xs)
+    println(xs == ys)
+
+    // appending to a nil list creates one
+    fresh := append(empty, 5)
+    println(fresh)
+    println(empty == nil)
+    println(len(empty))
+
+    // a list/map field of a class
+    box := Box{items: List[int64]{1}, index: Map[string, int64]{"a": 1}}
+    box.items = append(box.items, 2)
+    println(box.items)
+    println(box.index["a"])
+
+    var unset Box
+    println(unset == nil)
+    if unset != nil {
+        println(len(unset.items))
+    } else {
+        println("a nil class value cannot be dereferenced")
+    }
+
+    // containers as function parameters and returns
+    println(total(List[int64]{10, 20, 30}))
+    println(pick(Map[string, int64]{"k": 42}, "k"))
+    println(pick(Map[string, int64]{"k": 42}, "missing"))
+}
+
+func total(xs List[int64]) int64 {
+    var n int64 = 0
+    for i := 0; i < len(xs); i++ {
+        n += xs[i]
+    }
+    return n
+}
+
+func pick(m Map[string, int64], key string) int64 {
+    return m[key]
+}
+
+class Box {
+    public items List[int64]
+    public index Map[string, int64]
+}

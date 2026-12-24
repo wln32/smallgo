@@ -1,0 +1,4 @@
+public func main() {
+    var xs List
+    println(xs == nil)
+}

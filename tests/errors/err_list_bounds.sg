@@ -1,0 +1,4 @@
+public func main() {
+    xs := List[int64]{1, 2}
+    println(xs[5])
+}

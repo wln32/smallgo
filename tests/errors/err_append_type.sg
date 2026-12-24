@@ -1,0 +1,8 @@
+public class Point {
+    public x int64
+}
+
+public func main() {
+    p := Point{x: 1}
+    println(append(p, 2))
+}

@@ -76,20 +76,20 @@ public sealed class VarInfo {
     public bool IsConst { get; }
     public string File { get; }
     public SourcePos Pos { get; }
-    public string? DeclaredTypeName { get; }
+    public TypeRef? DeclaredType { get; }
     public Expr? Init { get; }
     public SgType Type { get; set; } = SgType.Error;
 
     /// <summary>True once the initializer has been checked (globals initialize in source order).</summary>
     public bool Checked { get; set; }
 
-    public VarInfo(string name, bool isPublic, bool isConst, string file, SourcePos pos, string? declaredTypeName, Expr? init) {
+    public VarInfo(string name, bool isPublic, bool isConst, string file, SourcePos pos, TypeRef? declaredType, Expr? init) {
         Name = name;
         IsPublic = isPublic;
         IsConst = isConst;
         File = file;
         Pos = pos;
-        DeclaredTypeName = declaredTypeName;
+        DeclaredType = declaredType;
         Init = init;
     }
 }

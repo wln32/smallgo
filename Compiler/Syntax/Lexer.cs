@@ -71,6 +71,7 @@ public sealed class Lexer {
             case TokenKind.Return:
             case TokenKind.RParen:
             case TokenKind.RBrace:
+            case TokenKind.RBracket:
             case TokenKind.PlusPlus:
             case TokenKind.MinusMinus:
                 return true;
@@ -153,6 +154,8 @@ public sealed class Lexer {
                 case ')': Advance(); return Emit(TokenKind.RParen, ")", start);
                 case '{': Advance(); return Emit(TokenKind.LBrace, "{", start);
                 case '}': Advance(); return Emit(TokenKind.RBrace, "}", start);
+                case '[': Advance(); return Emit(TokenKind.LBracket, "[", start);
+                case ']': Advance(); return Emit(TokenKind.RBracket, "]", start);
                 case ',': Advance(); return Emit(TokenKind.Comma, ",", start);
                 case '.': Advance(); return Emit(TokenKind.Dot, ".", start);
                 case ';': Advance(); return Emit(TokenKind.Semi, ";", start);
@@ -255,13 +258,6 @@ public sealed class Lexer {
                         return Emit(TokenKind.OrOr, "||", start);
                     }
                     _diags.Error(start, "bitwise operators are not supported in SmallGo v1 (use '||' for logical or)");
-                    _prevKind = TokenKind.EOF;
-                    continue;
-
-                case '[':
-                case ']':
-                    Advance();
-                    _diags.Error(start, "arrays and slices are not supported in SmallGo v1");
                     _prevKind = TokenKind.EOF;
                     continue;
 

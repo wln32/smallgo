@@ -31,7 +31,7 @@ public sealed class ComptimeHost : IComptimeHost {
                         if (_functions.TryAdd(fn.Name, fn)) _functionNames.Add(fn.Name);
                         break;
                     case FuncDecl method when method.Receiver != null: {
-                        string owner = method.Receiver.TypeName;
+                        string owner = method.Receiver.Type.ToString();
                         if (!_methods.TryGetValue(owner, out var list)) {
                             list = new List<FuncDecl>();
                             _methods[owner] = list;
@@ -72,12 +72,12 @@ public sealed class ComptimeHost : IComptimeHost {
 
     public IReadOnlyList<string>? FieldTypes(string className) =>
         _classes.TryGetValue(className, out var cls)
-            ? cls.Fields.Select(f => f.TypeName).ToList()
+            ? cls.Fields.Select(f => f.Type.ToString()).ToList()
             : null;
 
     public IReadOnlyList<string>? MethodParamTypes(string className, string method) =>
         _methods.TryGetValue(className, out var list)
-            ? list.FirstOrDefault(m => m.Name == method)?.Params.Select(p => p.TypeName).ToList()
+            ? list.FirstOrDefault(m => m.Name == method)?.Params.Select(p => p.Type.ToString()).ToList()
             : null;
 
     public string? ClassFile(string className) =>
@@ -91,7 +91,7 @@ public sealed class ComptimeHost : IComptimeHost {
 
     public string? FieldType(string className, string field) =>
         _classes.TryGetValue(className, out var cls)
-            ? cls.Fields.FirstOrDefault(f => f.Name == field)?.TypeName
+            ? cls.Fields.FirstOrDefault(f => f.Name == field)?.Type.ToString()
             : null;
 
     public int? MethodParamCount(string className, string method) =>
@@ -101,7 +101,7 @@ public sealed class ComptimeHost : IComptimeHost {
 
     public string? MethodReturnType(string className, string method) =>
         _methods.TryGetValue(className, out var list)
-            ? list.FirstOrDefault(m => m.Name == method)?.ReturnType ?? "void"
+            ? (list.FirstOrDefault(m => m.Name == method)?.ReturnType?.ToString() ?? "void")
             : null;
 
     public int? FunctionParamCount(string function) =>

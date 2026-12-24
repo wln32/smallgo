@@ -213,6 +213,32 @@ public sealed class Interpreter {
                 break;
             }
 
+            case IndexExpr idx: {
+                var container = Eval(idx.Target, env);
+                var index = Eval(idx.Index, env);
+                if (container.Kind == SgKind.List) {
+                    var items = container.ListValue!;
+                    if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: list index must be int64");
+                    long i = index.IntValue;
+                    if (i < 0 || i >= items.Count) {
+                        throw new SgRuntimeError(idx.Pos, $"index out of range [{i}] with length {items.Count}");
+                    }
+                    items[(int)i] = value;
+                    break;
+                }
+                if (container.Kind == SgKind.Map) {
+                    container.MapValue![SgMapKey.Of(index, idx.Pos)] = value;
+                    break;
+                }
+                if (container.Kind == SgKind.Nil) {
+                    if (_info.Types.TryGetValue(idx.Target, out var targetType) && targetType.Kind == TypeKind.Map) {
+                        throw new SgRuntimeError(idx.Pos, "assignment to entry in a nil map (create one with Map[K, V]{})");
+                    }
+                    throw new SgRuntimeError(idx.Pos, "index out of range: cannot assign into a nil list");
+                }
+                throw new SgRuntimeError(idx.Pos, $"internal error: cannot assign into {TypeWords.Describe(container.Kind)}");
+            }
+
             default:
                 throw new SgRuntimeError(target.Pos, "internal error: invalid assignment target");
         }
@@ -263,6 +289,9 @@ public sealed class Interpreter {
             case CallExpr c: return EvalCall(c, env);
             case SelectorExpr s: return EvalSelector(s, env);
             case ClassLitExpr cl: return EvalClassLiteral(cl, env);
+            case IndexExpr idx: return EvalIndex(idx, env);
+            case ListLitExpr lit: return EvalListLiteral(lit, env);
+            case MapLitExpr lit: return EvalMapLiteral(lit, env);
             case ComptimeExpr ce:
                 throw new SgRuntimeError(ce.Pos, "internal error: a comptime expression survived expansion");
             default:
@@ -370,6 +399,53 @@ public sealed class Interpreter {
         return SgValue.Object(new SgObject(cls, fields));
     }
 
+    private SgValue EvalIndex(IndexExpr idx, Env env) {
+        var target = Eval(idx.Target, env);
+        var index = Eval(idx.Index, env);
+
+        if (target.Kind == SgKind.List) {
+            var items = target.ListValue!;
+            if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: list index must be int64");
+            long i = index.IntValue;
+            if (i < 0 || i >= items.Count) {
+                throw new SgRuntimeError(idx.Pos, $"index out of range [{i}] with length {items.Count}");
+            }
+            return items[(int)i];
+        }
+
+        if (target.Kind == SgKind.Map) {
+            var key = SgMapKey.Of(index, idx.Pos);
+            if (target.MapValue!.TryGetValue(key, out var value)) return value;
+            // a missing key reads as the zero value of the map's value type
+            return _info.Types.TryGetValue(idx, out var elemType) ? SgValue.Zero(elemType) : SgValue.Nil;
+        }
+
+        if (target.Kind == SgKind.Nil) {
+            // reading from a nil map yields the zero value; indexing a nil list is an error
+            if (_info.Types.TryGetValue(idx.Target, out var targetType) && targetType.Kind != TypeKind.Map) {
+                throw new SgRuntimeError(idx.Pos, $"index out of range: cannot index a nil {targetType.Display}");
+            }
+            return _info.Types.TryGetValue(idx, out var nilElem) ? SgValue.Zero(nilElem) : SgValue.Nil;
+        }
+
+        throw new SgRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
+    }
+
+    private SgValue EvalListLiteral(ListLitExpr lit, Env env) {
+        var items = new List<SgValue>(lit.Items.Count);
+        foreach (var item in lit.Items) items.Add(Eval(item, env));
+        return SgValue.List(items);
+    }
+
+    private SgValue EvalMapLiteral(MapLitExpr lit, Env env) {
+        var entries = new Dictionary<SgMapKey, SgValue>();
+        foreach (var entry in lit.Entries) {
+            var key = SgMapKey.Of(Eval(entry.Key, env), entry.Key.Pos);
+            entries[key] = Eval(entry.Value, env);
+        }
+        return SgValue.Map(entries);
+    }
+
     private SgValue EvalCall(CallExpr call, Env env) {
         if (call.Callee is IdentExpr id) {
             switch (id.Name) {
@@ -384,13 +460,65 @@ public sealed class Interpreter {
                     _out.Write(sb.ToString());
                     return SgValue.Nil;
                 }
+
                 case "len": {
-                    var s = Eval(call.Args[0], env);
-                    if (s.Kind != SgKind.String) throw new SgRuntimeError(call.Pos, "internal error: len expects a string");
-                    return SgValue.Int(s.StringValue!.Length);
+                    var target = Eval(call.Args[0], env);
+                    switch (target.Kind) {
+                        case SgKind.String: return SgValue.Int(target.StringValue!.Length);
+                        case SgKind.List: return SgValue.Int(target.ListValue!.Count);
+                        case SgKind.Map: return SgValue.Int(target.MapValue!.Count);
+                        case SgKind.Nil: return SgValue.Int(0);
+                        default: throw new SgRuntimeError(call.Pos, $"internal error: len on {TypeWords.Describe(target.Kind)}");
+                    }
                 }
+
                 case "str":
                     return SgValue.String(Eval(call.Args[0], env).Display());
+
+                case "append": {
+                    var list = Eval(call.Args[0], env);
+                    var value = Eval(call.Args[1], env);
+                    if (list.Kind == SgKind.Nil) {
+                        // appending to a nil list creates one
+                        return SgValue.List(new List<SgValue> { value });
+                    }
+                    if (list.Kind != SgKind.List) {
+                        throw new SgRuntimeError(call.Pos, "internal error: append expects a List");
+                    }
+                    list.ListValue!.Add(value);
+                    return list;
+                }
+
+                case "has": {
+                    var map = Eval(call.Args[0], env);
+                    var key = SgMapKey.Of(Eval(call.Args[1], env), call.Pos);
+                    if (map.Kind == SgKind.Nil) return SgValue.False;
+                    if (map.Kind != SgKind.Map) throw new SgRuntimeError(call.Pos, "internal error: has expects a Map");
+                    return SgValue.Bool(map.MapValue!.ContainsKey(key));
+                }
+
+                case "delete": {
+                    var map = Eval(call.Args[0], env);
+                    var key = SgMapKey.Of(Eval(call.Args[1], env), call.Pos);
+                    if (map.Kind == SgKind.Nil) return SgValue.Nil;
+                    if (map.Kind != SgKind.Map) throw new SgRuntimeError(call.Pos, "internal error: delete expects a Map");
+                    map.MapValue!.Remove(key);
+                    return SgValue.Nil;
+                }
+
+                case "keys":
+                case "values": {
+                    var map = Eval(call.Args[0], env);
+                    var items = new List<SgValue>();
+                    if (map.Kind == SgKind.Map) {
+                        foreach (var key in SgValue.SortedKeys(map.MapValue!)) {
+                            items.Add(id.Name == "keys" ? key.ToValue() : map.MapValue![key]);
+                        }
+                    } else if (map.Kind != SgKind.Nil) {
+                        throw new SgRuntimeError(call.Pos, $"internal error: {id.Name} expects a Map");
+                    }
+                    return SgValue.List(items);
+                }
             }
 
             if (id.Name is "int64" or "float64" or "string" or "bool") {
@@ -515,6 +643,10 @@ public sealed class Interpreter {
             case SgKind.Object:
                 // Reference identity: two class variables are == only when they point at the same object.
                 return ReferenceEquals(a.ObjectValue, b.ObjectValue);
+            case SgKind.List:
+                return ReferenceEquals(a.ListValue, b.ListValue);
+            case SgKind.Map:
+                return ReferenceEquals(a.MapValue, b.MapValue);
         }
         return false;
     }

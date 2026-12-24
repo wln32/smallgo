@@ -8,6 +8,8 @@ public enum TypeKind {
     Void,
     Nil,
     Class,
+    List,
+    Map,
     UntypedInt,
     UntypedFloat,
     Error,
@@ -18,9 +20,17 @@ public sealed class SgType {
     public readonly TypeKind Kind;
     public readonly string? ClassName;
 
-    private SgType(TypeKind kind, string? className = null) {
+    /// <summary>Element type of <c>List[T]</c> or value type of <c>Map[K, V]</c>.</summary>
+    public readonly SgType? ElemType;
+
+    /// <summary>Key type of <c>Map[K, V]</c>.</summary>
+    public readonly SgType? KeyType;
+
+    private SgType(TypeKind kind, string? className = null, SgType? keyType = null, SgType? elemType = null) {
         Kind = kind;
         ClassName = className;
+        KeyType = keyType;
+        ElemType = elemType;
     }
 
     public static readonly SgType Int = new(TypeKind.Int);
@@ -34,6 +44,13 @@ public sealed class SgType {
     public static readonly SgType UntypedFloat = new(TypeKind.UntypedFloat);
 
     public static SgType Class(string name) => new SgType(TypeKind.Class, name);
+
+    public static SgType ListOf(SgType element) => new SgType(TypeKind.List, null, null, element);
+
+    public static SgType MapOf(SgType key, SgType value) => new SgType(TypeKind.Map, null, key, value);
+
+    /// <summary>Class, list and map values all carry a reference and have nil as their zero value.</summary>
+    public bool IsReference => Kind is TypeKind.Class or TypeKind.List or TypeKind.Map;
 
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;
 
@@ -51,6 +68,8 @@ public sealed class SgType {
                 case TypeKind.Void: return "void";
                 case TypeKind.Nil: return "nil";
                 case TypeKind.Class: return ClassName!;
+                case TypeKind.List: return $"List[{ElemType!.Display}]";
+                case TypeKind.Map: return $"Map[{KeyType!.Display}, {ElemType!.Display}]";
                 case TypeKind.UntypedInt: return "untyped int";
                 case TypeKind.UntypedFloat: return "untyped float";
                 default: return "<error>";
@@ -58,7 +77,15 @@ public sealed class SgType {
         }
     }
 
-    public bool SameAs(SgType other) => Kind == other.Kind && ClassName == other.ClassName;
+    public bool SameAs(SgType other) {
+        if (Kind != other.Kind) return false;
+        if (ClassName != other.ClassName) return false;
+        if ((ElemType == null) != (other.ElemType == null)) return false;
+        if (ElemType != null && !ElemType.SameAs(other.ElemType!)) return false;
+        if ((KeyType == null) != (other.KeyType == null)) return false;
+        if (KeyType != null && !KeyType.SameAs(other.KeyType!)) return false;
+        return true;
+    }
 
     public override string ToString() => Display;
 }

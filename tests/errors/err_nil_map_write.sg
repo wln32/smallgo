@@ -1,0 +1,4 @@
+public func main() {
+    var m Map[string, int64]
+    m["a"] = 1
+}

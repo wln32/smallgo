@@ -20,6 +20,21 @@ public abstract class Decl : Node {
     protected Decl(SourcePos pos) : base(pos) { }
 }
 
+/// <summary>A type reference as written in source: <c>int64</c>, <c>Point</c>, <c>List[int64]</c>,
+/// <c>Map[string, List[int]]</c>. Resolved to an <c>SgType</c> by the checker.</summary>
+public sealed class TypeRef : Node {
+    public string Name { get; }
+    public List<TypeRef> Args { get; }
+
+    public TypeRef(SourcePos pos, string name, List<TypeRef> args) : base(pos) {
+        Name = name;
+        Args = args;
+    }
+
+    public override string ToString() =>
+        Args.Count == 0 ? Name : $"{Name}[{string.Join(", ", Args.Select(a => a.ToString()))}]";
+}
+
 // ---------------------------------------------------------------- classes
 
 public sealed class ClassDecl : Decl {
@@ -37,12 +52,12 @@ public sealed class ClassDecl : Decl {
 
 public sealed class FieldDecl : Node {
     public string Name { get; }
-    public string TypeName { get; }
+    public TypeRef Type { get; }
     public bool IsPublic { get; }
 
-    public FieldDecl(SourcePos pos, string name, string typeName, bool isPublic) : base(pos) {
+    public FieldDecl(SourcePos pos, string name, TypeRef type, bool isPublic) : base(pos) {
         Name = name;
-        TypeName = typeName;
+        Type = type;
         IsPublic = isPublic;
     }
 }
@@ -51,11 +66,11 @@ public sealed class FieldDecl : Node {
 
 public sealed class Param : Node {
     public string Name { get; }
-    public string TypeName { get; }
+    public TypeRef Type { get; }
 
-    public Param(SourcePos pos, string name, string typeName) : base(pos) {
+    public Param(SourcePos pos, string name, TypeRef type) : base(pos) {
         Name = name;
-        TypeName = typeName;
+        Type = type;
     }
 }
 
@@ -69,13 +84,13 @@ public sealed class FuncDecl : Decl {
 
     public List<Param> Params { get; } = new();
 
-    /// <summary>Declared return type name, or null for a void function.</summary>
-    public string? ReturnType { get; }
+    /// <summary>Declared return type, or null for a void function.</summary>
+    public TypeRef? ReturnType { get; }
 
     public BlockStmt Body { get; }
 
     public FuncDecl(SourcePos pos, string name, bool isPublic, string file, Param? receiver,
-        List<Param> parameters, string? returnType, BlockStmt body) : base(pos) {
+        List<Param> parameters, TypeRef? returnType, BlockStmt body) : base(pos) {
         Name = name;
         IsPublic = isPublic;
         File = file;
@@ -98,17 +113,18 @@ public sealed class TopLevelComptime : Decl {
     }
 }
 
-public sealed class ValueDecl : Decl {    public string Name { get; }
-    public string? TypeName { get; }
+public sealed class ValueDecl : Decl {
+    public string Name { get; }
+    public TypeRef? Type { get; }
     public Expr? Init { get; set; }
     public bool IsPublic { get; }
     public bool IsConst { get; }
     public string File { get; }
 
-    public ValueDecl(SourcePos pos, string name, string? typeName, Expr? init, bool isPublic, bool isConst, string file)
+    public ValueDecl(SourcePos pos, string name, TypeRef? type, Expr? init, bool isPublic, bool isConst, string file)
         : base(pos) {
         Name = name;
-        TypeName = typeName;
+        Type = type;
         Init = init;
         IsPublic = isPublic;
         IsConst = isConst;
@@ -134,13 +150,13 @@ public sealed class BlockStmt : Stmt {
 
 public sealed class LocalVarDecl : Stmt {
     public string Name { get; }
-    public string? TypeName { get; }
+    public TypeRef? Type { get; }
     public Expr? Init { get; set; }
     public bool IsConst { get; }
 
-    public LocalVarDecl(SourcePos pos, string name, string? typeName, Expr? init, bool isConst) : base(pos) {
+    public LocalVarDecl(SourcePos pos, string name, TypeRef? type, Expr? init, bool isConst) : base(pos) {
         Name = name;
-        TypeName = typeName;
+        Type = type;
         Init = init;
         IsConst = isConst;
     }
@@ -341,6 +357,49 @@ public sealed class ClassLitExpr : Expr {
     public ClassLitExpr(SourcePos pos, string className, List<FieldInit> inits) : base(pos) {
         ClassName = className;
         Inits = inits;
+    }
+}
+
+/// <summary><c>xs[i]</c> for a list, <c>m[k]</c> for a map.</summary>
+public sealed class IndexExpr : Expr {
+    public Expr Target { get; set; }
+    public Expr Index { get; set; }
+
+    public IndexExpr(SourcePos pos, Expr target, Expr index) : base(pos) {
+        Target = target;
+        Index = index;
+    }
+}
+
+/// <summary><c>List[T]{a, b, c}</c></summary>
+public sealed class ListLitExpr : Expr {
+    public TypeRef Type { get; }
+    public List<Expr> Items { get; }
+
+    public ListLitExpr(SourcePos pos, TypeRef type, List<Expr> items) : base(pos) {
+        Type = type;
+        Items = items;
+    }
+}
+
+public sealed class MapEntry : Node {
+    public Expr Key { get; set; }
+    public Expr Value { get; set; }
+
+    public MapEntry(SourcePos pos, Expr key, Expr value) : base(pos) {
+        Key = key;
+        Value = value;
+    }
+}
+
+/// <summary><c>Map[K, V]{k1: v1, k2: v2}</c></summary>
+public sealed class MapLitExpr : Expr {
+    public TypeRef Type { get; }
+    public List<MapEntry> Entries { get; }
+
+    public MapLitExpr(SourcePos pos, TypeRef type, List<MapEntry> entries) : base(pos) {
+        Type = type;
+        Entries = entries;
     }
 }
 
