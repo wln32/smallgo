@@ -1,0 +1,55 @@
+// symbol table fixture: every declaration kind and use kind an editor has to resolve.
+// (run by the test suite with `smallgo symbols`, not `smallgo run`)
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+public func (p Point) Sum() int64 {
+    return p.x + p.y
+}
+
+public class Box[T] {
+    public value T
+}
+
+public func (b Box[T]) Get() T {
+    return b.value
+}
+
+public func First[T](xs List[T], fallback T) T {
+    if len(xs) > 0 {
+        return xs[0]
+    }
+    return fallback
+}
+
+public const Limit = 3
+
+func divmod(a int64, b int64) (q int64, r int64) {
+    return a / b, a % b
+}
+
+func helper(n int64) int64 {
+    doubled := n * 2
+    return doubled
+}
+
+public func main() {
+    p := Point{x: 1, y: 2}
+    total := p.Sum() + helper(Limit)
+    println(total)
+
+    box := Box[Point]{value: p}
+    println(box.Get().Sum())
+
+    println(First[string](List[string]{"a"}, "z"))
+
+    q, r := divmod(9, 4)
+    println(q + r)
+
+    for i, v := range (List[int64]{1, 2}) {
+        println(i + v)
+    }
+}

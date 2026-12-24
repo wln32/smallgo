@@ -219,8 +219,9 @@ public sealed class Parser {
 
     private ClassDecl ParseClass(SourcePos start, bool isPublic) {
         Expect(TokenKind.Class, "'class'");
+        var classNamePos = Current.Pos;
         string name = ExpectIdent("a class name");
-        var decl = new ClassDecl(start, name, isPublic, _file);
+        var decl = new ClassDecl(start, name, isPublic, _file) { NamePos = classNamePos };
         decl.TypeParams = ParseTypeParamList();
         decl.Where = ParseWhereTail();
         Expect(TokenKind.LBrace, "'{'");
@@ -230,12 +231,13 @@ public sealed class Parser {
             if (Check(TokenKind.EOF)) Fail(Current.Pos, $"expected '}}' to close class '{name}', found end of file");
             var fpos = Current.Pos;
             bool fieldPublic = ParseVisibility();
+            var fieldNamePos = Current.Pos;
             string fieldName = ExpectIdent("a field name");
             if (Check(TokenKind.LParen)) {
                 Fail(Current.Pos, "methods must be declared at the top level as 'func (receiver Class) Name(...)'");
             }
             var fieldType = ParseTypeRef($"for field '{fieldName}'");
-            decl.Fields.Add(new FieldDecl(fpos, fieldName, fieldType, fieldPublic));
+            decl.Fields.Add(new FieldDecl(fpos, fieldName, fieldType, fieldPublic) { NamePos = fieldNamePos });
             Accept(TokenKind.Semi);
         }
         Expect(TokenKind.RBrace, "'}'");
@@ -248,11 +250,13 @@ public sealed class Parser {
         if (Check(TokenKind.LParen)) {
             var rpos = Current.Pos;
             Expect(TokenKind.LParen, "'('");
+            var receiverNamePos = Current.Pos;
             string rname = ExpectIdent("a receiver name");
             var rtype = ParseTypeRef($"for the receiver '{rname}'");
             Expect(TokenKind.RParen, "')'");
-            receiver = new Param(rpos, rname, rtype);
+            receiver = new Param(rpos, rname, rtype) { NamePos = receiverNamePos };
         }
+        var funcNamePos = Current.Pos;
         string name = ExpectIdent(receiver == null ? "a function name" : "a method name");
         var typeParams = receiver == null ? ParseTypeParamList() : new List<TypeParamDecl>();
         if (receiver != null && Check(TokenKind.LBracket)) {
@@ -265,7 +269,7 @@ public sealed class Parser {
         }
         var where = ParseWhereTail();
         var body = ParseBlock();
-        var decl = new FuncDecl(start, name, isPublic, _file, receiver, parameters, returnType, body);
+        var decl = new FuncDecl(start, name, isPublic, _file, receiver, parameters, returnType, body) { NamePos = funcNamePos };
         decl.TypeParams = typeParams;
         decl.Where = where;
         return decl;
@@ -277,9 +281,10 @@ public sealed class Parser {
         if (!Check(TokenKind.RParen)) {
             while (true) {
                 var ppos = Current.Pos;
+                var paramNamePos = Current.Pos;
                 string pname = ExpectIdent("a parameter name");
                 var ptype = ParseTypeRef($"for parameter '{pname}'");
-                parameters.Add(new Param(ppos, pname, ptype));
+                parameters.Add(new Param(ppos, pname, ptype) { NamePos = paramNamePos });
                 if (!Accept(TokenKind.Comma)) break;
             }
         }
@@ -289,6 +294,7 @@ public sealed class Parser {
 
     private ValueDecl ParseValueDecl(SourcePos start, bool isPublic, bool isConst) {
         Expect(isConst ? TokenKind.Const : TokenKind.Var, isConst ? "'const'" : "'var'");
+        var valueNamePos = Current.Pos;
         string name = ExpectIdent(isConst ? "a constant name" : "a variable name");
         TypeRef? type = null;
         if (Check(TokenKind.Identifier)) type = ParseTypeRef($"for '{name}'");
@@ -299,7 +305,7 @@ public sealed class Parser {
             Fail(Current.Pos, $"constant '{name}' must have a value: expected '='");
         }
         Accept(TokenKind.Semi);
-        return new ValueDecl(start, name, type, init, isPublic, isConst, _file);
+        return new ValueDecl(start, name, type, init, isPublic, isConst, _file) { NamePos = valueNamePos };
     }
 
     // -------------------------------------------------------------- statements
@@ -365,6 +371,7 @@ public sealed class Parser {
 
     private LocalVarDecl ParseLocalDecl(bool isConst) {
         var pos = Advance().Pos;
+        var localNamePos = Current.Pos;
         string name = ExpectIdent(isConst ? "a constant name" : "a variable name");
         TypeRef? type = null;
         if (Check(TokenKind.Identifier)) type = ParseTypeRef($"for '{name}'");
@@ -377,7 +384,7 @@ public sealed class Parser {
             Fail(Current.Pos, $"variable '{name}' needs a type or an initial value");
         }
         if (!Check(TokenKind.RBrace) && !Check(TokenKind.EOF)) Expect(TokenKind.Semi, "';' or newline after declaration");
-        return new LocalVarDecl(pos, name, type, init, isConst);
+        return new LocalVarDecl(pos, name, type, init, isConst) { NamePos = localNamePos };
     }
 
     private Stmt ParseSimpleStmt() {
@@ -386,7 +393,9 @@ public sealed class Parser {
         // tuple deconstruction: 'a, b := expr' or 'a, b = expr' (two or more plain names)
         if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Comma && LooksLikeTupleAssign()) {
             var names = new List<string>();
+            var namePositions = new List<SourcePos>();
             while (true) {
+                namePositions.Add(Current.Pos);
                 names.Add(ExpectIdent("a variable name in a tuple assignment"));
                 if (!Accept(TokenKind.Comma)) break;
             }
@@ -396,7 +405,9 @@ public sealed class Parser {
             }
             Advance();
             var tupleValue = ParseExpr();
-            return new MultiAssignStmt(pos, names, isDefine, tupleValue);
+            var multi = new MultiAssignStmt(pos, names, isDefine, tupleValue);
+            multi.NamePositions.AddRange(namePositions);
+            return multi;
         }
 
         var expr = ParseExpr();
@@ -405,9 +416,10 @@ public sealed class Parser {
             Advance();
             if (expr is not IdentExpr ident) {
                 Fail(pos, "the left side of ':=' must be a single identifier");
+                throw new ParseAbort();
             }
             var value = ParseExpr();
-            return new ShortDeclStmt(pos, ((IdentExpr)expr).Name, value);
+            return new ShortDeclStmt(pos, ident.Name, value) { NamePos = ident.Pos };
         }
 
         string? op = null;
@@ -487,20 +499,28 @@ public sealed class Parser {
             return ParseForRange(pos, null, null);
         }
         if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Define && Peek(2).Kind == TokenKind.Range) {
+            var keyPos = Current.Pos;
             string keyName = Advance().Text;
             Advance(); // ':='
             Advance(); // 'range'
-            return ParseForRange(pos, keyName, null);
+            var single = ParseForRange(pos, keyName, null);
+            single.KeyPos = keyPos;
+            return single;
         }
         if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Comma &&
             Peek(2).Kind == TokenKind.Identifier && Peek(3).Kind == TokenKind.Define &&
             Peek(4).Kind == TokenKind.Range) {
+            var keyPos = Current.Pos;
             string keyName = Advance().Text;
             Advance(); // ','
+            var valuePos = Current.Pos;
             string valueName = Advance().Text;
             Advance(); // ':='
             Advance(); // 'range'
-            return ParseForRange(pos, keyName, valueName);
+            var pair = ParseForRange(pos, keyName, valueName);
+            pair.KeyPos = keyPos;
+            pair.ValuePos = valuePos;
+            return pair;
         }
 
         if (Check(TokenKind.LBrace)) {
@@ -618,8 +638,9 @@ public sealed class Parser {
             if (Check(TokenKind.Dot) || Check(TokenKind.QuestionDot)) {
                 bool nullSafe = Check(TokenKind.QuestionDot);
                 var dot = Advance();
+                var memberPos = Current.Pos;
                 string name = ExpectIdent(nullSafe ? "a field or method name after '?.'" : "a field or method name after '.'");
-                expr = new SelectorExpr(dot.Pos, expr, name, nullSafe);
+                expr = new SelectorExpr(dot.Pos, expr, name, nullSafe) { NamePos = memberPos };
                 continue;
             }
             if (Check(TokenKind.LParen)) {

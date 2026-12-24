@@ -5,6 +5,10 @@ namespace SmallGo.Semantics;
 
 public sealed class FieldInfo {
     public string Name { get; }
+
+    /// <summary>Symbol table entry for this field.</summary>
+    public Symbol? Symbol { get; set; }
+
     public SgType Type { get; set; }
     public bool IsPublic { get; }
     public int Index { get; }
@@ -21,6 +25,13 @@ public sealed class FieldInfo {
 
 public sealed class ClassInfo {
     public string Name { get; }
+
+    /// <summary>Symbol table entry for this class (null for compiler generated instances).</summary>
+    public Symbol? Symbol { get; set; }
+
+    /// <summary>The declared template this instance came from, if any.</summary>
+    public ClassDecl? Template { get; set; }
+
     public bool IsPublic { get; }
     public string File { get; }
     public SourcePos Pos { get; }
@@ -41,6 +52,13 @@ public sealed class ClassInfo {
 
 public sealed class FuncInfo {
     public string Name { get; }
+
+    /// <summary>Symbol table entry for this function/method (null for monomorphized copies).</summary>
+    public Symbol? Symbol { get; set; }
+
+    /// <summary>Symbols of the declared parameters, in order.</summary>
+    public List<Symbol> ParameterSymbols { get; } = new();
+
     public bool IsPublic { get; }
     public string File { get; }
     public SourcePos Pos { get; }
@@ -75,6 +93,10 @@ public sealed class FuncInfo {
 
 public sealed class VarInfo {
     public string Name { get; }
+
+    /// <summary>Symbol table entry for this global variable/constant.</summary>
+    public Symbol? Symbol { get; set; }
+
     public bool IsPublic { get; }
     public bool IsConst { get; }
     public string File { get; }
@@ -110,6 +132,34 @@ public sealed class CheckResult {
 
     /// <summary>For a <c>t.sum</c> / <c>t.Item2</c> node: which tuple element it selects.</summary>
     public Dictionary<Node, int> TupleIndices { get; } = new();
+
+    // ---- symbol table (for editors: definition / references / rename / completion)
+
+    /// <summary>Every declared name, in declaration order.</summary>
+    public List<Symbol> Symbols { get; } = new();
+
+    /// <summary>Every name occurrence (declaration or use), sorted by file and offset.</summary>
+    public List<NameOccurrence> Names { get; } = new();
+
+    /// <summary>Occurrences by file, for editor lookups.</summary>
+    public Dictionary<string, List<NameOccurrence>> NamesByFile { get; } = new();
+
+    /// <summary>The occurrence at a source position, if any (used by go-to-definition etc.).</summary>
+    public NameOccurrence? OccurrenceAt(SourcePos pos) {
+        if (!NamesByFile.TryGetValue(pos.File, out var list)) return null;
+        foreach (var occurrence in list) {
+            if (occurrence.Contains(pos)) return occurrence;
+        }
+        return null;
+    }
+
+    /// <summary>All references of a symbol, declaration included (what "find references" shows).</summary>
+    public List<SourcePos> AllOccurrencesOf(Symbol symbol) {
+        var result = new List<SourcePos> { symbol.Declaration };
+        result.AddRange(symbol.References);
+        result.Sort((a, b) => a.File == b.File ? a.Offset.CompareTo(b.Offset) : string.CompareOrdinal(a.File, b.File));
+        return result;
+    }
 
     public Dictionary<string, ClassInfo> Classes { get; } = new();
     public List<ClassInfo> ClassOrder { get; } = new();

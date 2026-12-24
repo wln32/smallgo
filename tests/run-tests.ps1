@@ -24,22 +24,38 @@ function Normalize([string]$text) {
     return ($text -replace "`r`n", "`n").TrimEnd()
 }
 
+function To-Relative([string]$path) {
+    # the compiler prints paths verbatim, so hand it repo-relative ones: golden files stay portable
+    if ($path.StartsWith($repo + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $path.Substring($repo.Length + 1).Replace('\', '/')
+    }
+    return $path
+}
+
 function Get-ArgList([string]$caseFile) {
     $listFile = [IO.Path]::ChangeExtension($caseFile, '.files')
     if (Test-Path $listFile) {
         $paths = Get-Content $listFile |
             Where-Object { $_.Trim() -ne '' } |
-            ForEach-Object { Join-Path $repo $_.Trim() }
+            ForEach-Object { $_.Trim() }
         return , [string[]]$paths
     }
-    return , [string[]]@($caseFile)
+    return , [string[]]@(To-Relative $caseFile)
 }
 
-function Invoke-SmallGo([string[]]$runArgs) {
+function Get-CaseMode([string]$caseFile) {
+    # optional <name>.mode: run (default) | check | symbols | types | ast
+    $modeFile = [IO.Path]::ChangeExtension($caseFile, '.mode')
+    if (Test-Path $modeFile) { return (Get-Content -Raw $modeFile).Trim() }
+    return 'run'
+}
+
+function Invoke-SmallGo([string[]]$runArgs, [string]$mode = 'run') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
-    $psi.Arguments = 'run ' + (($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $psi.Arguments = $mode + ' ' + (($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')
     $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = $repo
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
@@ -61,7 +77,7 @@ $fail = 0
 foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.sg') | Sort-Object Name) {
     if ($case.Name -like '*.part.sg') { continue }
     $expectedFile = [IO.Path]::ChangeExtension($case.FullName, '.out')
-    Invoke-SmallGo (Get-ArgList $case.FullName)
+    Invoke-SmallGo (Get-ArgList $case.FullName) (Get-CaseMode $case.FullName)
 
     if ($Update) {
         if ($lastExitCode -ne 0) {

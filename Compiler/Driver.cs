@@ -12,6 +12,7 @@ public sealed class CompileOptions {
     public bool DumpTokens;
     public bool DumpAst;
     public bool DumpTypes;
+    public bool DumpSymbols;
     public bool TraceComptime;
     public bool AllowFileRead;
     public long MaxComptimeSteps = 2_000_000;
@@ -64,6 +65,9 @@ public static class Driver {
         }
         if (opts.DumpTypes) {
             foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file, info.Types));
+        }
+        if (opts.DumpSymbols) {
+            opts.Out.Write(SymbolPrinter.Print(info));
         }
 
         if (diags.HasErrors) {

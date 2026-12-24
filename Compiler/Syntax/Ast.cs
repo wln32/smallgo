@@ -64,6 +64,10 @@ public sealed class TypeParamDecl : Node {
 
 public sealed class ClassDecl : Decl {
     public string Name { get; set; }
+
+    /// <summary>Position of the class name itself (set by the parser; used by the symbol table).</summary>
+    public SourcePos NamePos { get; set; }
+
     public bool IsPublic { get; }
     public string File { get; }
     public List<FieldDecl> Fields { get; } = new();
@@ -83,6 +87,7 @@ public sealed class ClassDecl : Decl {
 
 public sealed class FieldDecl : Node {
     public string Name { get; }
+    public SourcePos NamePos { get; set; }
     public TypeRef Type { get; }
     public bool IsPublic { get; }
 
@@ -97,6 +102,7 @@ public sealed class FieldDecl : Node {
 
 public sealed class Param : Node {
     public string Name { get; }
+    public SourcePos NamePos { get; set; }
     public TypeRef Type { get; }
 
     public Param(SourcePos pos, string name, TypeRef type) : base(pos) {
@@ -107,6 +113,7 @@ public sealed class Param : Node {
 
 public sealed class FuncDecl : Decl {
     public string Name { get; set; }
+    public SourcePos NamePos { get; set; }
     public bool IsPublic { get; }
     public string File { get; }
 
@@ -153,6 +160,7 @@ public sealed class TopLevelComptime : Decl {
 
 public sealed class ValueDecl : Decl {
     public string Name { get; }
+    public SourcePos NamePos { get; set; }
     public TypeRef? Type { get; }
     public Expr? Init { get; set; }
     public bool IsPublic { get; }
@@ -188,6 +196,7 @@ public sealed class BlockStmt : Stmt {
 
 public sealed class LocalVarDecl : Stmt {
     public string Name { get; }
+    public SourcePos NamePos { get; set; }
     public TypeRef? Type { get; }
     public Expr? Init { get; set; }
     public bool IsConst { get; }
@@ -206,6 +215,7 @@ public sealed class LocalVarDecl : Stmt {
 /// </summary>
 public sealed class MultiAssignStmt : Stmt {
     public List<string> Names { get; }
+    public List<SourcePos> NamePositions { get; } = new();
     public bool IsDefine { get; }
     public Expr Value { get; set; }
 
@@ -218,6 +228,7 @@ public sealed class MultiAssignStmt : Stmt {
 
 public sealed class ShortDeclStmt : Stmt {
     public string Name { get; }
+    public SourcePos NamePos { get; set; }
     public Expr Init { get; set; }
 
     public ShortDeclStmt(SourcePos pos, string name, Expr init) : base(pos) {
@@ -292,6 +303,8 @@ public sealed class ForStmt : Stmt {
 public sealed class ForRangeStmt : Stmt {
     public string? KeyName { get; }
     public string? ValueName { get; }
+    public SourcePos KeyPos { get; set; }
+    public SourcePos ValuePos { get; set; }
     public Expr Subject { get; set; }
     public BlockStmt Body { get; }
 
@@ -409,6 +422,9 @@ public sealed class CallExpr : Expr {
 public sealed class SelectorExpr : Expr {
     public Expr Target { get; set; }
     public string Name { get; }
+
+    /// <summary>Position of the member name (right after the '.' / '?.').</summary>
+    public SourcePos NamePos { get; set; }
 
     /// <summary>True for <c>a?.b</c>: if the target is nil the whole chain evaluates to nil.</summary>
     public bool IsNullSafe { get; }
