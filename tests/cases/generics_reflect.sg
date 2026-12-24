@@ -1,0 +1,46 @@
+// reflection over generic declarations: it stays at the declaration level, so a
+// generic class is listed by its declared name and its fields by their type parameters
+
+public class Box[T] {
+    public value T
+}
+
+public class Pair[A, B] {
+    public first A
+    public second B
+}
+
+public class Plain {
+    public n int64
+}
+
+const Classes = comptime (string-join (classes) ",")
+const BoxParams = comptime (string-join (type-params "Box") ",")
+const PairParams = comptime (string-join (type-params "Pair") "|")
+const PlainParams = comptime (length (type-params "Plain"))
+const BoxFields = comptime (string-join (fields "Box") ",")
+const BoxFieldTypes = comptime (string-join (field-types "Box") ",")
+const PairFieldCount = comptime (number->string (length (fields "Pair")))
+const IsGeneric = comptime (> (length (type-params "Box")) 0)
+// an instantiation name is not a declared class: instances only exist while type checking
+const InstanceIsClass = comptime (class? "Box[int64]")
+
+public func main() {
+    println(Classes)
+    println(BoxParams)
+    println(PairParams)
+    println(PlainParams)
+    println(BoxFields)
+    println(BoxFieldTypes)
+    println(PairFieldCount)
+    println(IsGeneric)
+    println(InstanceIsClass)
+
+    if comptime (= (length (type-params "Box")) 1) {
+        b := Box[int64]{value: 5}
+        println(b.value)
+    }
+    p := Pair[string, bool]{first: "a", second: true}
+    println(p.first)
+    println(p.second)
+}

@@ -13,6 +13,7 @@ public interface IComptimeHost {
     IReadOnlyList<string> ConstNames { get; }
 
     bool HasClass(string className);
+    IReadOnlyList<string>? TypeParams(string className);
     IReadOnlyList<string>? FieldNames(string className);
     IReadOnlyList<string>? FieldTypes(string className);
     IReadOnlyList<string>? MethodNames(string className);
@@ -33,6 +34,11 @@ public static class HostBuiltins {
 
         Define(g, "classes", 0, 0, (e, a) => LValOps.ListFrom(host.ClassNames.ToArray()));
         Define(g, "class?", 1, 1, (e, a) => LBool.Of(host.HasClass(Str(a[0], "class?"))));
+        Define(g, "type-params", 1, 1, (e, a) => {
+            string cls = Str(a[0], "type-params");
+            var names = host.TypeParams(cls) ?? throw new LispException($"unknown class '{cls}'");
+            return LValOps.ListFrom(names.ToArray());
+        });
         Define(g, "fields", 1, 1, (e, a) => {
             string cls = Str(a[0], "fields");
             var names = host.FieldNames(cls) ?? throw new LispException($"unknown class '{cls}'");

@@ -60,6 +60,15 @@ public sealed class ComptimeHost : IComptimeHost {
 
     public bool HasClass(string className) => _classes.ContainsKey(className);
 
+    /// <summary>
+    /// Type parameter names of a generic class declaration. Reflection stays at the declaration
+    /// level: instantiations such as <c>Box[int64]</c> do not exist when comptime runs.
+    /// </summary>
+    public IReadOnlyList<string>? TypeParams(string className) =>
+        _classes.TryGetValue(className, out var cls)
+            ? cls.TypeParams.Select(p => p.Name).ToList()
+            : null;
+
     public IReadOnlyList<string>? FieldNames(string className) =>
         _classes.TryGetValue(className, out var cls)
             ? cls.Fields.Select(f => f.Name).ToList()
