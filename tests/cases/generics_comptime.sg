@@ -1,0 +1,75 @@
+// Phase C: comptime is re-run for every instantiation with the type parameters bound,
+// so 'if comptime' can specialize the body per concrete type. Branches that are not
+// selected for an instantiation are dropped before type checking.
+
+public class Point {
+    public x int64
+}
+
+public class Blob {
+    public n int64
+}
+
+public class Box[T] {
+    public value T
+}
+
+public func (b Box[T]) Twice() T {
+    if comptime (= T "int64") {
+        return b.value + b.value
+    } else {
+        if comptime (= T "string") {
+            return b.value + b.value
+        } else {
+            // for any other T: '+ would not compile on Point/Blob, so it is never emitted
+            return b.value
+        }
+    }
+}
+
+public func (b Box[T]) Describe() string {
+    if comptime (= T "int64") {
+        return "int:" + str(b.value)
+    } else if comptime (= T "string") {
+        return "str:" + b.value
+    } else if comptime (= T "Point") {
+        return "point(" + str(b.value.x) + ")"
+    }
+    // T is a type, not a value: outside a comptime form it cannot be used
+    return comptime (string-append "other:" T)
+}
+
+// the lisp engine sees T, so even the computed value can depend on it
+public func (b Box[T]) Size() int64 {
+    return comptime (if (= T "int64") 8 (if (= T "string") 16 0))
+}
+
+func tag[T](v T) string {
+    return comptime (string-append "instantiated with " T)
+}
+
+public func main() {
+    i := Box[int64]{value: 21}
+    println(i.Twice())
+    println(i.Describe())
+    println(i.Size())
+
+    s := Box[string]{value: "ab"}
+    println(s.Twice())
+    println(s.Describe())
+    println(s.Size())
+
+    p := Box[Point]{value: Point{x: 7}}
+    println(p.Twice().x)
+    println(p.Describe())
+    println(p.Size())
+
+    bl := Box[Blob]{value: Blob{n: 1}}
+    println(bl.Twice().n)
+    println(bl.Describe())
+    println(bl.Size())
+
+    // a generic function body is expanded per instantiation too
+    println(tag[int64](1))
+    println(tag[List[string]](List[string]{"x"}))
+}

@@ -14,9 +14,17 @@ public sealed class ComptimeExpander {
     private readonly DiagnosticBag _diags;
     private readonly Dictionary<string, LVal> _constants = new();
 
+    /// <summary>
+    /// Environment comptime forms are evaluated in. Normally the lisp global environment; while
+    /// expanding a generic instantiation it is a child environment with the type parameters bound
+    /// (so <c>if comptime (= T "int64")</c> can specialize per instantiation).
+    /// </summary>
+    private LispEnv _currentEnv;
+
     public ComptimeExpander(LispEvaluator ev, DiagnosticBag diags) {
         _ev = ev;
         _diags = diags;
+        _currentEnv = ev.Global;
     }
 
     /// <summary>Number of comptime evaluations performed (for --stats).</summary>
@@ -47,8 +55,35 @@ public sealed class ComptimeExpander {
                 break;
 
             case FuncDecl fn:
+                // generic bodies are expanded later, once per instantiation, with the type
+                // parameters bound in the lisp environment
+                if (IsGenericBody(fn)) break;
                 fn.Body.Stmts = ExpandStmts(fn.Body.Stmts);
                 break;
+        }
+    }
+
+    private static bool IsGenericBody(FuncDecl fn) =>
+        fn.IsGeneric || (fn.Receiver != null && fn.Receiver.Type.Args.Count > 0);
+
+    /// <summary>
+    /// Expands the body of one monomorphized copy. <paramref name="typeParamValues"/> binds each
+    /// type parameter to its concrete type name (<c>T</c> = <c>"int64"</c>), so lisp code can
+    /// branch on the instantiation.
+    /// </summary>
+    public void ExpandFunctionBody(FuncDecl specialized, IReadOnlyDictionary<string, string> typeParamValues) {
+        var child = new LispEnv(_ev.Global);
+        foreach (var kv in typeParamValues) child.Define(kv.Key, new LString(kv.Value));
+
+        var savedEnv = _currentEnv;
+        var savedConstants = new Dictionary<string, LVal>(_constants);
+        _currentEnv = child;
+        try {
+            specialized.Body.Stmts = ExpandStmts(specialized.Body.Stmts);
+        } finally {
+            _currentEnv = savedEnv;
+            _constants.Clear();
+            foreach (var kv in savedConstants) _constants[kv.Key] = kv.Value;
         }
     }
 
@@ -195,7 +230,7 @@ public sealed class ComptimeExpander {
                 return null;
             }
             EvaluationCount++;
-            return _ev.Eval(form, _ev.Global);
+            return _ev.Eval(form, _currentEnv);
         } catch (LispException ex) {
             _diags.Error(pos, $"comptime evaluation failed: {ex.Message}");
             return null;
@@ -229,7 +264,7 @@ public sealed class ComptimeExpander {
     private void InjectConstant(string name, Expr init) {
         if (!TryEvalConstant(init, out var value)) return;
         _constants[name] = value;
-        _ev.Global.Define(name, value);
+        _currentEnv.Define(name, value);
     }
 
     /// <summary>
@@ -243,7 +278,7 @@ public sealed class ComptimeExpander {
         if (form == null) return false;
         _ev.ResetSteps();
         try {
-            value = _ev.Eval(form, _ev.Global);
+            value = _ev.Eval(form, _currentEnv);
             return true;
         } catch (LispException) {
             return false;

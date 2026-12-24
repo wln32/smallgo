@@ -55,8 +55,8 @@ public static class Driver {
         var expander = new ComptimeExpander(evaluator, diags);
         expander.ExpandAll(files);
 
-        // ---- type checking
-        var info = Checker.Check(files, diags);
+        // ---- type checking (with the expander, so each generic instantiation re-runs comptime)
+        var info = Checker.Check(files, diags, expander);
 
         if (opts.DumpAst) {
             foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file));

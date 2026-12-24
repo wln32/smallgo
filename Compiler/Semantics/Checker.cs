@@ -39,13 +39,18 @@ public sealed class Checker {
     private const int MaxInstances = 200;
     private int _instanceCount;
 
-    private Checker(List<ParsedFile> files, DiagnosticBag diags) {
+    /// <summary>Runs comptime expansion on every monomorphized copy (Phase C).</summary>
+    private readonly SmallGo.Comptime.ComptimeExpander? _expander;
+
+    private Checker(List<ParsedFile> files, DiagnosticBag diags, SmallGo.Comptime.ComptimeExpander? expander) {
         _files = files;
         _diags = diags;
+        _expander = expander;
     }
 
-    public static CheckResult Check(List<ParsedFile> files, DiagnosticBag diags) {
-        var checker = new Checker(files, diags);
+    public static CheckResult Check(List<ParsedFile> files, DiagnosticBag diags,
+        SmallGo.Comptime.ComptimeExpander? expander = null) {
+        var checker = new Checker(files, diags, expander);
         checker.Run();
         return checker._result;
     }
@@ -178,6 +183,15 @@ public sealed class Checker {
     public static string InstanceName(string name, IEnumerable<SgType> argTypes) =>
         $"{name}[{string.Join(", ", argTypes.Select(t => t.Display))}]";
 
+    /// <summary>Binds each type parameter to its concrete type name for the lisp engine.</summary>
+    private static Dictionary<string, string> TypeParamValues(List<TypeParamDecl> typeParams, List<SgType> argTypes) {
+        var values = new Dictionary<string, string>();
+        for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
+            values[typeParams[i].Name] = argTypes[i].Display;
+        }
+        return values;
+    }
+
     // ------------------------------------------------------------ instantiation
 
     /// <summary>
@@ -215,8 +229,11 @@ public sealed class Checker {
             }
 
             if (_genericMethods.TryGetValue(generic.Name, out var methods)) {
+                var typeParamValues = TypeParamValues(generic.TypeParams, argTypes);
                 foreach (var method in methods) {
                     var specialized = new Specializer(substitution).Func(method, method.Name);
+                    // Phase C: expand comptime forms of this copy with the type parameters bound
+                    _expander?.ExpandFunctionBody(specialized, typeParamValues);
                     var minfo = new FuncInfo(method.Name, method.IsPublic, method.File, method.Pos, specialized);
                     minfo.Owner = info;
                     minfo.ReceiverType = SgType.Class(instanceName);
@@ -249,6 +266,7 @@ public sealed class Checker {
 
         var substitution = BuildSubstitution(generic.TypeParams, argRefs);
         var specialized = new Specializer(substitution).Func(generic, instanceName);
+        _expander?.ExpandFunctionBody(specialized, TypeParamValues(generic.TypeParams, argTypes));
         var info = new FuncInfo(instanceName, generic.IsPublic, generic.File, generic.Pos, specialized);
         info.ParamNames = specialized.Params.Select(p => p.Name).ToArray();
         info.IsInstance = true;
