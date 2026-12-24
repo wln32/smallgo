@@ -226,6 +226,7 @@ public sealed class Checker {
                 Error(info.Pos, $"'{info.Name}' needs a type or an initial value");
                 info.Type = SgType.Error;
             }
+            info.Checked = true;
         }
     }
 
@@ -447,6 +448,10 @@ public sealed class Checker {
     }
 
     private void CheckGlobalVisibility(VarInfo g, SourcePos usePos) {
+        if (!g.Checked) {
+            Error(usePos, $"'{g.Name}' must be declared before it is used (top-level declarations are initialized in source order)");
+            return;
+        }
         if (!g.IsPublic && g.File != _currentFile) {
             Error(usePos, $"'{g.Name}' is private to {g.File}");
         }

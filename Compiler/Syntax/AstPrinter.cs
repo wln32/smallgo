@@ -63,7 +63,7 @@ public static class AstPrinter {
                 if (v.Init != null) PrintExprLine(sb, "=", v.Init, types, depth + 1);
                 break;
             case ShortDeclStmt sd:
-                sb.AppendLine($"{pad}{sd.Name} := {ExprText(sd.Init, types)}{TypeOf(sd, types)}");
+                sb.AppendLine($"{pad}{sd.Name} := {ExprText(sd.Init, types)}");
                 break;
             case AssignStmt a:
                 sb.AppendLine($"{pad}{ExprText(a.Target, types)} {a.Op} {ExprText(a.Value, types)}{TypeOf(a, types)}");

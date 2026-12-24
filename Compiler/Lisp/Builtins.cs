@@ -89,6 +89,7 @@ public static class Builtins {
 
         // ---- comparison
         Add(g, "=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) == 0)));
+        Add(g, "!=", 2, 2, (e, a) => LBool.Of(NumericCompare(a[0], a[1]) != 0));
         Add(g, "<", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) < 0)));
         Add(g, "<=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) <= 0)));
         Add(g, ">", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) > 0)));

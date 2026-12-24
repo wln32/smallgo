@@ -80,6 +80,9 @@ public sealed class VarInfo {
     public Expr? Init { get; }
     public SgType Type { get; set; } = SgType.Error;
 
+    /// <summary>True once the initializer has been checked (globals initialize in source order).</summary>
+    public bool Checked { get; set; }
+
     public VarInfo(string name, bool isPublic, bool isConst, string file, SourcePos pos, string? declaredTypeName, Expr? init) {
         Name = name;
         IsPublic = isPublic;

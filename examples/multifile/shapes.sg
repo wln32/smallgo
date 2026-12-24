@@ -1,0 +1,33 @@
+// Library file of a two-file SmallGo program.
+// 'public' declarations can be used from any file; 'private' ones only from this file.
+
+public class Rectangle {
+    public width float64
+    public height float64
+}
+
+public func (r Rectangle) Area() float64 {
+    return r.width * r.height
+}
+
+// private method: only reachable from this file
+private func (r Rectangle) positive() bool {
+    return r.width > 0 && r.height > 0
+}
+
+public func (r Rectangle) Valid() bool {
+    return r.positive()
+}
+
+public func perimeter(r Rectangle) float64 {
+    return 2 * (r.width + r.height)
+}
+
+// private top-level function
+private func scaleFactor() float64 {
+    return 2.0
+}
+
+public func double(r Rectangle) Rectangle {
+    return Rectangle{width: r.width * scaleFactor(), height: r.height * scaleFactor()}
+}

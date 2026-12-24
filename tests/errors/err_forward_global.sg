@@ -1,0 +1,6 @@
+var a = b + 1
+var b = 2
+
+public func main() {
+    println(a)
+}

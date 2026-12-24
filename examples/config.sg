@@ -1,0 +1,49 @@
+// SmallGo example: conditional compilation driven by the embedded lisp engine.
+// Everything after 'if comptime' is decided at compile time: the branch that is
+// not taken is removed before type checking, so it never has to be valid code.
+
+public class Logger {
+    public level int64
+    public target string
+}
+
+public class Metrics {
+    public enabled bool
+}
+
+const BuildName = "demo"
+const Level = comptime (if (class? "Metrics") 3 1)
+const Banner = comptime (string-append BuildName "/" (number->string Level))
+
+// pick a string at compile time from the shape of the program
+const Summary = comptime (string-join (classes) " + ")
+
+public func main() {
+    println(Banner)
+    println(Summary)
+
+    if comptime (has-field "Logger" "target") {
+        log := Logger{level: Level, target: "stdout"}
+        println("logger -> " + log.target + " at level " + str(log.level))
+    } else {
+        println("no logger in this build")
+    }
+
+    // dead code elimination on a whole statement block
+    if comptime (class? "Tracer") {
+        // this branch references a class that does not exist; it is never compiled
+        t := Tracer{}
+        println(t.Spans())
+    }
+
+    if comptime (and (class? "Metrics") (has-field "Metrics" "enabled")) {
+        m := Metrics{enabled: true}
+        println(m.enabled)
+    }
+
+    // comptime works in any expression position, so it can size a loop
+    for i := 0; i < comptime (* 2 3); i++ {
+        print(i)
+    }
+    println("")
+}

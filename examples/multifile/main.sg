@@ -1,0 +1,29 @@
+// Main file of a two-file SmallGo program.
+//   smallgo run examples/multifile/main.sg examples/multifile/shapes.sg
+//
+// The comptime engine sees the declarations of every file in the program.
+
+const ShapeCount = comptime (length (classes))
+const ShapeNames = comptime (string-join (classes) ", ")
+const Version = comptime (string-append "shapes-" (number->string ShapeCount))
+
+public func main() {
+    r := Rectangle{width: 3, height: 4}
+    println(r.Area())
+    println(r.Valid())
+    println(perimeter(r))
+
+    // class variables are references: scaling returns a new object
+    big := double(r)
+    println(big.Area())
+    println(r.Area())
+
+    println(Version)
+    println(ShapeNames)
+
+    if comptime (has-method "Rectangle" "Area") {
+        println("Rectangle.Area() is available")
+    } else {
+        println("this branch is never compiled")
+    }
+}

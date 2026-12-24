@@ -1,0 +1,32 @@
+// SmallGo example: strings are immutable byte sequences, like Go.
+
+public func main() {
+    s := "hello"
+    println(len(s))
+    println(s + ", " + "world")
+    println(s == "hello")
+    println(s != "hello")
+    println(s < "z")
+    println(s == s)
+
+    var out string = ""
+    for i := 0; i < 3; i++ {
+        out += str(i)
+    }
+    println(out)
+
+    // str() formats any scalar value
+    println(str(1.5) + " " + str(true) + " " + str(42))
+
+    // raw strings keep backslashes
+    println(`c:\temp\file`)
+
+    // escapes
+    println("tab:\there")
+    println("quote:\"quoted\"")
+
+    // the empty string is the zero value of string
+    var empty string
+    println(empty == "")
+    println(len(empty))
+}
