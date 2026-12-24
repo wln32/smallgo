@@ -116,12 +116,26 @@ public static class LspJson {
     /// <summary>Converts a local path to a file:// URI (the form LSP uses).</summary>
     public static string ToUri(string path) => new Uri(Path.GetFullPath(path)).AbsoluteUri;
 
-    /// <summary>Converts a file:// URI back to a local path.</summary>
+    /// <summary>
+    /// Converts a file:// URI back to a local path. Clients spell these two ways:
+    /// <c>file:///C:/x/y.sg</c> (which <see cref="Uri.LocalPath"/> handles) and
+    /// <c>file:///c%3A/x/y.sg</c> (what VS Code sends, which .NET turns into <c>/c:/x/y.sg</c>
+    /// because the percent-encoded colon is data to it) — so a leading slash in front of a drive
+    /// letter is dropped and the path is normalised.
+    /// </summary>
     public static string? ToPath(string uri) {
+        if (string.IsNullOrEmpty(uri) || !uri.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) return null;
+        string local;
         try {
-            return uri.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
-                ? new Uri(uri).LocalPath
-                : null;
+            local = new Uri(uri).LocalPath;
+        } catch (Exception) {
+            return null;
+        }
+        if (local.Length >= 3 && local[0] == '/' && char.IsLetter(local[1]) && local[2] == ':') {
+            local = local.Substring(1);   // "/c:/x/y.sg" → "c:/x/y.sg"
+        }
+        try {
+            return Path.GetFullPath(local);
         } catch (Exception) {
             return null;
         }

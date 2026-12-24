@@ -17,6 +17,11 @@ $fixtureUri = ([System.Uri](Resolve-Path $fixture).Path).AbsoluteUri
 $fixtureRoot = ([System.Uri](Resolve-Path $fixtureDir).Path).AbsoluteUri
 $fixtureText = [System.IO.File]::ReadAllText($fixture)
 
+# VS Code spells file URIs as file:///c%3A/... (lower-case drive, percent-encoded colon) while
+# .NET prints file:///C:/...: the session uses the VS Code form, because that is what clients send.
+$full = (Resolve-Path $fixture).Path
+$fixtureVsUri = 'file:///' + $full.Substring(0, 1).ToLower() + '%3A' + $full.Substring(2).Replace('\', '/')
+
 function Frame([string]$json) {
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
     return "Content-Length: $($bytes.Length)`r`n`r`n$json"
@@ -48,10 +53,10 @@ $escapedText = $fixtureText.Replace('\', '\\').Replace('"', '\"').Replace("`r", 
 $session = @()
 $session += Frame ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"' + $fixtureRoot + '","capabilities":{}}}')
 $session += Frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
-$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $fixtureUri + '","languageId":"smallgo","version":1,"text":"' + $escapedText + '"}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureUri + '"},"position":{"line":15,"character":4}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $fixtureUri + '"},"position":{"line":16,"character":15}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $fixtureUri + '"}}}')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $fixtureVsUri + '","languageId":"smallgo","version":1,"text":"' + $escapedText + '"}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":4}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":16,"character":15}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"}}}')
 $session += Frame '{"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 

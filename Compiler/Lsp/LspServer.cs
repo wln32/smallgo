@@ -141,9 +141,13 @@ public sealed class LspServer {
         string? uri = LspJson.Str(document, "uri");
         string? text = LspJson.Str(document, "text");
         string? path = uri == null ? null : LspJson.ToPath(uri);
-        if (path == null) return;
+        if (path == null) {
+            Log($"didOpen: cannot turn '{uri}' into a local path");
+            return;
+        }
 
         _documents.Open(path, text ?? "");
+        Log($"didOpen {path}");
         _activePath = path;
         Recompile();
     }
@@ -264,8 +268,11 @@ public sealed class LspServer {
         int character = LspJson.Int(position, "character") ?? 0;
 
         // use the text that was actually compiled: it may be an open buffer, not the file on disk
-        var parsed = _compilation?.Parsed.FirstOrDefault(f => f.Path == path);
-        if (parsed == null) return (path, SourcePos.None);
+        var parsed = _compilation?.Parsed.FirstOrDefault(f => Path.GetFullPath(f.Path) == path);
+        if (parsed == null) {
+            Log($"{path} is not part of the current program ({_compilation?.Parsed.Count ?? 0} file(s))");
+            return (path, SourcePos.None);
+        }
         return (path, new LineIndex(parsed.Source).ToSourcePos(path, line, character));
     }
 
