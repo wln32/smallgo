@@ -16,8 +16,8 @@ if (-not (Test-Path $exe)) {
     exit 1
 }
 
-$stdoutFile = Join-Path ([IO.Path]::GetTempPath()) 'smallgo-test-out.txt'
-$stderrFile = Join-Path ([IO.Path]::GetTempPath()) 'smallgo-test-err.txt'
+$stdoutFile = $null
+$stderrFile = $null
 
 function Normalize([string]$text) {
     if ($null -eq $text) { return '' }
@@ -36,12 +36,21 @@ function Get-ArgList([string]$caseFile) {
 }
 
 function Invoke-SmallGo([string[]]$runArgs) {
-    $quoted = ($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
-    $proc = Start-Process -FilePath $exe -ArgumentList @('run', $quoted) -NoNewWindow -Wait -PassThru `
-        -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = 'run ' + (($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $outText = $proc.StandardOutput.ReadToEnd()
+    $errText = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
     $script:lastExitCode = $proc.ExitCode
-    $script:lastStdout = Normalize (Get-Content -Raw $stdoutFile)
-    $script:lastStderr = Normalize (Get-Content -Raw $stderrFile)
+    $script:lastStdout = Normalize $outText
+    $script:lastStderr = Normalize $errText
+    $proc.Dispose()
 }
 
 $pass = 0

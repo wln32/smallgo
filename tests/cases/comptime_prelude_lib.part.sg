@@ -1,0 +1,9 @@
+// A "comptime library" file: it only defines lisp helpers and returns a dummy constant.
+// The lisp global environment is shared by every comptime form in the program, so
+// functions defined here are usable from other files.
+
+const Prelude = comptime (begin
+    (define (bracket x) (string-append "[" x "]"))
+    (define (repeat s n) (string-join (map (lambda (_) s) (range n)) ""))
+    (define (clamp lo hi v) (if (< v lo) lo (if (> v hi) hi v)))
+    0)

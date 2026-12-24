@@ -1,0 +1,27 @@
+// Using the lisp helpers defined in another file (see comptime_prelude_lib.part.sg)
+
+const Level = comptime (clamp 1 5 (+ 2 3))
+const Tag = comptime (bracket (number->string Level))
+const Rule = comptime (repeat "-" 4)
+
+public class P {
+    public x int64
+    public y int64
+}
+
+// compile-time reflection combined with list operations: "P:2" style summary
+const Summary = comptime (string-join
+    (map (lambda (c) (string-append c ":" (number->string (length (fields c))))) (classes))
+    " ")
+
+// a compile-time assertion: it passes here, and would stop the build if it failed
+// (see tests/errors/err_assert.sg)
+const Checked = comptime (assert (> Level 3) "level must be > 3")
+
+public func main() {
+    println(Level)
+    println(Tag)
+    println(Rule)
+    println(Summary)
+    println(Checked == nil)
+}

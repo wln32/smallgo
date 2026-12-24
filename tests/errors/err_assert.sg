@@ -1,0 +1,7 @@
+// a failing compile-time assert stops the build with a positioned diagnostic
+const Level = comptime (+ 1 2)
+const Checked = comptime (assert (> Level 10) "level must be > 10")
+
+public func main() {
+    println(Checked == nil)
+}

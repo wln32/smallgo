@@ -1,0 +1,43 @@
+// comptime is an expression, so it composes anywhere an expression is allowed
+
+public class K {
+    public v int64
+}
+
+func make(x int64) int64 {
+    return x
+}
+
+func retC() int64 {
+    return comptime (* 2 21)
+}
+
+const N = comptime (+ 1 2) + comptime (* 2 2)
+
+public func main() {
+    var v int64 = comptime (+ 1 1)
+    v = comptime (* 3 3)
+    println(v)
+    println(make(comptime (+ 4 4)))
+    println(K{v: comptime (+ 2 3)}.v)
+    println(comptime (string-append "a" "b") + comptime (string-append "c" "d"))
+    println(retC())
+    println(N)
+    println(comptime (* 1.5 2) + comptime (+ 1 1))
+
+    // compile-time bound in a for loop
+    for i := 0; i < comptime (+ 1 1); i++ {
+        println("loop " + str(i))
+    }
+
+    // a comptime condition mixed with a runtime condition is an ordinary if
+    flag := true
+    if comptime (> 2 1) && flag {
+        println("comptime AND runtime")
+    }
+    if flag && comptime (> 1 2) {
+        println("dead")
+    } else {
+        println("runtime condition decides")
+    }
+}
