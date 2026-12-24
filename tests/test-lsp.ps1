@@ -57,7 +57,17 @@ $session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"
 $session += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":4}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":16,"character":15}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"}}}')
-$session += Frame '{"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}'
+# completion inside main(), and member completion right after "p."
+$session += Frame ('{"jsonrpc":"2.0","id":6,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":17,"character":12}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":7,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":16,"character":15}}}')
+# references of "Point": its declaration, the receiver type of Sum and the class literal
+$session += Frame ('{"jsonrpc":"2.0","id":8,"method":"textDocument/references","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":9},"context":{"includeDeclaration":true}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":9,"method":"textDocument/references","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":9},"context":{"includeDeclaration":false}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":10,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":9}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":11,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":16,"character":4},"newName":"sum"}}')
+$session += Frame ('{"jsonrpc":"2.0","id":12,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":9},"newName":"class"}}')
+$session += Frame ('{"jsonrpc":"2.0","id":13,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"}}}')
+$session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
 # --------------------------------------------------------------- run the server
@@ -104,6 +114,10 @@ Check ($initialize.result.capabilities.textDocumentSync -eq 1) "capabilities: te
 Check ($initialize.result.capabilities.hoverProvider -eq $true) "capabilities: hoverProvider"
 Check ($initialize.result.capabilities.definitionProvider -eq $true) "capabilities: definitionProvider"
 Check ($initialize.result.capabilities.documentSymbolProvider -eq $true) "capabilities: documentSymbolProvider"
+Check ($null -ne $initialize.result.capabilities.completionProvider) "capabilities: completionProvider"
+Check ($initialize.result.capabilities.referencesProvider -eq $true) "capabilities: referencesProvider"
+Check ($initialize.result.capabilities.renameProvider.prepareProvider -eq $true) "capabilities: renameProvider with prepareProvider"
+Check ($initialize.result.capabilities.foldingRangeProvider -eq $true) "capabilities: foldingRangeProvider"
 
 $published = @($messages | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' })
 Check ($published.Count -ge 1) "publishDiagnostics sent after didOpen"
@@ -147,7 +161,54 @@ $pointChildren = @($point.children | ForEach-Object { $_.name })
 Check ($pointChildren -contains 'x') "documentSymbol nests fields under the class"
 Check ($pointChildren -contains 'Sum') "documentSymbol nests methods under the class"
 
-$shutdown = $messages | Where-Object { $_.id -eq 5 } | Select-Object -First 1
+$completion = $messages | Where-Object { $_.id -eq 6 } | Select-Object -First 1
+Check ($null -ne $completion) "completion answered"
+$completionLabels = @($completion.result.items | ForEach-Object { $_.label })
+Check ($completionLabels -contains 'p') "completion offers the local declared before the cursor"
+Check ($completionLabels -contains 'Point') "completion offers the class"
+Check ($completionLabels -contains 'helper') "completion offers the function"
+
+# right after "p." only the receiver's members come back
+$members = $messages | Where-Object { $_.id -eq 7 } | Select-Object -First 1
+$memberLabels = @($members.result.items | ForEach-Object { $_.label })
+Check ($memberLabels -contains 'x') "member completion offers the field x"
+Check ($memberLabels -contains 'Sum') "member completion offers the method Sum"
+Check ($memberLabels.Count -eq 3) "member completion returns only the members of Point (x, y, Sum)"
+
+$references = $messages | Where-Object { $_.id -eq 8 } | Select-Object -First 1
+$referenceList = @($references.result)
+Check ($referenceList.Count -eq 3) "references lists the declaration and the two uses"
+Check (@($referenceList | Where-Object { $_.range.start.line -eq 1 }).Count -eq 1) "references includes the declaration"
+Check (@($referenceList | Where-Object { $_.range.start.line -eq 6 }).Count -eq 1) "references includes the method receiver type"
+Check (@($referenceList | Where-Object { $_.range.start.line -eq 15 }).Count -eq 1) "references includes the class literal in main"
+
+$withoutDeclaration = $messages | Where-Object { $_.id -eq 9 } | Select-Object -First 1
+Check (@($withoutDeclaration.result).Count -eq 2) "references can leave out the declaration"
+
+$prepare = $messages | Where-Object { $_.id -eq 10 } | Select-Object -First 1
+Check ($prepare.result.placeholder -eq 'Point') "prepareRename names the symbol"
+Check ($prepare.result.range.start.line -eq 15) "prepareRename highlights the identifier under the cursor"
+
+$rename = $messages | Where-Object { $_.id -eq 11 } | Select-Object -First 1
+$changes = $rename.result.changes
+$journal = $changes.PSObject.Properties | Select-Object -First 1
+Check ($journal.Name -eq $fixtureUri) "rename edits the same file"
+$edits = @($journal.Value)
+Check ($edits.Count -eq 2) "rename edits the declaration and the use of total"
+Check (@($edits | Where-Object { $_.newText -eq 'sum' }).Count -eq 2) "rename carries the new name"
+Check (@($edits | Where-Object { $_.range.start.line -eq 16 }).Count -eq 1) "rename covers the declaration line"
+
+$badRename = $messages | Where-Object { $_.id -eq 12 } | Select-Object -First 1
+Check ($null -ne $badRename.error) "rename to a reserved word is rejected"
+Check ($badRename.error.message -like '*reserved word*') "rejection says why"
+
+$folding = $messages | Where-Object { $_.id -eq 13 } | Select-Object -First 1
+$foldingRanges = @($folding.result)
+Check ($foldingRanges.Count -eq 4) "foldingRange finds the four blocks of the fixture"
+Check (@($foldingRanges | Where-Object { $_.startLine -eq 1 -and $_.endLine -eq 4 }).Count -eq 1) "the class body folds"
+Check (@($foldingRanges | Where-Object { $_.startLine -eq 14 -and $_.endLine -eq 19 }).Count -eq 1) "the main body folds"
+
+$shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"
 
 Write-Host ""

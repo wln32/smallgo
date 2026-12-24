@@ -316,6 +316,10 @@ public sealed class Checker {
                 var typeParamValues = TypeParamValues(generic.TypeParams, argTypes);
                 foreach (var method in methods) {
                     var specialized = new Specializer(substitution).Func(method, method.Name);
+                    // the receiver type of a generic method names the template class
+                    if (method.Receiver != null) {
+                        UseSymbol(generic.Name, method.Receiver.Type.Pos, _genericClassSymbols.TryGetValue(generic.Name, out var receiverSymbol) ? receiverSymbol : null);
+                    }
                     // Phase C: expand comptime forms of this copy with the type parameters bound
                     _expander?.ExpandFunctionBody(specialized, typeParamValues);
                     var minfo = new FuncInfo(method.Name, method.IsPublic, method.File, method.Pos, specialized);
@@ -590,6 +594,9 @@ public sealed class Checker {
                 }
                 info.Owner = owner;
                 info.ReceiverType = SgType.Class(owner.Name);
+                // the receiver type is a use of the class name: definition, references and rename
+                // must find it too
+                UseSymbol(fn.Receiver.Type.Name, fn.Receiver.Type.Pos, owner.Symbol);
                 info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Method,
                     fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, owner.Symbol, fn.End);
                 for (int i = 0; i < fn.Params.Count && i < info.ParamTypes.Length; i++) {

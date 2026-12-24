@@ -1,6 +1,6 @@
 symbols:
-  Class Point : Point public @ tests/cases/symbols.sg:4:14 (2 refs)
-  Class Box : <error> public @ tests/cases/symbols.sg:13:14 (1 refs)
+  Class Point : Point public @ tests/cases/symbols.sg:4:14 (3 refs)
+  Class Box : <error> public @ tests/cases/symbols.sg:13:14 (2 refs)
   Field x : int64 in Point public @ tests/cases/symbols.sg:5:12 (1 refs)
   Field y : int64 in Point public @ tests/cases/symbols.sg:6:12 (1 refs)
   Method Sum : int64 in Point public @ tests/cases/symbols.sg:9:23 (2 refs)
@@ -30,6 +30,7 @@ names:
   tests/cases/symbols.sg:5:12 decl x -> Field x
   tests/cases/symbols.sg:6:12 decl y -> Field y
   tests/cases/symbols.sg:9:14 decl p -> Parameter p
+  tests/cases/symbols.sg:9:16 use  Point -> Class Point
   tests/cases/symbols.sg:9:23 decl Sum -> Method Sum
   tests/cases/symbols.sg:10:12 use  p -> Parameter p
   tests/cases/symbols.sg:10:14 use  x -> Field x
@@ -37,6 +38,7 @@ names:
   tests/cases/symbols.sg:10:20 use  y -> Field y
   tests/cases/symbols.sg:13:14 decl Box -> Class Box
   tests/cases/symbols.sg:17:14 decl b -> Parameter b
+  tests/cases/symbols.sg:17:16 use  Box -> Class Box
   tests/cases/symbols.sg:17:24 decl Get -> Method Get
   tests/cases/symbols.sg:18:12 use  b -> Parameter b
   tests/cases/symbols.sg:18:13 use  value -> -

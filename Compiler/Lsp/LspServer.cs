@@ -96,6 +96,18 @@ public sealed class LspServer {
             case "textDocument/definition":
                 HandleDefinition(id, parameters);
                 break;
+            case "textDocument/references":
+                HandleReferences(id, parameters);
+                break;
+            case "textDocument/prepareRename":
+                HandlePrepareRename(id, parameters);
+                break;
+            case "textDocument/rename":
+                HandleRename(id, parameters);
+                break;
+            case "textDocument/foldingRange":
+                HandleFoldingRange(id, parameters);
+                break;
             case "textDocument/documentSymbol":
                 HandleDocumentSymbol(id, parameters);
                 break;
@@ -131,6 +143,9 @@ public sealed class LspServer {
                 ["triggerCharacters"] = new JsonArray { ".", "?" },
                 ["resolveProvider"] = false,
             },
+            ["referencesProvider"] = true,
+            ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
+            ["foldingRangeProvider"] = true,
         };
         _connection.Respond(id, new JsonObject {
             ["capabilities"] = capabilities,
@@ -331,6 +346,56 @@ public sealed class LspServer {
             Math.Max(0, declaration.Line - 1),
             Math.Max(0, declaration.Column - 1),
             symbol.Name.Length));
+    }
+
+    private void HandleReferences(JsonNode? id, JsonNode? parameters) {
+        var (_, pos) = ResolvePosition(parameters);
+        var symbol = _compilation?.Result.OccurrenceAt(pos)?.Symbol;
+        if (symbol == null) {
+            _connection.Respond(id, new JsonArray());
+            return;
+        }
+
+        // context.includeDeclaration tells us whether the declaration belongs in the list
+        bool includeDeclaration = LspJson.Bool(LspJson.Obj(parameters, "context"), "includeDeclaration") ?? true;
+        _connection.Respond(id, ReferencesProvider.Locations(symbol, includeDeclaration));
+    }
+
+    private void HandlePrepareRename(JsonNode? id, JsonNode? parameters) {
+        var (_, pos) = ResolvePosition(parameters);
+        var occurrence = _compilation?.Result.OccurrenceAt(pos);
+        // null tells the editor that this position cannot be renamed
+        _connection.Respond(id, occurrence?.Symbol == null ? null : ReferencesProvider.PrepareRename(occurrence!));
+    }
+
+    private void HandleRename(JsonNode? id, JsonNode? parameters) {
+        var (_, pos) = ResolvePosition(parameters);
+        var symbol = _compilation?.Result.OccurrenceAt(pos)?.Symbol;
+        if (symbol == null) {
+            _connection.RespondError(id, -32602, "there is no known symbol at this position");
+            return;
+        }
+
+        string newName = LspJson.Str(parameters, "newName") ?? "";
+        var edit = ReferencesProvider.Rename(symbol, newName, out string? error);
+        if (edit == null) {
+            _connection.RespondError(id, -32602, error ?? "cannot rename this symbol");
+            return;
+        }
+        _connection.Respond(id, edit);
+    }
+
+    private void HandleFoldingRange(JsonNode? id, JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => Path.GetFullPath(f.Path) == path);
+        if (parsed == null) {
+            _connection.Respond(id, new JsonArray());
+            return;
+        }
+        // fold the text the editor shows, not the AST: a half-typed file still folds
+        _connection.Respond(id, FoldingRangeProvider.Build(parsed.Source));
     }
 
     private void HandleDocumentSymbol(JsonNode? id, JsonNode? parameters) {

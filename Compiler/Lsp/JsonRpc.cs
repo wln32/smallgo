@@ -99,6 +99,9 @@ public static class LspJson {
     public static int? Int(JsonNode? node, string name) =>
         node is JsonObject obj && obj[name] is JsonValue value && value.TryGetValue<int>(out var i) ? i : null;
 
+    public static bool? Bool(JsonNode? node, string name) =>
+        node is JsonObject obj && obj[name] is JsonValue value && value.TryGetValue<bool>(out var b) ? b : null;
+
     public static JsonNode? Obj(JsonNode? node, string name) =>
         node is JsonObject obj ? obj[name] : null;
 
