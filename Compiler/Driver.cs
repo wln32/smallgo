@@ -1,0 +1,98 @@
+using SmallGo.Comptime;
+using SmallGo.Diagnostics;
+using SmallGo.Lisp;
+using SmallGo.Runtime;
+using SmallGo.Semantics;
+using SmallGo.Syntax;
+
+namespace SmallGo;
+
+public sealed class CompileOptions {
+    public bool Run;
+    public bool DumpTokens;
+    public bool DumpAst;
+    public bool DumpTypes;
+    public bool TraceComptime;
+    public long MaxComptimeSteps = 2_000_000;
+    public long MaxRunSteps = 50_000_000;
+    public TextWriter Out = Console.Out;
+    public TextWriter Err = Console.Error;
+}
+
+/// <summary>Drives the whole pipeline: read → lex → parse → comptime → check → run.</summary>
+public static class Driver {
+    public static int CompileAndRun(List<string> paths, CompileOptions opts) {
+        var diags = new DiagnosticBag();
+
+        // ---- read + lex + parse
+        var files = new List<ParsedFile>();
+        foreach (var path in paths) {
+            string source;
+            try {
+                source = File.ReadAllText(path);
+            } catch (Exception ex) {
+                opts.Err.WriteLine($"{path}: error: cannot read source file: {ex.Message}");
+                return 1;
+            }
+            if (opts.DumpTokens) DumpTokensFor(path, source, opts.Out);
+            var parsed = Parser.Parse(path, source, diags);
+            if (parsed != null) files.Add(parsed);
+        }
+
+        if (diags.HasErrors) {
+            diags.ReportAll(opts.Err);
+            return 1;
+        }
+
+        // ---- comptime expansion (lisp engine)
+        var evaluator = new LispEvaluator { MaxSteps = opts.MaxComptimeSteps };
+        if (opts.TraceComptime) evaluator.Log = opts.Err;
+        HostBuiltins.Install(evaluator, new ComptimeHost(files));
+        var expander = new ComptimeExpander(evaluator, diags);
+        expander.ExpandAll(files);
+
+        // ---- type checking
+        var info = Checker.Check(files, diags);
+
+        if (opts.DumpAst) {
+            foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file));
+        }
+        if (opts.DumpTypes) {
+            foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file, info.Types));
+        }
+
+        if (diags.HasErrors) {
+            diags.ReportAll(opts.Err);
+            return 1;
+        }
+
+        if (opts.TraceComptime && evaluator.LogBuffer.Count > 0) {
+            opts.Err.WriteLine($"comptime: {expander.EvaluationCount} evaluation(s), {evaluator.LogBuffer.Count} printed line(s)");
+        }
+
+        if (!opts.Run) return 0;
+
+        // ---- execute
+        var interpreter = new Interpreter(info, opts.Out) { MaxSteps = opts.MaxRunSteps };
+        try {
+            interpreter.Run();
+            return 0;
+        } catch (SgRuntimeError err) {
+            opts.Err.WriteLine($"{err.Pos}: runtime error: {err.Message}");
+            if (interpreter.CallStack.Length > 0) {
+                opts.Err.WriteLine($"  in {interpreter.CallStack}");
+            }
+            return 1;
+        }
+    }
+
+    private static void DumpTokensFor(string path, string source, TextWriter writer) {
+        var diags = new DiagnosticBag();
+        var tokens = new Lexer(path, source, diags).Tokenize();
+        foreach (var t in tokens) {
+            string text = t.Kind == TokenKind.LispForm ? $" {t.Text}" : t.Text.Length > 0 ? $" '{t.Text}'" : "";
+            writer.WriteLine($"{t.Pos.Line}:{t.Pos.Column} {t.Kind}{text}");
+        }
+        diags.ReportAll(writer);
+    }
+}

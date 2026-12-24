@@ -150,7 +150,7 @@ public sealed class ShortDeclStmt : Stmt {
 public sealed class AssignStmt : Stmt {
     /// <summary>One of "=", "+=", "-=", "*=", "/=".</summary>
     public string Op { get; }
-    public Expr Target { get; }
+    public Expr Target { get; set; }
     public Expr Value { get; set; }
 
     public AssignStmt(SourcePos pos, string op, Expr target, Expr value) : base(pos) {
@@ -161,7 +161,7 @@ public sealed class AssignStmt : Stmt {
 }
 
 public sealed class IncDecStmt : Stmt {
-    public Expr Target { get; }
+    public Expr Target { get; set; }
     public bool IsIncrement { get; }
 
     public IncDecStmt(SourcePos pos, Expr target, bool isIncrement) : base(pos) {

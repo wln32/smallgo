@@ -1,0 +1,6 @@
+const N = 5
+
+public func main() {
+    N = 6
+    println(N)
+}

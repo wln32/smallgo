@@ -1,0 +1,5 @@
+public func main() {
+    if comptime (+ 2 3) {
+        println("x")
+    }
+}

@@ -1,0 +1,134 @@
+# SmallGo test runner.
+#   pwsh tests/run-tests.ps1            run all tests
+#   pwsh tests/run-tests.ps1 -Update    regenerate the .out files from the current compiler
+#
+# cases/<name>.sg      must exit 0, print exactly <name>.out on stdout and nothing on stderr
+# cases/<name>.files   optional list of files to pass (paths relative to the repo root)
+# errors/<name>.sg     must fail and every line of <name>.err must appear in the output
+
+param([switch]$Update)
+
+$ErrorActionPreference = 'Continue'
+$repo = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $repo 'bin\Debug\net10.0\smallgo.exe'
+if (-not (Test-Path $exe)) {
+    Write-Host "smallgo.exe not found: run 'dotnet build' first" -ForegroundColor Red
+    exit 1
+}
+
+$stdoutFile = Join-Path ([IO.Path]::GetTempPath()) 'smallgo-test-out.txt'
+$stderrFile = Join-Path ([IO.Path]::GetTempPath()) 'smallgo-test-err.txt'
+
+function Normalize([string]$text) {
+    if ($null -eq $text) { return '' }
+    return ($text -replace "`r`n", "`n").TrimEnd()
+}
+
+function Get-ArgList([string]$caseFile) {
+    $listFile = [IO.Path]::ChangeExtension($caseFile, '.files')
+    if (Test-Path $listFile) {
+        $paths = Get-Content $listFile |
+            Where-Object { $_.Trim() -ne '' } |
+            ForEach-Object { Join-Path $repo $_.Trim() }
+        return , [string[]]$paths
+    }
+    return , [string[]]@($caseFile)
+}
+
+function Invoke-SmallGo([string[]]$runArgs) {
+    $quoted = ($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $proc = Start-Process -FilePath $exe -ArgumentList @('run', $quoted) -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+    $script:lastExitCode = $proc.ExitCode
+    $script:lastStdout = Normalize (Get-Content -Raw $stdoutFile)
+    $script:lastStderr = Normalize (Get-Content -Raw $stderrFile)
+}
+
+$pass = 0
+$fail = 0
+
+# ---------------------------------------------------------------- output cases
+
+foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.sg') | Sort-Object Name) {
+    if ($case.Name -like '*.part.sg') { continue }
+    $expectedFile = [IO.Path]::ChangeExtension($case.FullName, '.out')
+    Invoke-SmallGo (Get-ArgList $case.FullName)
+
+    if ($Update) {
+        if ($lastExitCode -ne 0) {
+            Write-Host "SKIP update $($case.Name): compiler exited with $lastExitCode" -ForegroundColor Yellow
+            Write-Host $lastStderr
+            continue
+        }
+        $lastStdout | Set-Content -NoNewline -Path $expectedFile
+        Write-Host "updated $($case.BaseName).out" -ForegroundColor DarkGray
+        continue
+    }
+
+    if ($lastExitCode -ne 0) {
+        Write-Host "FAIL $($case.Name): compiler exited with $lastExitCode" -ForegroundColor Red
+        Write-Host $lastStderr
+        $fail++
+        continue
+    }
+    if ($lastStderr -ne '') {
+        Write-Host "FAIL $($case.Name): unexpected output on stderr" -ForegroundColor Red
+        Write-Host $lastStderr
+        $fail++
+        continue
+    }
+    if (-not (Test-Path $expectedFile)) {
+        Write-Host "FAIL $($case.Name): missing $($case.BaseName).out" -ForegroundColor Red
+        $fail++
+        continue
+    }
+    $expected = Normalize (Get-Content -Raw $expectedFile)
+    if ($lastStdout -ne $expected) {
+        Write-Host "FAIL $($case.Name): output mismatch" -ForegroundColor Red
+        Write-Host "--- expected ---"
+        Write-Host $expected
+        Write-Host "--- actual ---"
+        Write-Host $lastStdout
+        $fail++
+        continue
+    }
+    Write-Host "ok   $($case.Name)" -ForegroundColor Green
+    $pass++
+}
+
+# ----------------------------------------------------------------- error cases
+
+foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'errors\*.sg') | Sort-Object Name) {
+    if ($case.Name -like '*.part.sg') { continue }
+    $errFile = [IO.Path]::ChangeExtension($case.FullName, '.err')
+    Invoke-SmallGo (Get-ArgList $case.FullName)
+
+    if ($lastExitCode -eq 0) {
+        Write-Host "FAIL $($case.Name): expected a failure but the compiler succeeded" -ForegroundColor Red
+        $fail++
+        continue
+    }
+    if (-not (Test-Path $errFile)) {
+        Write-Host "FAIL $($case.Name): missing $($case.BaseName).err" -ForegroundColor Red
+        $fail++
+        continue
+    }
+    $missing = @()
+    foreach ($needle in (Get-Content $errFile | Where-Object { $_.Trim() -ne '' })) {
+        if ($lastStderr -notlike "*$($needle.Trim())*") { $missing += $needle.Trim() }
+    }
+    if ($missing.Count -gt 0) {
+        Write-Host "FAIL $($case.Name): missing expected diagnostic(s)" -ForegroundColor Red
+        foreach ($m in $missing) { Write-Host "  expected: $m" }
+        Write-Host "--- actual stderr ---"
+        Write-Host $lastStderr
+        $fail++
+        continue
+    }
+    Write-Host "ok   $($case.Name)" -ForegroundColor Green
+    $pass++
+}
+
+Write-Host ""
+Write-Host "passed: $pass  failed: $fail"
+if ($fail -gt 0) { exit 1 }

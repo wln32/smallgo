@@ -1,0 +1,46 @@
+// untyped constants adapt to the context they are used in
+
+const One = 1
+const Pi = 2.5
+const Word = "hi"
+
+public func main() {
+    var i int64 = One
+    var f float64 = One
+    var g float64 = Pi
+    var s string = Word
+    var b bool = true
+
+    println(i)
+    println(f)
+    println(g)
+    println(s)
+    println(b)
+
+    // := defaults untyped constants to int64 / float64
+    x := One
+    y := Pi
+    println(x)
+    println(y)
+
+    // untyped arithmetic stays untyped until it is used
+    var total float64 = One + 2
+    println(total)
+    println(One + 2)
+
+    // an int64 variable does not accept an untyped float
+    // (see tests/errors/err_untyped.sg for the rejecting case)
+    var mixed float64 = One + 0.5
+    println(mixed)
+
+    // conversion between the numeric types is always explicit
+    var n int64 = 7
+    var d float64 = float64(n) / 2.0
+    println(d)
+    n = int64(d)
+    println(n)
+
+    // string and bool untyped constants
+    println(Word + "!")
+    println(!false)
+}

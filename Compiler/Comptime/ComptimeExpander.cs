@@ -1,0 +1,283 @@
+using SmallGo.Diagnostics;
+using SmallGo.Lisp;
+using SmallGo.Syntax;
+
+namespace SmallGo.Comptime;
+
+/// <summary>
+/// Runs between parsing and type checking: evaluates every <c>comptime ( ... )</c> expression
+/// with the embedded lisp engine, folds <c>if comptime (...)</c> down to the selected branch
+/// (so the other branch is never type checked), and exposes SmallGo constants to lisp.
+/// </summary>
+public sealed class ComptimeExpander {
+    private readonly LispEvaluator _ev;
+    private readonly DiagnosticBag _diags;
+    private readonly Dictionary<string, LVal> _constants = new();
+
+    public ComptimeExpander(LispEvaluator ev, DiagnosticBag diags) {
+        _ev = ev;
+        _diags = diags;
+    }
+
+    /// <summary>Number of comptime evaluations performed (for --stats).</summary>
+    public int EvaluationCount { get; private set; }
+
+    /// <summary>Names of the constants visible to lisp code.</summary>
+    public IEnumerable<string> VisibleConstants => _constants.Keys;
+
+    public void ExpandAll(List<ParsedFile> files) {
+        foreach (var file in files) {
+            foreach (var decl in file.Program.Decls) ExpandDecl(decl);
+        }
+    }
+
+    private void ExpandDecl(Decl decl) {
+        switch (decl) {
+            case ValueDecl vd:
+                if (vd.Init != null) {
+                    vd.Init = RewriteExpr(vd.Init);
+                    if (vd.IsConst) InjectConstant(vd.Name, vd.Init);
+                }
+                break;
+
+            case FuncDecl fn:
+                fn.Body.Stmts = ExpandStmts(fn.Body.Stmts);
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------- statements
+
+    private List<Stmt> ExpandStmts(List<Stmt> stmts) {
+        var result = new List<Stmt>();
+        foreach (var s in stmts) result.AddRange(ExpandStmt(s));
+        return result;
+    }
+
+    private List<Stmt> ExpandStmt(Stmt stmt) {
+        switch (stmt) {
+            case BlockStmt block:
+                block.Stmts = ExpandStmts(block.Stmts);
+                return new List<Stmt> { block };
+
+            case IfStmt i when i.Cond is ComptimeExpr ce: {
+                bool cond = EvalComptimeCondition(ce);
+                Stmt? taken = cond ? i.Then : i.Else;
+                return taken == null ? new List<Stmt>() : ExpandStmt(taken);
+            }
+
+            case IfStmt i: {
+                i.Cond = RewriteExpr(i.Cond);
+                i.Then.Stmts = ExpandStmts(i.Then.Stmts);
+                if (i.Else != null) {
+                    var expanded = ExpandStmt(i.Else);
+                    i.Else = expanded.Count switch {
+                        0 => null,
+                        1 => expanded[0],
+                        _ => new BlockStmt(i.Else.Pos, expanded),
+                    };
+                }
+                return new List<Stmt> { i };
+            }
+
+            case ForStmt f: {
+                if (f.Init != null) {
+                    var init = ExpandStmt(f.Init);
+                    f.Init = init.Count > 0 ? init[0] : null;
+                }
+                if (f.Cond != null) f.Cond = RewriteExpr(f.Cond);
+                if (f.Post != null) {
+                    var post = ExpandStmt(f.Post);
+                    f.Post = post.Count > 0 ? post[0] : null;
+                }
+                f.Body.Stmts = ExpandStmts(f.Body.Stmts);
+                return new List<Stmt> { f };
+            }
+
+            case LocalVarDecl v: {
+                if (v.Init != null) {
+                    v.Init = RewriteExpr(v.Init);
+                    if (v.IsConst) InjectConstant(v.Name, v.Init);
+                }
+                return new List<Stmt> { v };
+            }
+
+            case ShortDeclStmt sd:
+                sd.Init = RewriteExpr(sd.Init);
+                return new List<Stmt> { sd };
+
+            case AssignStmt a:
+                a.Target = RewriteExpr(a.Target);
+                a.Value = RewriteExpr(a.Value);
+                return new List<Stmt> { a };
+
+            case IncDecStmt id:
+                id.Target = RewriteExpr(id.Target);
+                return new List<Stmt> { id };
+
+            case ExprStmt es:
+                es.Value = RewriteExpr(es.Value);
+                return new List<Stmt> { es };
+
+            case ReturnStmt r:
+                if (r.Value != null) r.Value = RewriteExpr(r.Value);
+                return new List<Stmt> { r };
+
+            default:
+                return new List<Stmt> { stmt };
+        }
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    private Expr RewriteExpr(Expr expr) {
+        switch (expr) {
+            case ComptimeExpr ce: {
+                var value = EvalLisp(ce.Source, ce.Pos);
+                return value == null ? new IntLit(ce.Pos, 0) : Literal(value, ce.Pos);
+            }
+            case UnaryExpr u:
+                u.Operand = RewriteExpr(u.Operand);
+                return u;
+            case BinaryExpr b:
+                b.Left = RewriteExpr(b.Left);
+                b.Right = RewriteExpr(b.Right);
+                return b;
+            case CallExpr c:
+                c.Callee = RewriteExpr(c.Callee);
+                for (int i = 0; i < c.Args.Count; i++) c.Args[i] = RewriteExpr(c.Args[i]);
+                return c;
+            case SelectorExpr s:
+                s.Target = RewriteExpr(s.Target);
+                return s;
+            case ClassLitExpr cl:
+                foreach (var init in cl.Inits) init.Value = RewriteExpr(init.Value);
+                return cl;
+            default:
+                return expr;
+        }
+    }
+
+    // ------------------------------------------------------------ lisp bridge
+
+    private LVal? EvalLisp(string source, SourcePos pos) {
+        _ev.ResetSteps();
+        try {
+            var form = LispReader.ReadOne(source, out string leftover);
+            if (leftover.Length != 0) {
+                _diags.Error(pos, $"comptime: unexpected text '{leftover}' after the lisp form");
+                return null;
+            }
+            EvaluationCount++;
+            return _ev.Eval(form, _ev.Global);
+        } catch (LispException ex) {
+            _diags.Error(pos, $"comptime evaluation failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private bool EvalComptimeCondition(ComptimeExpr ce) {
+        var value = EvalLisp(ce.Source, ce.Pos);
+        if (value == null) return false;
+        if (value is LBool b) return b.Value;
+        _diags.Error(ce.Pos, $"the condition of 'if comptime' must evaluate to #t or #f, got {value.Print(true)}");
+        return false;
+    }
+
+    private Expr Literal(LVal value, SourcePos pos) {
+        switch (value) {
+            case LInt i: return new IntLit(pos, i.Value);
+            case LFloat f: return new FloatLit(pos, f.Value);
+            case LString s: return new StringLit(pos, s.Value);
+            case LBool b: return new BoolLit(pos, b.Value);
+            case LNil: return new NilLit(pos);
+            default:
+                _diags.Error(pos,
+                    $"comptime expressions must produce int64, float64, string, bool or nil; got {value.Print(true)}");
+                return new IntLit(pos, 0);
+        }
+    }
+
+    // -------------------------------------------------- constant folding/inject
+
+    private void InjectConstant(string name, Expr init) {
+        if (!TryEvalConstant(init, out var value)) return;
+        _constants[name] = value;
+        _ev.Global.Define(name, value);
+    }
+
+    /// <summary>
+    /// Folds a SmallGo constant expression by translating it to the equivalent lisp form and
+    /// evaluating that. Anything that is not a compile-time constant simply does not fold.
+    /// </summary>
+    private bool TryEvalConstant(Expr? expr, out LVal value) {
+        value = LNil.Instance;
+        if (expr == null) return false;
+        var form = ToLispForm(expr);
+        if (form == null) return false;
+        _ev.ResetSteps();
+        try {
+            value = _ev.Eval(form, _ev.Global);
+            return true;
+        } catch (LispException) {
+            return false;
+        } finally {
+            _ev.ResetSteps();
+        }
+    }
+
+    private LVal? ToLispForm(Expr expr) {
+        switch (expr) {
+            case IntLit i: return new LInt(i.Value);
+            case FloatLit f: return new LFloat(f.Value);
+            case StringLit s: return new LString(s.Value);
+            case BoolLit b: return LBool.Of(b.Value);
+            case NilLit: return LNil.Instance;
+            case IdentExpr id: return _constants.ContainsKey(id.Name) ? new LSym(id.Name) : null;
+            case UnaryExpr u: {
+                var operand = ToLispForm(u.Operand);
+                if (operand == null) return null;
+                return LValOps.List(new LSym(u.Op == "-" ? "-" : "not"), operand);
+            }
+            case BinaryExpr b: {
+                var left = ToLispForm(b.Left);
+                var right = ToLispForm(b.Right);
+                if (left == null || right == null) return null;
+                switch (b.Op) {
+                    case "&&": return LValOps.List(new LSym("and"), left, right);
+                    case "||": return LValOps.List(new LSym("or"), left, right);
+                    case "==": return LValOps.List(new LSym("="), left, right);
+                    case "!=": return LValOps.List(new LSym("not"), LValOps.List(new LSym("="), left, right));
+                    case "+":
+                    case "-":
+                    case "*":
+                    case "/":
+                    case "%":
+                    case "<":
+                    case "<=":
+                    case ">":
+                    case ">=":
+                        return LValOps.List(new LSym(b.Op), left, right);
+                    default:
+                        return null;
+                }
+            }
+            case CallExpr c when c.Callee is IdentExpr cid && c.Args.Count == 1: {
+                string? fn = cid.Name switch {
+                    "int64" => "int",
+                    "float64" => "float",
+                    "bool" => "bool",
+                    "string" => "to-string",
+                    "str" => "to-string",
+                    _ => null,
+                };
+                if (fn == null) return null;
+                var arg = ToLispForm(c.Args[0]);
+                if (arg == null) return null;
+                return LValOps.List(new LSym(fn), arg);
+            }
+            default:
+                return null;
+        }
+    }
+}

@@ -1,0 +1,7 @@
+func answer() int64 {
+    var x int64 = 42
+}
+
+public func main() {
+    println(answer())
+}

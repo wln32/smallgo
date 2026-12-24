@@ -1,0 +1,54 @@
+const Level = comptime (+ 1 2)
+const HasNode = comptime (class? "Node")
+
+public class Node {
+    public v int64
+}
+
+public func main() {
+    // the untaken branch is removed before type checking, so it may even contain
+    // code that could never compile
+    if comptime (> Level 2) {
+        println("taken")
+    } else {
+        println("dead " + 1 / "not a string")
+    }
+
+    if comptime (> Level 10) {
+        println("dead: undefined symbol below is never resolved")
+        nope()
+    } else if comptime (= Level 3) {
+        println("else-if taken")
+    } else {
+        println("dead too")
+    }
+
+    if comptime (and HasNode) {
+        n := Node{v: 7}
+        println(n.v)
+    }
+
+    // nested: a comptime if inside a normal if
+    flag := true
+    if flag {
+        if comptime (and (> Level 1) (< Level 10)) {
+            println("nested comptime")
+        } else {
+            println("nested dead")
+        }
+    }
+
+    // normal ifs still compile both branches
+    if flag {
+        println("normal then")
+    } else {
+        println("normal else")
+    }
+
+    // comptime inside a loop body
+    for i := 0; i < 2; i++ {
+        if comptime (= Level 3) {
+            println("loop " + str(i))
+        }
+    }
+}

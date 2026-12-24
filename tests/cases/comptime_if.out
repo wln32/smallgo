@@ -1,0 +1,7 @@
+taken
+else-if taken
+7
+nested comptime
+normal then
+loop 0
+loop 1

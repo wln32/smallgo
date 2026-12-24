@@ -1,0 +1,5 @@
+const Broken = comptime (+ 1 nope)
+
+public func main() {
+    println(Broken)
+}

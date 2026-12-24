@@ -1,0 +1,65 @@
+// compile-time reflection over the program's own declarations
+
+public class Shape {
+    public name string
+    public sides int64
+}
+
+public class Circle {
+    public radius float64
+}
+
+public func (s Shape) Area() int64 {
+    return s.sides * s.sides
+}
+
+public func (s Shape) Name() string {
+    return s.name
+}
+
+func helper(a int64, b int64) int64 {
+    return a + b
+}
+
+const ClassList = comptime (string-join (classes) ",")
+const ShapeFields = comptime (string-join (fields "Shape") "|")
+const ShapeMethods = comptime (string-join (methods "Shape") "|")
+const SidesType = comptime (field-type "Shape" "sides")
+const RadiusType = comptime (field-type "Circle" "radius")
+const HasArea = comptime (has-method "Shape" "Area")
+const HasNope = comptime (has-method "Shape" "Nope")
+const AreaArity = comptime (method-arity "Shape" "Area")
+const AreaReturn = comptime (method-returns "Shape" "Area")
+const HelperArity = comptime (function-arity "helper")
+const IsShape = comptime (class? "Shape")
+const IsNope = comptime (class? "Nope")
+const FuncList = comptime (string-join (functions) ",")
+
+public func main() {
+    println(ClassList)
+    println(ShapeFields)
+    println(ShapeMethods)
+    println(SidesType)
+    println(RadiusType)
+    println(HasArea)
+    println(HasNope)
+    println(AreaArity)
+    println(AreaReturn)
+    println(HelperArity)
+    println(IsShape)
+    println(IsNope)
+    println(FuncList)
+
+    // reflection used to pick a branch at compile time
+    if comptime (and (has-field "Circle" "radius") (= (field-type "Circle" "radius") "float64")) {
+        c := Circle{radius: 2.5}
+        println(c.radius * c.radius)
+    } else {
+        println("dead")
+    }
+
+    println(helper(1, 2))
+    s := Shape{name: "square", sides: 4}
+    println(s.Area())
+    println(s.Name())
+}

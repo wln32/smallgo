@@ -1,0 +1,8 @@
+public class Widget {
+    public size int64
+}
+
+public func main() {
+    w := Widget{size: 1}
+    println(w.Missing())
+}

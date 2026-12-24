@@ -1,0 +1,60 @@
+class Node {
+    public value int64
+    public next Node
+}
+
+func (n Node) Get() int64 {
+    return n.value
+}
+
+func (n Node) Set(v int64) {
+    n.value = v
+}
+
+func chainLength(n Node) int64 {
+    var count int64 = 0
+    for n != nil {
+        count++
+        n = n.next
+    }
+    return count
+}
+
+public func main() {
+    a := Node{value: 1}
+    b := Node{value: 2, next: nil}
+    a.next = b
+
+    println(chainLength(a))
+    println(a.Get())
+    println(b.next == nil)
+    println(a == a)
+    println(a == b)
+
+    // reference semantics: 'c' and 'b' are the same object
+    c := a.next
+    c.Set(20)
+    println(b.Get())
+
+    var d Node
+    println(d == nil)
+
+    // positional literal
+    println(Node{3}.value)
+
+    // zero values of every scalar field type
+    fmt := Holder{}
+    println(fmt.i)
+    println(fmt.f)
+    println(fmt.b)
+    println(fmt.s == "")
+    println(fmt.o == nil)
+}
+
+class Holder {
+    public i int64
+    public f float64
+    public b bool
+    public s string
+    public o Node
+}

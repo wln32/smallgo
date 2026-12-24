@@ -1,0 +1,8 @@
+class Box {
+    public value int64
+}
+
+public func main() {
+    var b Box
+    println(b.value)
+}

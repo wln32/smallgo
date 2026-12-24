@@ -1,0 +1,131 @@
+using System.Globalization;
+using System.Text;
+using SmallGo.Semantics;
+
+namespace SmallGo.Syntax;
+
+/// <summary>Renders an AST (and optionally the resolved type of every expression) as text.</summary>
+public static class AstPrinter {
+    public static string PrintFile(ParsedFile file, Dictionary<Node, SgType>? types = null) {
+        var sb = new StringBuilder();
+        foreach (var decl in file.Program.Decls) PrintDecl(sb, decl, types, 0);
+        return sb.ToString();
+    }
+
+    private static string Indent(int depth) => new string(' ', depth * 2);
+
+    private static string TypeOf(Node node, Dictionary<Node, SgType>? types) =>
+        types != null && types.TryGetValue(node, out var t) ? $" : {t.Display}" : "";
+
+    private static void PrintDecl(StringBuilder sb, Decl decl, Dictionary<Node, SgType>? types, int depth) {
+        string pad = Indent(depth);
+        switch (decl) {
+            case ClassDecl cls:
+                sb.AppendLine($"{pad}{(cls.IsPublic ? "public " : "")}class {cls.Name}");
+                foreach (var f in cls.Fields) {
+                    sb.AppendLine($"{Indent(depth + 1)}{(f.IsPublic ? "public " : "")}{f.Name} {f.TypeName}");
+                }
+                break;
+
+            case FuncDecl fn: {
+                string recv = fn.Receiver == null ? "" : $"({fn.Receiver.Name} {fn.Receiver.TypeName}) ";
+                string parameters = string.Join(", ", fn.Params.Select(p => $"{p.Name} {p.TypeName}"));
+                string ret = fn.ReturnType == null ? "" : " " + fn.ReturnType;
+                sb.AppendLine($"{pad}{(fn.IsPublic ? "public " : "")}func {recv}{fn.Name}({parameters}){ret}");
+                PrintBlock(sb, fn.Body, types, depth + 1);
+                break;
+            }
+
+            case ValueDecl vd: {
+                string kind = vd.IsConst ? "const" : "var";
+                string type = vd.TypeName == null ? "" : " " + vd.TypeName;
+                sb.AppendLine($"{pad}{(vd.IsPublic ? "public " : "")}{kind} {vd.Name}{type}");
+                if (vd.Init != null) PrintExprLine(sb, "=", vd.Init, types, depth + 1);
+                break;
+            }
+        }
+    }
+
+    private static void PrintBlock(StringBuilder sb, BlockStmt block, Dictionary<Node, SgType>? types, int depth) {
+        sb.AppendLine($"{Indent(depth)}{{");
+        foreach (var s in block.Stmts) PrintStmt(sb, s, types, depth + 1);
+        sb.AppendLine($"{Indent(depth)}}}");
+    }
+
+    private static void PrintStmt(StringBuilder sb, Stmt stmt, Dictionary<Node, SgType>? types, int depth) {
+        string pad = Indent(depth);
+        switch (stmt) {
+            case BlockStmt b:
+                PrintBlock(sb, b, types, depth);
+                break;
+            case LocalVarDecl v:
+                sb.AppendLine($"{pad}{(v.IsConst ? "const" : "var")} {v.Name}{(v.TypeName == null ? "" : " " + v.TypeName)}{TypeOf(v, types)}");
+                if (v.Init != null) PrintExprLine(sb, "=", v.Init, types, depth + 1);
+                break;
+            case ShortDeclStmt sd:
+                sb.AppendLine($"{pad}{sd.Name} := {ExprText(sd.Init, types)}{TypeOf(sd, types)}");
+                break;
+            case AssignStmt a:
+                sb.AppendLine($"{pad}{ExprText(a.Target, types)} {a.Op} {ExprText(a.Value, types)}{TypeOf(a, types)}");
+                break;
+            case IncDecStmt id:
+                sb.AppendLine($"{pad}{ExprText(id.Target, types)}{(id.IsIncrement ? "++" : "--")}");
+                break;
+            case ExprStmt es:
+                sb.AppendLine($"{pad}{ExprText(es.Value, types)}");
+                break;
+            case IfStmt i:
+                sb.AppendLine($"{pad}if {ExprText(i.Cond, types)}");
+                PrintBlock(sb, i.Then, types, depth + 1);
+                if (i.Else != null) {
+                    sb.AppendLine($"{pad}else");
+                    if (i.Else is BlockStmt eb) PrintBlock(sb, eb, types, depth + 1);
+                    else PrintStmt(sb, i.Else, types, depth + 1);
+                }
+                break;
+            case ForStmt f:
+                sb.AppendLine($"{pad}for{(f.Cond == null ? "" : " " + ExprText(f.Cond, types))}");
+                PrintBlock(sb, f.Body, types, depth + 1);
+                break;
+            case ReturnStmt r:
+                sb.AppendLine($"{pad}return{(r.Value == null ? "" : " " + ExprText(r.Value, types))}");
+                break;
+            case BreakStmt:
+                sb.AppendLine($"{pad}break");
+                break;
+            case ContinueStmt:
+                sb.AppendLine($"{pad}continue");
+                break;
+        }
+    }
+
+    private static void PrintExprLine(StringBuilder sb, string label, Expr expr, Dictionary<Node, SgType>? types, int depth) {
+        sb.AppendLine($"{Indent(depth)}{label} {ExprText(expr, types)}");
+    }
+
+    public static string ExprText(Expr expr, Dictionary<Node, SgType>? types = null) {
+        string text = Raw(expr, types);
+        return types != null && types.TryGetValue(expr, out var t) ? $"{text} : {t.Display}" : text;
+    }
+
+    private static string Raw(Expr expr, Dictionary<Node, SgType>? types) {
+        switch (expr) {
+            case IntLit i: return i.Value.ToString(CultureInfo.InvariantCulture);
+            case FloatLit f: return f.Value.ToString("R", CultureInfo.InvariantCulture);
+            case StringLit s: return "\"" + s.Value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n") + "\"";
+            case BoolLit b: return b.Value ? "true" : "false";
+            case NilLit: return "nil";
+            case IdentExpr id: return id.Name;
+            case UnaryExpr u: return $"({u.Op}{Raw(u.Operand, types)})";
+            case BinaryExpr b: return $"({Raw(b.Left, types)} {b.Op} {Raw(b.Right, types)})";
+            case CallExpr c: return $"{Raw(c.Callee, types)}({string.Join(", ", c.Args.Select(a => Raw(a, types)))})";
+            case SelectorExpr s: return $"{Raw(s.Target, types)}.{s.Name}";
+            case ClassLitExpr cl: {
+                var parts = cl.Inits.Select(init => init.Name == null ? Raw(init.Value, types) : $"{init.Name}: {Raw(init.Value, types)}");
+                return $"{cl.ClassName}{{{string.Join(", ", parts)}}}";
+            }
+            case ComptimeExpr ce: return $"comptime{ce.Source}";
+            default: return "<?>";
+        }
+    }
+}

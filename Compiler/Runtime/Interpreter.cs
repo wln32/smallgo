@@ -1,0 +1,531 @@
+using System.Globalization;
+using System.Text;
+using SmallGo.Diagnostics;
+using SmallGo.Semantics;
+using SmallGo.Syntax;
+
+namespace SmallGo.Runtime;
+
+/// <summary>
+/// Tree-walking interpreter for SmallGo v1. This is the v1 backend: the language semantics
+/// are pinned down here, and a byte-code VM can later replace it behind the same AST.
+/// </summary>
+public sealed class Interpreter {
+    private readonly CheckResult _info;
+    private readonly TextWriter _out;
+    private readonly Env _root = new(null);
+    private readonly List<string> _frames = new();
+
+    public long Steps { get; private set; }
+    public long MaxSteps { get; set; } = 50_000_000;
+    public int MaxDepth { get; set; } = 10_000;
+    private int _depth;
+
+    public Interpreter(CheckResult info, TextWriter output) {
+        _info = info;
+        _out = output;
+    }
+
+    private sealed class Env {
+        private readonly Dictionary<string, SgValue> _vars = new();
+        private readonly Env? _parent;
+
+        public Env(Env? parent) {
+            _parent = parent;
+        }
+
+        public void Define(string name, SgValue value) => _vars[name] = value;
+
+        public SgValue Get(string name, SourcePos pos) {
+            for (var env = this; env != null; env = env._parent) {
+                if (env._vars.TryGetValue(name, out var v)) return v;
+            }
+            throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+        }
+
+        public void Set(string name, SgValue value, SourcePos pos) {
+            for (var env = this; env != null; env = env._parent) {
+                if (env._vars.ContainsKey(name)) {
+                    env._vars[name] = value;
+                    return;
+                }
+            }
+            throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+        }
+    }
+
+    private sealed class ReturnSignal : Exception {
+        public readonly SgValue Value;
+
+        public ReturnSignal(SgValue value) {
+            Value = value;
+        }
+    }
+
+    private sealed class BreakSignal : Exception { }
+
+    private sealed class ContinueSignal : Exception { }
+
+    public string CallStack => string.Join(" -> ", _frames);
+
+    // ------------------------------------------------------------------ driver
+
+    public void Run() {
+        InitializeGlobals();
+
+        if (!_info.Functions.TryGetValue("main", out var main)) {
+            throw new SgRuntimeError(SourcePos.None, "no 'main' function found: SmallGo programs start at func main()");
+        }
+        if (main.ParamNames.Length != 0) {
+            throw new SgRuntimeError(main.Pos, "'main' must not take parameters");
+        }
+        if (main.ReturnType.Kind != TypeKind.Void) {
+            throw new SgRuntimeError(main.Pos, "'main' must not return a value");
+        }
+        CallFunction(main, Array.Empty<SgValue>(), main.Pos);
+    }
+
+    private void InitializeGlobals() {
+        foreach (var g in _info.GlobalOrder) {
+            SgValue value = g.Init != null ? Eval(g.Init, _root) : SgValue.Zero(g.Type);
+            _root.Define(g.Name, value);
+        }
+    }
+
+    // -------------------------------------------------------------- statements
+
+    private void ExecBlock(BlockStmt block, Env env) {
+        var scope = new Env(env);
+        foreach (var stmt in block.Stmts) ExecStmt(stmt, scope);
+    }
+
+    private void ExecStmt(Stmt stmt, Env env) {
+        Step();
+        switch (stmt) {
+            case BlockStmt b:
+                ExecBlock(b, env);
+                break;
+
+            case LocalVarDecl v: {
+                SgValue value;
+                if (v.Init != null) {
+                    value = Eval(v.Init, env);
+                } else {
+                    value = _info.Types.TryGetValue(v, out var t) ? SgValue.Zero(t) : SgValue.Nil;
+                }
+                env.Define(v.Name, value);
+                break;
+            }
+
+            case ShortDeclStmt sd:
+                env.Define(sd.Name, Eval(sd.Init, env));
+                break;
+
+            case AssignStmt a: {
+                var value = Eval(a.Value, env);
+                if (a.Op != "=") {
+                    var current = Eval(a.Target, env);
+                    value = ApplyCompound(a.Op, current, value, a.Pos);
+                }
+                AssignTo(a.Target, value, env);
+                break;
+            }
+
+            case IncDecStmt id: {
+                var current = Eval(id.Target, env);
+                SgValue next;
+                if (current.Kind == SgKind.Int) {
+                    next = SgValue.Int(id.IsIncrement ? unchecked(current.IntValue + 1) : unchecked(current.IntValue - 1));
+                } else if (current.Kind == SgKind.Float) {
+                    next = SgValue.Float(id.IsIncrement ? current.FloatValue + 1 : current.FloatValue - 1);
+                } else {
+                    throw new SgRuntimeError(id.Pos, $"internal error: '{(id.IsIncrement ? "++" : "--")}' on a non-numeric value");
+                }
+                AssignTo(id.Target, next, env);
+                break;
+            }
+
+            case ExprStmt es:
+                Eval(es.Value, env);
+                break;
+
+            case IfStmt i: {
+                var cond = Eval(i.Cond, env);
+                if (cond.BoolValue) {
+                    ExecBlock(i.Then, env);
+                } else if (i.Else != null) {
+                    if (i.Else is BlockStmt eb) ExecBlock(eb, env);
+                    else ExecStmt(i.Else, env);
+                }
+                break;
+            }
+
+            case ForStmt f: {
+                var loopEnv = new Env(env);
+                if (f.Init != null) ExecStmt(f.Init, loopEnv);
+                while (true) {
+                    if (f.Cond != null && !Eval(f.Cond, loopEnv).BoolValue) break;
+                    try {
+                        ExecBlock(f.Body, loopEnv);
+                    } catch (BreakSignal) {
+                        break;
+                    } catch (ContinueSignal) {
+                        // fall through into the post statement
+                    }
+                    if (f.Post != null) ExecStmt(f.Post, loopEnv);
+                }
+                break;
+            }
+
+            case ReturnStmt r:
+                throw new ReturnSignal(r.Value == null ? SgValue.Nil : Eval(r.Value, env));
+
+            case BreakStmt:
+                throw new BreakSignal();
+
+            case ContinueStmt:
+                throw new ContinueSignal();
+
+            default:
+                throw new SgRuntimeError(stmt.Pos, "internal error: cannot execute this statement");
+        }
+    }
+
+    private void AssignTo(Expr target, SgValue value, Env env) {
+        switch (target) {
+            case IdentExpr id:
+                env.Set(id.Name, value, id.Pos);
+                break;
+
+            case SelectorExpr sel: {
+                var obj = Eval(sel.Target, env);
+                if (obj.Kind == SgKind.Nil) {
+                    throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot write field '{sel.Name}' of a nil {TypeName(sel.Target)}");
+                }
+                if (obj.Kind != SgKind.Object) {
+                    throw new SgRuntimeError(sel.Pos, $"internal error: cannot write field '{sel.Name}' of a non-class value");
+                }
+                var instance = obj.ObjectValue!;
+                if (!instance.Class.FieldByName.TryGetValue(sel.Name, out var field)) {
+                    throw new SgRuntimeError(sel.Pos, $"internal error: class '{instance.Class.Name}' has no field '{sel.Name}'");
+                }
+                instance.Fields[field.Index] = value;
+                break;
+            }
+
+            default:
+                throw new SgRuntimeError(target.Pos, "internal error: invalid assignment target");
+        }
+    }
+
+    private SgValue ApplyCompound(string op, SgValue left, SgValue right, SourcePos pos) {
+        switch (op) {
+            case "+=":
+                if (left.Kind == SgKind.String) return SgValue.String(left.StringValue + right.StringValue);
+                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) return SgValue.Int(unchecked(left.IntValue + right.IntValue));
+                return SgValue.Float(AsDouble(left, pos) + AsDouble(right, pos));
+            case "-=":
+                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) return SgValue.Int(unchecked(left.IntValue - right.IntValue));
+                return SgValue.Float(AsDouble(left, pos) - AsDouble(right, pos));
+            case "*=":
+                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) return SgValue.Int(unchecked(left.IntValue * right.IntValue));
+                return SgValue.Float(AsDouble(left, pos) * AsDouble(right, pos));
+            case "/=":
+                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) {
+                    if (right.IntValue == 0) throw new SgRuntimeError(pos, "integer division by zero");
+                    return SgValue.Int(left.IntValue / right.IntValue);
+                }
+                return SgValue.Float(AsDouble(left, pos) / AsDouble(right, pos));
+            default:
+                throw new SgRuntimeError(pos, $"internal error: unknown assignment operator '{op}'");
+        }
+    }
+
+    // ------------------------------------------------------------- expressions
+
+    private SgValue Eval(Expr expr, Env env) {
+        var value = EvalRaw(expr, env);
+        if (_info.Types.TryGetValue(expr, out var type)) return Coerce(value, type);
+        return value;
+    }
+
+    private SgValue EvalRaw(Expr expr, Env env) {
+        Step();
+        switch (expr) {
+            case IntLit i: return SgValue.Int(i.Value);
+            case FloatLit f: return SgValue.Float(f.Value);
+            case StringLit s: return SgValue.String(s.Value);
+            case BoolLit b: return SgValue.Bool(b.Value);
+            case NilLit: return SgValue.Nil;
+            case IdentExpr id: return env.Get(id.Name, id.Pos);
+            case UnaryExpr u: return EvalUnary(u, env);
+            case BinaryExpr b: return EvalBinary(b, env);
+            case CallExpr c: return EvalCall(c, env);
+            case SelectorExpr s: return EvalSelector(s, env);
+            case ClassLitExpr cl: return EvalClassLiteral(cl, env);
+            case ComptimeExpr ce:
+                throw new SgRuntimeError(ce.Pos, "internal error: a comptime expression survived expansion");
+            default:
+                throw new SgRuntimeError(expr.Pos, "internal error: cannot evaluate this expression");
+        }
+    }
+
+    private SgValue EvalUnary(UnaryExpr u, Env env) {
+        var operand = Eval(u.Operand, env);
+        if (u.Op == "!") return SgValue.Bool(!operand.BoolValue);
+        if (operand.Kind == SgKind.Int) return SgValue.Int(unchecked(-operand.IntValue));
+        return SgValue.Float(-operand.FloatValue);
+    }
+
+    private SgValue EvalBinary(BinaryExpr b, Env env) {
+        if (b.Op == "&&") {
+            var left = Eval(b.Left, env);
+            return SgValue.Bool(left.BoolValue && Eval(b.Right, env).BoolValue);
+        }
+        if (b.Op == "||") {
+            var left = Eval(b.Left, env);
+            return SgValue.Bool(left.BoolValue || Eval(b.Right, env).BoolValue);
+        }
+
+        var l = Eval(b.Left, env);
+        var r = Eval(b.Right, env);
+
+        switch (b.Op) {
+            case "+":
+                if (l.Kind == SgKind.String) return SgValue.String(l.StringValue + r.StringValue);
+                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) return SgValue.Int(unchecked(l.IntValue + r.IntValue));
+                return SgValue.Float(AsDouble(l, b.Pos) + AsDouble(r, b.Pos));
+
+            case "-":
+                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) return SgValue.Int(unchecked(l.IntValue - r.IntValue));
+                return SgValue.Float(AsDouble(l, b.Pos) - AsDouble(r, b.Pos));
+
+            case "*":
+                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) return SgValue.Int(unchecked(l.IntValue * r.IntValue));
+                return SgValue.Float(AsDouble(l, b.Pos) * AsDouble(r, b.Pos));
+
+            case "/":
+                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) {
+                    if (r.IntValue == 0) throw new SgRuntimeError(b.Pos, "integer division by zero");
+                    return SgValue.Int(l.IntValue / r.IntValue);
+                }
+                return SgValue.Float(AsDouble(l, b.Pos) / AsDouble(r, b.Pos));
+
+            case "%":
+                if (r.IntValue == 0) throw new SgRuntimeError(b.Pos, "integer division by zero");
+                return SgValue.Int(l.IntValue % r.IntValue);
+
+            case "==": return SgValue.Bool(AreEqual(l, r));
+            case "!=": return SgValue.Bool(!AreEqual(l, r));
+
+            case "<":
+            case "<=":
+            case ">":
+            case ">=": {
+                int cmp = Compare(l, r, b.Pos);
+                return b.Op switch {
+                    "<" => SgValue.Bool(cmp < 0),
+                    "<=" => SgValue.Bool(cmp <= 0),
+                    ">" => SgValue.Bool(cmp > 0),
+                    _ => SgValue.Bool(cmp >= 0),
+                };
+            }
+        }
+        throw new SgRuntimeError(b.Pos, $"internal error: unknown operator '{b.Op}'");
+    }
+
+    private SgValue EvalSelector(SelectorExpr sel, Env env) {
+        var target = Eval(sel.Target, env);
+        if (target.Kind == SgKind.Nil) {
+            throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot read field '{sel.Name}' of a nil {TypeName(sel.Target)}");
+        }
+        if (target.Kind != SgKind.Object) {
+            throw new SgRuntimeError(sel.Pos, $"internal error: cannot read field '{sel.Name}' of a non-class value");
+        }
+        var obj = target.ObjectValue!;
+        if (!obj.Class.FieldByName.TryGetValue(sel.Name, out var field)) {
+            throw new SgRuntimeError(sel.Pos, $"internal error: class '{obj.Class.Name}' has no field '{sel.Name}'");
+        }
+        return obj.Fields[field.Index];
+    }
+
+    private SgValue EvalClassLiteral(ClassLitExpr cl, Env env) {
+        if (!_info.Classes.TryGetValue(cl.ClassName, out var cls)) {
+            throw new SgRuntimeError(cl.Pos, $"internal error: unknown class '{cl.ClassName}'");
+        }
+        var fields = new SgValue[cls.Fields.Count];
+        for (int i = 0; i < fields.Length; i++) fields[i] = SgValue.Zero(cls.Fields[i].Type);
+
+        int positional = 0;
+        foreach (var init in cl.Inits) {
+            FieldInfo? field;
+            if (init.Name != null) {
+                cls.FieldByName.TryGetValue(init.Name, out field);
+            } else {
+                field = positional < cls.Fields.Count ? cls.Fields[positional++] : null;
+            }
+            if (field == null) continue;
+            fields[field.Index] = Eval(init.Value, env);
+        }
+        return SgValue.Object(new SgObject(cls, fields));
+    }
+
+    private SgValue EvalCall(CallExpr call, Env env) {
+        if (call.Callee is IdentExpr id) {
+            switch (id.Name) {
+                case "print":
+                case "println": {
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < call.Args.Count; i++) {
+                        if (i > 0 && id.Name == "println") sb.Append(' ');
+                        sb.Append(Eval(call.Args[i], env).Display());
+                    }
+                    if (id.Name == "println") sb.Append('\n');
+                    _out.Write(sb.ToString());
+                    return SgValue.Nil;
+                }
+                case "len": {
+                    var s = Eval(call.Args[0], env);
+                    if (s.Kind != SgKind.String) throw new SgRuntimeError(call.Pos, "internal error: len expects a string");
+                    return SgValue.Int(s.StringValue!.Length);
+                }
+                case "str":
+                    return SgValue.String(Eval(call.Args[0], env).Display());
+            }
+
+            if (id.Name is "int64" or "float64" or "string" or "bool") {
+                // The conversion itself is performed by the type recorded on this call node.
+                return Eval(call.Args[0], env);
+            }
+
+            if (_info.Functions.TryGetValue(id.Name, out var fn)) {
+                return CallFunction(fn, EvalArgs(call.Args, env), call.Pos);
+            }
+            throw new SgRuntimeError(call.Pos, $"internal error: unresolved function '{id.Name}'");
+        }
+
+        if (call.Callee is SelectorExpr sel) {
+            var target = Eval(sel.Target, env);
+            if (target.Kind == SgKind.Nil) {
+                throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
+            }
+            if (target.Kind != SgKind.Object) {
+                throw new SgRuntimeError(sel.Pos, $"internal error: cannot call method '{sel.Name}' on a non-class value");
+            }
+            var obj = target.ObjectValue!;
+            if (!obj.Class.Methods.TryGetValue(sel.Name, out var method)) {
+                throw new SgRuntimeError(sel.Pos, $"internal error: class '{obj.Class.Name}' has no method '{sel.Name}'");
+            }
+            return CallMethod(method, obj, EvalArgs(call.Args, env), call.Pos);
+        }
+
+        throw new SgRuntimeError(call.Pos, "internal error: expression is not callable");
+    }
+
+    private SgValue[] EvalArgs(List<Expr> args, Env env) {
+        var values = new SgValue[args.Count];
+        for (int i = 0; i < args.Count; i++) values[i] = Eval(args[i], env);
+        return values;
+    }
+
+    private SgValue CallFunction(FuncInfo fn, SgValue[] args, SourcePos callPos) {
+        var env = new Env(_root);
+        for (int i = 0; i < fn.ParamNames.Length; i++) env.Define(fn.ParamNames[i], args[i]);
+        return ExecuteBody(fn, env, callPos);
+    }
+
+    private SgValue CallMethod(FuncInfo method, SgObject self, SgValue[] args, SourcePos callPos) {
+        var env = new Env(_root);
+        env.Define(method.ReceiverName!, SgValue.Object(self));
+        for (int i = 0; i < method.ParamNames.Length; i++) env.Define(method.ParamNames[i], args[i]);
+        return ExecuteBody(method, env, callPos);
+    }
+
+    private SgValue ExecuteBody(FuncInfo fn, Env env, SourcePos callPos) {
+        if (_depth >= MaxDepth) {
+            throw new SgRuntimeError(callPos, $"stack overflow: call depth limit of {MaxDepth} exceeded in '{fn.DisplayName}'");
+        }
+        _depth++;
+        _frames.Add(fn.DisplayName);
+        try {
+            ExecBlock(fn.Decl.Body, env);
+            return SgValue.Nil;
+        } catch (ReturnSignal ret) {
+            return ret.Value;
+        } finally {
+            _frames.RemoveAt(_frames.Count - 1);
+            _depth--;
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private void Step() {
+        Steps++;
+        if (Steps > MaxSteps) {
+            throw new SgRuntimeError(SourcePos.None, $"execution step limit of {MaxSteps} exceeded (infinite loop?)");
+        }
+    }
+
+    private string TypeName(Expr target) {
+        return _info.Types.TryGetValue(target, out var t) ? t.Display : "value";
+    }
+
+    private static SgValue Coerce(SgValue value, SgType type) {
+        switch (type.Kind) {
+            case TypeKind.Int:
+                return value.Kind switch {
+                    SgKind.Float => SgValue.Int((long)value.FloatValue),
+                    _ => value,
+                };
+            case TypeKind.Float:
+            case TypeKind.UntypedFloat:
+                return value.Kind switch {
+                    SgKind.Int => SgValue.Float(value.IntValue),
+                    _ => value,
+                };
+            default:
+                return value;
+        }
+    }
+
+    private static double AsDouble(SgValue v, SourcePos pos) {
+        return v.Kind switch {
+            SgKind.Int => v.IntValue,
+            SgKind.Float => v.FloatValue,
+            _ => throw new SgRuntimeError(pos, "internal error: numeric operand expected"),
+        };
+    }
+
+    private static bool AreEqual(SgValue a, SgValue b) {
+        if (a.Kind == SgKind.Nil || b.Kind == SgKind.Nil) return a.Kind == b.Kind;
+        switch (a.Kind) {
+            case SgKind.Int:
+                if (b.Kind == SgKind.Int) return a.IntValue == b.IntValue;
+                if (b.Kind == SgKind.Float) return a.IntValue == b.FloatValue;
+                return false;
+            case SgKind.Float:
+                if (b.Kind == SgKind.Float) return a.FloatValue == b.FloatValue;
+                if (b.Kind == SgKind.Int) return a.FloatValue == b.IntValue;
+                return false;
+            case SgKind.Bool:
+                return b.Kind == SgKind.Bool && a.BoolValue == b.BoolValue;
+            case SgKind.String:
+                return b.Kind == SgKind.String && a.StringValue == b.StringValue;
+            case SgKind.Object:
+                // Reference identity: two class variables are == only when they point at the same object.
+                return ReferenceEquals(a.ObjectValue, b.ObjectValue);
+        }
+        return false;
+    }
+
+    private static int Compare(SgValue a, SgValue b, SourcePos pos) {
+        if (a.Kind == SgKind.String && b.Kind == SgKind.String) {
+            return string.CompareOrdinal(a.StringValue, b.StringValue);
+        }
+        if (a.Kind == SgKind.Int && b.Kind == SgKind.Int) {
+            return a.IntValue.CompareTo(b.IntValue);
+        }
+        return AsDouble(a, pos).CompareTo(AsDouble(b, pos));
+    }
+}

@@ -1,0 +1,4 @@
+public func main() {
+    var x int64 = 1.5
+    println(x)
+}

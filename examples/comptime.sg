@@ -1,0 +1,55 @@
+// SmallGo example: compile-time evaluation with the embedded lisp engine.
+
+public class Config {
+    public name string
+    public level int64
+}
+
+public class Debugger {
+    public enabled bool
+}
+
+const Version = comptime (string-append "v" (number->string (length (classes))))
+
+const Level = comptime (begin
+    (define (score n) (* n 10))
+    (score 4))
+
+// lisp can see SmallGo constants declared above it
+const Banner = comptime (string-append "smallgo " Version " level=" (number->string Level))
+
+// compile-time reflection over the program's declarations
+const HasDebugger = comptime (class? "Debugger")
+// a lisp list cannot cross into SmallGo, so flatten it to a string
+const ConfigFields = comptime (string-join (fields "Config") ",")
+const ConfigFieldCount = comptime (length (fields "Config"))
+
+public func main() {
+    println(Version)
+    println(Level)
+    println(Banner)
+    println(HasDebugger)
+    println(ConfigFields)
+    println(ConfigFieldCount)
+
+    // 'if comptime' removes the branch that is not taken before type checking:
+    // here the false branch would not even compile (a string is not an int64).
+    if comptime (class? "Debugger") {
+        d := Debugger{enabled: true}
+        println(d.enabled)
+    } else {
+        println("this branch is never compiled: " + 1 / "no")
+    }
+
+    if comptime (> Level 30) {
+        println("level is high")
+    } else if comptime (> Level 10) {
+        println("level is medium")
+    } else {
+        println("level is low")
+    }
+
+    // comptime expressions can be used anywhere a constant is allowed
+    var limit int64 = comptime (* 8 8)
+    println(limit)
+}

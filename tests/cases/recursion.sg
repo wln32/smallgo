@@ -1,0 +1,48 @@
+func fact(n int64) int64 {
+    if n <= 1 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+
+func fib(n int64) int64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+// mutual recursion
+func isEven(n int64) bool {
+    if n == 0 {
+        return true
+    }
+    return isOdd(n - 1)
+}
+
+func isOdd(n int64) bool {
+    if n == 0 {
+        return false
+    }
+    return isEven(n - 1)
+}
+
+func earlyReturn(n int64) string {
+    if n < 0 {
+        return "negative"
+    }
+    if n == 0 {
+        return "zero"
+    }
+    return "positive"
+}
+
+public func main() {
+    println(fact(10))
+    println(fib(15))
+    println(isEven(10))
+    println(isOdd(10))
+    println(earlyReturn(-1))
+    println(earlyReturn(0))
+    println(earlyReturn(5))
+}

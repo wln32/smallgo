@@ -1,0 +1,73 @@
+namespace SmallGo.Lisp;
+
+/// <summary>
+/// Compile-time reflection surface exposed to lisp code. Implemented by the comptime host,
+/// which snapshots the declarations of the program being compiled.
+/// </summary>
+public interface IComptimeHost {
+    string Version { get; }
+    IReadOnlyList<string> SourceFiles { get; }
+    IReadOnlyList<string> ClassNames { get; }
+    IReadOnlyList<string> FunctionNames { get; }
+    IReadOnlyList<string> GlobalNames { get; }
+    IReadOnlyList<string> ConstNames { get; }
+
+    bool HasClass(string className);
+    IReadOnlyList<string>? FieldNames(string className);
+    IReadOnlyList<string>? MethodNames(string className);
+    bool HasField(string className, string field);
+    bool HasMethod(string className, string method);
+    string? FieldType(string className, string field);
+    int? MethodParamCount(string className, string method);
+    string? MethodReturnType(string className, string method);
+    int? FunctionParamCount(string function);
+}
+
+/// <summary>Installs the compile-time reflection procedures into the lisp environment.</summary>
+public static class HostBuiltins {
+    public static void Install(LispEvaluator ev, IComptimeHost host) {
+        var g = ev.Global;
+
+        Define(g, "classes", 0, 0, (e, a) => LValOps.ListFrom(host.ClassNames.ToArray()));
+        Define(g, "class?", 1, 1, (e, a) => LBool.Of(host.HasClass(Str(a[0], "class?"))));
+        Define(g, "fields", 1, 1, (e, a) => {
+            string cls = Str(a[0], "fields");
+            var names = host.FieldNames(cls) ?? throw new LispException($"unknown class '{cls}'");
+            return LValOps.ListFrom(names.ToArray());
+        });
+        Define(g, "methods", 1, 1, (e, a) => {
+            string cls = Str(a[0], "methods");
+            var names = host.MethodNames(cls) ?? throw new LispException($"unknown class '{cls}'");
+            return LValOps.ListFrom(names.ToArray());
+        });
+        Define(g, "has-field", 2, 2, (e, a) => LBool.Of(host.HasField(Str(a[0], "has-field"), Str(a[1], "has-field"))));
+        Define(g, "has-method", 2, 2, (e, a) => LBool.Of(host.HasMethod(Str(a[0], "has-method"), Str(a[1], "has-method"))));
+        Define(g, "field-type", 2, 2, (e, a) => {
+            var t = host.FieldType(Str(a[0], "field-type"), Str(a[1], "field-type"));
+            return t == null ? LBool.False : new LString(t);
+        });
+        Define(g, "method-arity", 2, 2, (e, a) => {
+            var n = host.MethodParamCount(Str(a[0], "method-arity"), Str(a[1], "method-arity"));
+            return n == null ? LBool.False : new LInt(n.Value);
+        });
+        Define(g, "method-returns", 2, 2, (e, a) => {
+            var t = host.MethodReturnType(Str(a[0], "method-returns"), Str(a[1], "method-returns"));
+            return t == null ? LBool.False : new LString(t);
+        });
+        Define(g, "functions", 0, 0, (e, a) => LValOps.ListFrom(host.FunctionNames.ToArray()));
+        Define(g, "function-arity", 1, 1, (e, a) => {
+            var n = host.FunctionParamCount(Str(a[0], "function-arity"));
+            return n == null ? LBool.False : new LInt(n.Value);
+        });
+        Define(g, "globals", 0, 0, (e, a) => LValOps.ListFrom(host.GlobalNames.ToArray()));
+        Define(g, "consts", 0, 0, (e, a) => LValOps.ListFrom(host.ConstNames.ToArray()));
+        Define(g, "source-files", 0, 0, (e, a) => LValOps.ListFrom(host.SourceFiles.ToArray()));
+        Define(g, "compiler-version", 0, 0, (e, a) => new LString(host.Version));
+    }
+
+    private static void Define(LispEnv g, string name, int min, int max, LispBuiltinFn fn) =>
+        g.Define(name, new LBuiltin(name, min, max, fn));
+
+    private static string Str(LVal v, string who) =>
+        v is LString s ? s.Value : throw new LispException($"{who} expects a string, got {v.Print(true)}");
+}

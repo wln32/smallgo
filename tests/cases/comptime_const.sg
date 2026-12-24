@@ -1,0 +1,47 @@
+// comptime constants: lisp evaluates them at compile time and they become literals.
+
+const N = comptime (+ 2 3)
+const Width = comptime (* 8 8)
+const Greeting = comptime (string-append "hello" ", " "world")
+const Half = comptime (/ 1.0 4)
+const IsBig = comptime (> Width 10)
+// a lisp function defined in one comptime form is visible later
+const Sum = comptime (begin
+    (define (sum-to n)
+        (if (= n 0) 0 (+ n (sum-to (- n 1)))))
+    (sum-to 10))
+// SmallGo constants are visible to lisp, in declaration order
+const Doubled = comptime (* N 2)
+const Tag = comptime (to-string N)
+
+// constant folding: no lisp involved, but SmallGo constants still fold
+const Sum2 = Sum + Doubled
+
+public func main() {
+    println(N)
+    println(Width)
+    println(Greeting)
+    println(Half)
+    println(IsBig)
+    println(Sum)
+    println(Doubled)
+    println(Tag)
+    println(Sum2)
+
+    // comptime in an expression position
+    println(comptime (* 6 7))
+    println(comptime (if (> N 3) "big" "small"))
+    println(str(comptime (/ 9 2)) + "!")
+
+    // comptime as a typed constant
+    var w int64 = comptime (+ Width 1)
+    var f float64 = comptime (/ 3.0 2)
+    println(w)
+    println(f)
+
+    // lisp lists, quasiquote and higher order functions
+    const Listy = comptime (string-join (map (lambda (x) (to-string (* x x))) (range 1 5)) "-")
+    println(Listy)
+    const Quasi = comptime (string-join `("a" ,(to-string N) "c") ",")
+    println(Quasi)
+}

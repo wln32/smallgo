@@ -1,0 +1,17 @@
+Shape,Circle
+name|sides
+Area|Name
+int64
+float64
+true
+false
+0
+int64
+2
+true
+false
+helper,main
+6.25
+3
+16
+square

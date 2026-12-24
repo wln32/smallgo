@@ -1,0 +1,11 @@
+// main file of a two-file program; see multifile.files for the file list
+
+public func main() {
+    c := Counter{value: 10}
+    c.Add(5)
+    println(c.Get())
+    println(twice(3))
+    println(Shared)
+    println(comptime (string-join (classes) ","))
+    println(comptime (string-join (functions) ","))
+}

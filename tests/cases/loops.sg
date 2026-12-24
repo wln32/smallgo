@@ -1,0 +1,50 @@
+public func main() {
+    // condition-only loop
+    i := 0
+    for i < 3 {
+        print(i)
+        i++
+    }
+    println("")
+
+    // infinite loop with break
+    n := 0
+    for {
+        n++
+        if n > 4 {
+            break
+        }
+    }
+    println(n)
+
+    // nested loops with break and continue
+    total := 0
+    for a := 0; a < 3; a++ {
+        for b := 0; b < 3; b++ {
+            if b == 1 {
+                continue
+            }
+            if a == 2 {
+                break
+            }
+            total += 1
+        }
+    }
+    println(total)
+
+    // empty body
+    k := 0
+    for k < 5 {
+        k++
+    }
+    println(k)
+
+    // loop over a string building a result
+    src := "abc"
+    out := ""
+    for k := len(src) - 1; k >= 0; k-- {
+        out += "[" + str(k) + "]"
+    }
+    println(len(src))
+    println(out)
+}

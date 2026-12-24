@@ -231,6 +231,27 @@ public sealed class LispEvaluator {
             case "letrec": {
                 var items = ToForms(rest, name);
                 if (items.Length < 1) throw new LispException($"'{name}' expects ({name} (bindings...) body...)");
+
+                // named let: (let loop ((i 0)) body...) iterates until the body stops calling loop
+                if (name == "let" && items[0] is LSym loopName) {
+                    if (items.Length < 2) throw new LispException("named 'let' expects (let name ((var value)...) body...)");
+                    var loopBindings = ToForms(items[1], "let");
+                    var loopParams = new LSym[loopBindings.Length];
+                    var loopInits = new LVal[loopBindings.Length];
+                    for (int i = 0; i < loopBindings.Length; i++) {
+                        var parts = ToForms(loopBindings[i], "let");
+                        if (parts.Length != 2) throw new LispException("'let' binding must be (name value)");
+                        if (parts[0] is not LSym ps) throw new LispException("'let' binding name must be a symbol");
+                        loopParams[i] = ps;
+                        loopInits[i] = Eval(parts[1], env);
+                    }
+                    var loopEnv = new LispEnv(env);
+                    var closure = new LClosure(loopParams, null, items.Skip(2).ToArray(), loopEnv, loopName.Name);
+                    loopEnv.Define(loopName.Name, closure);
+                    result = Apply(closure, loopInits);
+                    return true;
+                }
+
                 var bindings = ToForms(items[0], name);
                 var local = new LispEnv(env);
                 if (name == "letrec") {

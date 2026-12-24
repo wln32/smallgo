@@ -1,7 +1,221 @@
-﻿namespace smallgo_compiler {
-    internal class Program {
-        static void Main(string[] args) {
-            Console.WriteLine("Hello, World!");
+using SmallGo;
+using SmallGo.Comptime;
+using SmallGo.Diagnostics;
+using SmallGo.Lisp;
+using SmallGo.Syntax;
+
+namespace SmallGo.Cli;
+
+internal static class Program {
+    private const string Version = "smallgo 0.1.0";
+
+    private static int Main(string[] args) {
+        if (args.Length == 0) {
+            PrintUsage();
+            return 2;
         }
+
+        string command = args[0];
+        var rest = args.Skip(1).ToList();
+
+        switch (command) {
+            case "run":
+                return Compile(rest, run: true);
+            case "check":
+                return Compile(rest, run: false);
+            case "ast":
+                return Compile(rest, run: false, forceDump: DumpKind.Ast);
+            case "types":
+                return Compile(rest, run: false, forceDump: DumpKind.Types);
+            case "tokens":
+                return Compile(rest, run: false, forceDump: DumpKind.Tokens);
+            case "lisp":
+                return EvalLisp(rest);
+            case "version":
+            case "--version":
+                Console.WriteLine(Version);
+                return 0;
+            case "help":
+            case "--help":
+            case "-h":
+                PrintUsage();
+                return 0;
+            default:
+                Console.Error.WriteLine($"smallgo: unknown command '{command}'");
+                PrintUsage();
+                return 2;
+        }
+    }
+
+    private enum DumpKind { None, Tokens, Ast, Types }
+
+    private static int Compile(List<string> args, bool run, DumpKind forceDump = DumpKind.None) {
+        var opts = new CompileOptions { Run = run };
+        var files = new List<string>();
+
+        for (int i = 0; i < args.Count; i++) {
+            string arg = args[i];
+            switch (arg) {
+                case "--dump-tokens":
+                    opts.DumpTokens = true;
+                    continue;
+                case "--dump-ast":
+                    opts.DumpAst = true;
+                    continue;
+                case "--dump-types":
+                    opts.DumpTypes = true;
+                    continue;
+                case "--trace-comptime":
+                    opts.TraceComptime = true;
+                    continue;
+                case "--max-comptime-steps":
+                    if (!TryTakeNumber(args, ref i, out long comptimeSteps)) return 2;
+                    opts.MaxComptimeSteps = comptimeSteps;
+                    continue;
+                case "--max-steps":
+                    if (!TryTakeNumber(args, ref i, out long runSteps)) return 2;
+                    opts.MaxRunSteps = runSteps;
+                    continue;
+            }
+            if (arg.StartsWith("--", StringComparison.Ordinal)) {
+                Console.Error.WriteLine($"smallgo: unknown option '{arg}'");
+                return 2;
+            }
+            files.Add(arg);
+        }
+
+        switch (forceDump) {
+            case DumpKind.Tokens: opts.DumpTokens = true; break;
+            case DumpKind.Ast: opts.DumpAst = true; break;
+            case DumpKind.Types: opts.DumpTypes = true; break;
+        }
+
+        if (files.Count == 0) {
+            Console.Error.WriteLine("smallgo: no source files given");
+            return 2;
+        }
+        if (opts.DumpTokens && files.Count > 1) {
+            Console.Error.WriteLine("smallgo: --dump-tokens works on a single file");
+            return 2;
+        }
+        return Driver.CompileAndRun(files, opts);
+    }
+
+    private static bool TryTakeNumber(List<string> args, ref int i, out long value) {
+        value = 0;
+        if (i + 1 >= args.Count) {
+            Console.Error.WriteLine($"smallgo: '{args[i]}' needs a number");
+            return false;
+        }
+        i++;
+        if (!long.TryParse(args[i], out value) || value <= 0) {
+            Console.Error.WriteLine($"smallgo: '{args[i - 1]}' needs a positive number, got '{args[i]}'");
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Evaluates a lisp expression with the compiler's comptime library.</summary>
+    private static int EvalLisp(List<string> args) {
+        var programFiles = new List<string>();
+        string? expression = null;
+        bool trace = false;
+
+        for (int i = 0; i < args.Count; i++) {
+            string arg = args[i];
+            if (arg == "--program") {
+                if (i + 1 >= args.Count) {
+                    Console.Error.WriteLine("smallgo: '--program' needs at least one SmallGo file");
+                    return 2;
+                }
+                i++;
+                programFiles.Add(args[i]);
+                continue;
+            }
+            if (arg == "--trace") {
+                trace = true;
+                continue;
+            }
+            if (expression == null) {
+                expression = arg;
+                continue;
+            }
+            Console.Error.WriteLine($"smallgo: unexpected argument '{arg}'");
+            return 2;
+        }
+
+        if (expression == null) {
+            Console.Error.WriteLine("smallgo: 'lisp' needs an expression, e.g. smallgo lisp \"(+ 1 2)\"");
+            return 2;
+        }
+
+        var evaluator = new LispEvaluator();
+        if (trace) evaluator.Log = Console.Error;
+
+        if (programFiles.Count > 0) {
+            var diags = new DiagnosticBag();
+            var parsed = new List<ParsedFile>();
+            foreach (var path in programFiles) {
+                string source;
+                try {
+                    source = File.ReadAllText(path);
+                } catch (Exception ex) {
+                    Console.Error.WriteLine($"{path}: error: cannot read source file: {ex.Message}");
+                    return 1;
+                }
+                var file = Parser.Parse(path, source, diags);
+                if (file != null) parsed.Add(file);
+            }
+            if (diags.HasErrors) {
+                diags.ReportAll(Console.Error);
+                return 1;
+            }
+            HostBuiltins.Install(evaluator, new ComptimeHost(parsed));
+        }
+
+        try {
+            var form = LispReader.ReadOne(expression, out string leftover);
+            if (leftover.Length != 0) {
+                Console.Error.WriteLine($"smallgo: unexpected trailing text '{leftover}'");
+                return 2;
+            }
+            var value = evaluator.Eval(form, evaluator.Global);
+            Console.WriteLine(value.Print(true));
+            return 0;
+        } catch (LispException ex) {
+            Console.Error.WriteLine($"smallgo: lisp error: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static void PrintUsage() {
+        Console.WriteLine("""
+            SmallGo compiler 0.1.0 - a small Go-like language with compile-time lisp evaluation
+
+            usage:
+              smallgo run    <files...> [options]   compile and run (needs func main())
+              smallgo check  <files...> [options]   compile only
+              smallgo ast    <files...>             print the parsed AST
+              smallgo types  <files...>             print the AST with resolved types
+              smallgo tokens <file>                 print the token stream
+              smallgo lisp   <expr> [--program <files...>]   evaluate a lisp expression
+              smallgo version | help
+
+            options:
+              --dump-ast              print the AST
+              --dump-types            print the AST with resolved types
+              --dump-tokens           print the token stream (single file)
+              --trace-comptime        print output of (print ...) inside comptime code
+              --max-comptime-steps N  lisp step budget (default 2000000)
+              --max-steps N           runtime step budget (default 50000000)
+
+            language (v1):
+              types     int64, float64, bool, string, class (reference semantics, zero value nil)
+              decls     class, func, methods, var, const, public/private
+              stmts     if/else, for, return, break, continue, :=, assignments, ++/--
+              exprs     binary operators, calls, field/method access, class literals
+              comptime  comptime ( ... ) evaluates lisp at compile time;
+                        'if comptime (...)' only compiles the selected branch
+            """);
     }
 }
