@@ -130,6 +130,14 @@ public sealed class Checker {
         foreach (var file in _files) {
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ClassDecl cls) continue;
+                if (cls.IsGeneric) {
+                    Error(cls.Pos, $"generic classes are not implemented yet ('{cls.Name}[...]')");
+                    continue;
+                }
+                if (cls.Where.Count > 0) {
+                    Error(cls.Pos, "'where' clauses are not implemented yet");
+                    continue;
+                }
                 if (_result.Classes.ContainsKey(cls.Name)) {
                     Error(cls.Pos, $"class '{cls.Name}' is already declared at {_result.Classes[cls.Name].Pos}");
                     continue;
@@ -166,6 +174,19 @@ public sealed class Checker {
                 if (decl is not FuncDecl fn) continue;
 
                 var info = new FuncInfo(fn.Name, fn.IsPublic, fn.File, fn.Pos, fn);
+
+                if (fn.IsGeneric) {
+                    Error(fn.Pos, $"generic functions are not implemented yet ('{fn.Name}[...]')");
+                    continue;
+                }
+                if (fn.Where.Count > 0) {
+                    Error(fn.Pos, "'where' clauses are not implemented yet");
+                    continue;
+                }
+                if (fn.Receiver != null && fn.Receiver.Type.Args.Count > 0) {
+                    Error(fn.Receiver.Pos, $"methods of generic classes are not implemented yet ('{fn.Receiver.Type}')");
+                    continue;
+                }
 
                 var paramTypes = new List<SgType>();
                 info.ParamNames = fn.Params.Select(p => p.Name).ToArray();

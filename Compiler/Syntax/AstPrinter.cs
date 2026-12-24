@@ -14,6 +14,12 @@ public static class AstPrinter {
 
     private static string Indent(int depth) => new string(' ', depth * 2);
 
+    private static string TypeParamText(List<TypeParamDecl> typeParams) =>
+        typeParams.Count == 0 ? "" : $"[{string.Join(", ", typeParams.Select(p => p.Name))}]";
+
+    private static string WhereText(List<WhereClause> clauses) =>
+        clauses.Count == 0 ? "" : $" where {string.Join(", ", clauses.Select(c => c.ToString()))}";
+
     private static string TypeOf(Node node, Dictionary<Node, SgType>? types) =>
         types != null && types.TryGetValue(node, out var t) ? $" : {t.Display}" : "";
 
@@ -25,7 +31,7 @@ public static class AstPrinter {
                 break;
 
             case ClassDecl cls:
-                sb.AppendLine($"{pad}{(cls.IsPublic ? "public " : "")}class {cls.Name}");
+                sb.AppendLine($"{pad}{(cls.IsPublic ? "public " : "")}class {cls.Name}{TypeParamText(cls.TypeParams)}{WhereText(cls.Where)}");
                 foreach (var f in cls.Fields) {
                     sb.AppendLine($"{Indent(depth + 1)}{(f.IsPublic ? "public " : "")}{f.Name} {f.Type}");
                 }
@@ -35,7 +41,7 @@ public static class AstPrinter {
                 string recv = fn.Receiver == null ? "" : $"({fn.Receiver.Name} {fn.Receiver.Type}) ";
                 string parameters = string.Join(", ", fn.Params.Select(p => $"{p.Name} {p.Type}"));
                 string ret = fn.ReturnType == null ? "" : " " + fn.ReturnType;
-                sb.AppendLine($"{pad}{(fn.IsPublic ? "public " : "")}func {recv}{fn.Name}({parameters}){ret}");
+                sb.AppendLine($"{pad}{(fn.IsPublic ? "public " : "")}func {recv}{fn.Name}{TypeParamText(fn.TypeParams)}({parameters}){ret}{WhereText(fn.Where)}");
                 PrintBlock(sb, fn.Body, types, depth + 1);
                 break;
             }

@@ -96,6 +96,55 @@ public sealed class Parser {
         return new TypeRef(nameToken.Pos, nameToken.Text, args);
     }
 
+    /// <summary>Parses <c>[T, U]</c> after a class or function name.</summary>
+    private List<TypeParamDecl> ParseTypeParamList() {
+        var typeParams = new List<TypeParamDecl>();
+        if (!Accept(TokenKind.LBracket)) return typeParams;
+        if (!Check(TokenKind.RBracket)) {
+            while (true) {
+                var pos = Current.Pos;
+                if (!Check(TokenKind.Identifier)) {
+                    Fail(Current.Pos, $"expected a type parameter name, found {Describe(Current)}");
+                }
+                typeParams.Add(new TypeParamDecl(pos, Advance().Text));
+                if (!Accept(TokenKind.Comma)) break;
+            }
+        }
+        Expect(TokenKind.RBracket, "']' to close the type parameter list");
+        return typeParams;
+    }
+
+    /// <summary>Parses an optional <c>where</c> tail: <c>where comptime (...), T comptime (...)</c>.</summary>
+    private List<WhereClause> ParseWhereTail(List<TypeParamDecl> typeParams) {
+        var clauses = new List<WhereClause>();
+        if (!Accept(TokenKind.Where)) return clauses;
+        while (true) {
+            var pos = Current.Pos;
+            string? paramName = null;
+            if (Check(TokenKind.Identifier)) {
+                string candidate = Current.Text;
+                if (Peek(1).Kind == TokenKind.Comptime) {
+                    if (!typeParams.Any(p => p.Name == candidate)) {
+                        Fail(pos, $"'{candidate}' is not a type parameter of this declaration");
+                    }
+                    Advance();
+                    paramName = candidate;
+                }
+            }
+            if (!Check(TokenKind.Comptime)) {
+                Fail(Current.Pos, $"expected 'comptime (...)' in the where clause, found {Describe(Current)}");
+            }
+            Advance();
+            if (!Check(TokenKind.LispForm)) {
+                Fail(Current.Pos, "expected a lisp form after 'comptime' in the where clause");
+            }
+            var form = Advance();
+            clauses.Add(new WhereClause(pos, paramName, new ComptimeExpr(form.Pos, form.Text)));
+            if (!Accept(TokenKind.Comma)) break;
+        }
+        return clauses;
+    }
+
     private bool ParseVisibility() {
         if (Accept(TokenKind.Public)) return true;
         Accept(TokenKind.Private);
@@ -137,6 +186,8 @@ public sealed class Parser {
         Expect(TokenKind.Class, "'class'");
         string name = ExpectIdent("a class name");
         var decl = new ClassDecl(start, name, isPublic, _file);
+        decl.TypeParams = ParseTypeParamList();
+        decl.Where = ParseWhereTail(decl.TypeParams);
         Expect(TokenKind.LBrace, "'{'");
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
@@ -168,13 +219,21 @@ public sealed class Parser {
             receiver = new Param(rpos, rname, rtype);
         }
         string name = ExpectIdent(receiver == null ? "a function name" : "a method name");
+        var typeParams = receiver == null ? ParseTypeParamList() : new List<TypeParamDecl>();
+        if (receiver != null && Check(TokenKind.LBracket)) {
+            Fail(Current.Pos, "methods cannot declare their own type parameters; put them on the class");
+        }
         var parameters = ParseParamList();
         TypeRef? returnType = null;
-        if (!Check(TokenKind.LBrace) && !Check(TokenKind.Semi) && !Check(TokenKind.EOF)) {
+        if (!Check(TokenKind.LBrace) && !Check(TokenKind.Semi) && !Check(TokenKind.EOF) && !Check(TokenKind.Where)) {
             returnType = ParseTypeRef("or '{' to start the function body");
         }
+        var where = ParseWhereTail(typeParams);
         var body = ParseBlock();
-        return new FuncDecl(start, name, isPublic, _file, receiver, parameters, returnType, body);
+        var decl = new FuncDecl(start, name, isPublic, _file, receiver, parameters, returnType, body);
+        decl.TypeParams = typeParams;
+        decl.Where = where;
+        return decl;
     }
 
     private List<Param> ParseParamList() {
@@ -428,6 +487,14 @@ public sealed class Parser {
     private Expr ParsePostfix() {
         var expr = ParsePrimary();
         while (true) {
+            // generic function call with explicit type arguments: First[int64](xs, 0)
+            if (Check(TokenKind.LBracket) && expr is IdentExpr && BracketFollowedBy(TokenKind.LParen)) {
+                var pos = Current.Pos;
+                var typeArgs = ParseTypeArgList();
+                var callArgs = ParseArgs();
+                expr = new CallExpr(pos, expr, callArgs) { TypeArgs = typeArgs };
+                continue;
+            }
             if (Check(TokenKind.LBracket)) {
                 var bracket = Advance();
                 bool saved = _noLiteral;
@@ -515,9 +582,9 @@ public sealed class Parser {
             }
 
             case TokenKind.Identifier: {
-                if (!_noLiteral && Peek(1).Kind == TokenKind.LBrace) return ParseClassLiteral();
-                if (!_noLiteral && Peek(1).Kind == TokenKind.LBracket && LooksLikeContainerLiteral()) {
-                    return ParseContainerLiteral();
+                if (!_noLiteral && Peek(1).Kind == TokenKind.LBrace) return ParseCompositeLiteral();
+                if (!_noLiteral && Peek(1).Kind == TokenKind.LBracket && BracketFollowedBy(TokenKind.LBrace)) {
+                    return ParseCompositeLiteral();
                 }
                 Advance();
                 return new IdentExpr(token.Pos, token.Text);
@@ -543,37 +610,26 @@ public sealed class Parser {
         }
     }
 
-    private ClassLitExpr ParseClassLiteral() {
-        var token = Advance(); // class name
-        Expect(TokenKind.LBrace, "'{'");
-        var inits = new List<FieldInit>();
-        bool saved = _noLiteral;
-        _noLiteral = false;
-        try {
-            while (!Check(TokenKind.RBrace)) {
-                var pos = Current.Pos;
-                if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Colon) {
-                    string fname = Advance().Text;
-                    Advance(); // ':'
-                    inits.Add(new FieldInit(pos, fname, ParseExpr()));
-                } else {
-                    inits.Add(new FieldInit(pos, null, ParseExpr()));
-                }
+    /// <summary>Parses <c>[int64, string]</c>: the explicit type arguments of a generic call.</summary>
+    private List<TypeRef> ParseTypeArgList() {
+        var args = new List<TypeRef>();
+        Expect(TokenKind.LBracket, "'['");
+        if (!Check(TokenKind.RBracket)) {
+            while (true) {
+                args.Add(ParseTypeRef("as a type argument"));
                 if (!Accept(TokenKind.Comma)) break;
             }
-        } finally {
-            _noLiteral = saved;
         }
-        Expect(TokenKind.RBrace, "'}'");
-        return new ClassLitExpr(token.Pos, token.Text, inits);
+        Expect(TokenKind.RBracket, "']' to close the type arguments");
+        return args;
     }
 
     /// <summary>
-    /// Decides whether <c>Ident [ ... ]</c> starts a container literal (<c>List[int64]{...}</c>)
-    /// or is an identifier followed by an index expression (<c>xs[0]</c>): the token right after
-    /// the matching ']' must be '{'. Same trick as Go's parenthesized composite literal rule.
+    /// Decides whether <c>Ident [ ... ]</c> is followed by <paramref name="after"/>: used to tell
+    /// <c>List[int64]{...}</c> (literal) and <c>First[int64](...)</c> (generic call) apart from
+    /// <c>xs[0]</c> (index expression).
     /// </summary>
-    private bool LooksLikeContainerLiteral() {
+    private bool BracketFollowedBy(TokenKind after) {
         int depth = 0;
         for (int k = _i + 1; k < _tokens.Count; k++) {
             var kind = _tokens[k].Kind;
@@ -582,7 +638,7 @@ public sealed class Parser {
             } else if (kind == TokenKind.RBracket) {
                 depth--;
                 if (depth == 0) {
-                    return k + 1 < _tokens.Count && _tokens[k + 1].Kind == TokenKind.LBrace;
+                    return k + 1 < _tokens.Count && _tokens[k + 1].Kind == after;
                 }
             } else if (kind == TokenKind.EOF) {
                 return false;
@@ -591,11 +647,12 @@ public sealed class Parser {
         return false;
     }
 
-    private Expr ParseContainerLiteral() {
-        var type = ParseTypeRef("of a container literal");
-        if (type.Name != "List" && type.Name != "Map") {
-            Fail(type.Pos, $"only 'List[T]' and 'Map[K, V]' can be built with a literal, not '{type.Name}'");
-        }
+    /// <summary>
+    /// Parses <c>Type{...}</c>: <c>List[T]{a, b}</c>, <c>Map[K, V]{k: v}</c>, <c>Point{x: 1}</c>
+    /// or <c>Box[int64]{value: 1}</c>. The shape of the braces is decided by the type name.
+    /// </summary>
+    private Expr ParseCompositeLiteral() {
+        var type = ParseTypeRef("of a composite literal");
         Expect(TokenKind.LBrace, "'{'");
         bool saved = _noLiteral;
         _noLiteral = false;
@@ -609,17 +666,35 @@ public sealed class Parser {
                 Expect(TokenKind.RBrace, "'}'");
                 return new ListLitExpr(type.Pos, type, items);
             }
-            var entries = new List<MapEntry>();
+
+            if (type.Name == "Map") {
+                var entries = new List<MapEntry>();
+                while (!Check(TokenKind.RBrace)) {
+                    var keyPos = Current.Pos;
+                    var key = ParseExpr();
+                    Expect(TokenKind.Colon, "':' after a map key");
+                    var value = ParseExpr();
+                    entries.Add(new MapEntry(keyPos, key, value));
+                    if (!Accept(TokenKind.Comma)) break;
+                }
+                Expect(TokenKind.RBrace, "'}'");
+                return new MapLitExpr(type.Pos, type, entries);
+            }
+
+            var inits = new List<FieldInit>();
             while (!Check(TokenKind.RBrace)) {
-                var keyPos = Current.Pos;
-                var key = ParseExpr();
-                Expect(TokenKind.Colon, "':' after a map key");
-                var value = ParseExpr();
-                entries.Add(new MapEntry(keyPos, key, value));
+                var pos = Current.Pos;
+                if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Colon) {
+                    string fname = Advance().Text;
+                    Advance(); // ':'
+                    inits.Add(new FieldInit(pos, fname, ParseExpr()));
+                } else {
+                    inits.Add(new FieldInit(pos, null, ParseExpr()));
+                }
                 if (!Accept(TokenKind.Comma)) break;
             }
             Expect(TokenKind.RBrace, "'}'");
-            return new MapLitExpr(type.Pos, type, entries);
+            return new ClassLitExpr(type.Pos, type, inits);
         } finally {
             _noLiteral = saved;
         }

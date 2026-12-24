@@ -37,17 +37,51 @@ public sealed class TypeRef : Node {
 
 // ---------------------------------------------------------------- classes
 
-public sealed class ClassDecl : Decl {
+/// <summary>A type parameter declaration: <c>T</c> in <c>class Box[T]</c>.</summary>
+public sealed class TypeParamDecl : Node {
     public string Name { get; }
+
+    public TypeParamDecl(SourcePos pos, string name) : base(pos) {
+        Name = name;
+    }
+}
+
+/// <summary>
+/// A <c>where</c> clause. <c>class Box[T] where comptime (...) { }</c> has one clause with
+/// <see cref="TypeParamName"/> unset (global); <c>where T comptime (...)</c> attaches the
+/// condition to a single type parameter. Clauses are ANDed together.
+/// </summary>
+public sealed class WhereClause : Node {
+    /// <summary>Type parameter the clause is attached to, or null for a global condition.</summary>
+    public string? TypeParamName { get; }
+    public ComptimeExpr Condition { get; }
+
+    public WhereClause(SourcePos pos, string? typeParamName, ComptimeExpr condition) : base(pos) {
+        TypeParamName = typeParamName;
+        Condition = condition;
+    }
+
+    public override string ToString() =>
+        TypeParamName == null ? $"comptime{Source}" : $"{TypeParamName} comptime{Source}";
+
+    public string Source => Condition.Source;
+}
+
+public sealed class ClassDecl : Decl {
+    public string Name { get; set; }
     public bool IsPublic { get; }
     public string File { get; }
     public List<FieldDecl> Fields { get; } = new();
+    public List<TypeParamDecl> TypeParams { get; set; } = new();
+    public List<WhereClause> Where { get; set; } = new();
 
     public ClassDecl(SourcePos pos, string name, bool isPublic, string file) : base(pos) {
         Name = name;
         IsPublic = isPublic;
         File = file;
     }
+
+    public bool IsGeneric => TypeParams.Count > 0;
 }
 
 public sealed class FieldDecl : Node {
@@ -75,7 +109,7 @@ public sealed class Param : Node {
 }
 
 public sealed class FuncDecl : Decl {
-    public string Name { get; }
+    public string Name { get; set; }
     public bool IsPublic { get; }
     public string File { get; }
 
@@ -89,6 +123,9 @@ public sealed class FuncDecl : Decl {
 
     public BlockStmt Body { get; }
 
+    public List<TypeParamDecl> TypeParams { get; set; } = new();
+    public List<WhereClause> Where { get; set; } = new();
+
     public FuncDecl(SourcePos pos, string name, bool isPublic, string file, Param? receiver,
         List<Param> parameters, TypeRef? returnType, BlockStmt body) : base(pos) {
         Name = name;
@@ -99,6 +136,8 @@ public sealed class FuncDecl : Decl {
         ReturnType = returnType;
         Body = body;
     }
+
+    public bool IsGeneric => TypeParams.Count > 0;
 }
 
 // ------------------------------------------------- top-level var / const
@@ -323,6 +362,9 @@ public sealed class CallExpr : Expr {
     public Expr Callee { get; set; }
     public List<Expr> Args { get; } = new();
 
+    /// <summary>Explicit type arguments of a generic function call: <c>First[int64](xs, 0)</c>.</summary>
+    public List<TypeRef> TypeArgs { get; set; } = new();
+
     public CallExpr(SourcePos pos, Expr callee, List<Expr> args) : base(pos) {
         Callee = callee;
         Args = args;
@@ -351,13 +393,18 @@ public sealed class FieldInit : Node {
 }
 
 public sealed class ClassLitExpr : Expr {
-    public string ClassName { get; }
+    /// <summary>The class type as written, e.g. <c>Point</c> or <c>Box[int64]</c>.</summary>
+    public TypeRef Type { get; }
+
     public List<FieldInit> Inits { get; } = new();
 
-    public ClassLitExpr(SourcePos pos, string className, List<FieldInit> inits) : base(pos) {
-        ClassName = className;
+    public ClassLitExpr(SourcePos pos, TypeRef type, List<FieldInit> inits) : base(pos) {
+        Type = type;
         Inits = inits;
     }
+
+    /// <summary>Class name; for an instantiated generic this is <c>Box[int64]</c>.</summary>
+    public string ClassName => Type.ToString();
 }
 
 /// <summary><c>xs[i]</c> for a list, <c>m[k]</c> for a map.</summary>

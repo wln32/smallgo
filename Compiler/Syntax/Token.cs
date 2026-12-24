@@ -30,6 +30,7 @@ public enum TokenKind {
     Comptime,
     Public,
     Private,
+    Where,
 
     // punctuation
     LParen,

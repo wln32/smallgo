@@ -307,6 +307,7 @@ public sealed class Lexer {
             case "comptime": return TokenKind.Comptime;
             case "public": return TokenKind.Public;
             case "private": return TokenKind.Private;
+            case "where": return TokenKind.Where;
             default: return TokenKind.Identifier;
         }
     }
