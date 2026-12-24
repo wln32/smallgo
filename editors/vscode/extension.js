@@ -3,11 +3,10 @@
 // "copy this folder into ~/.vscode/extensions/smallgo.smallgo-0.1.0".
 const vscode = require('vscode');
 const path = require('path');
-const fs = require('fs');
 const cp = require('child_process');
+const { findServer, EXE_NAME } = require('./findServer');
 
 const SERVER_ARGS = ['lsp'];
-const EXE_NAME = process.platform === 'win32' ? 'smallgo.exe' : 'smallgo';
 
 let outputChannel = null;
 let diagnostics = null;
@@ -18,30 +17,15 @@ function log(message) {
     if (outputChannel) outputChannel.appendLine(message);
 }
 
-/** Finds smallgo.exe: the setting wins, then the usual build output folders of the workspace. */
-function resolveServerPath(workspaceRoot) {
+/**
+ * Finds smallgo.exe: the "smallgo.path" setting wins, then bin/<config>/<tfm>/smallgo.exe in each
+ * root and its parents (so opening a sub-folder of the compiler repo still works), then PATH.
+ */
+function resolveServerPath(roots) {
     const configured = vscode.workspace.getConfiguration('smallgo').get('path');
-    if (configured) return configured;
-
-    const candidates = [];
-    if (workspaceRoot) {
-        candidates.push(path.join(workspaceRoot, 'bin', 'Debug', 'net10.0', EXE_NAME));
-        candidates.push(path.join(workspaceRoot, 'bin', 'Release', 'net10.0', EXE_NAME));
-        const bin = path.join(workspaceRoot, 'bin');
-        if (fs.existsSync(bin)) {
-            for (const config of fs.readdirSync(bin)) {
-                const tfm = path.join(bin, config);
-                if (!fs.statSync(tfm).isDirectory()) continue;
-                for (const version of fs.readdirSync(tfm)) {
-                    candidates.push(path.join(tfm, version, EXE_NAME));
-                }
-            }
-        }
-    }
-    for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) return candidate;
-    }
-    return null;
+    const found = findServer(roots, configured, process.env.PATH);
+    if (found) log(`using server: ${found}`);
+    return found;
 }
 
 /** One running `smallgo lsp` process with a tiny JSON-RPC client on top of stdio. */
@@ -158,11 +142,33 @@ function startServer(context, documentHint) {
         ? vscode.workspace.workspaceFolders[0].uri.fsPath
         : documentHint ? path.dirname(documentHint.uri.fsPath) : null;
 
-    const serverPath = resolveServerPath(workspaceRoot);
+    const serverPath = resolveServerPath([workspaceRoot, documentHint ? path.dirname(documentHint.uri.fsPath) : null]);
     if (!serverPath) {
+        log(`not found. Looked from: ${workspaceRoot || '(no workspace) ' + (documentHint ? documentHint.uri.fsPath : '')}`);
         vscode.window.showErrorMessage(
             'SmallGo: smallgo.exe not found. Run "dotnet build" in the compiler repo, ' +
-            'or set "smallgo.path" to the executable.');
+            'or locate the executable.', 'Locate…', 'Open Output').then((choice) => {
+            if (choice === 'Open Output') {
+                outputChannel.show(true);
+                return;
+            }
+            if (choice !== 'Locate…') return;
+            vscode.window.showOpenDialog({
+                canSelectMany: false,
+                openLabel: 'Use this smallgo.exe',
+                filters: process.platform === 'win32' ? { SmallGo: ['exe'] } : undefined,
+            }).then((files) => {
+                if (!files || files.length === 0) return;
+                const chosen = files[0].fsPath;
+                log(`user located: ${chosen}`);
+                vscode.workspace.getConfiguration('smallgo')
+                    .update('path', chosen, vscode.ConfigurationTarget.Global)
+                    .then(() => {
+                        vscode.window.showInformationMessage(`SmallGo: using ${chosen}`);
+                        startServer(context, documentHint);
+                    });
+            });
+        });
         return null;
     }
 
