@@ -1,6 +1,6 @@
-using SmallGo.Diagnostics;
+using Knot.Diagnostics;
 
-namespace SmallGo.Syntax;
+namespace Knot.Syntax;
 
 /// <summary>
 /// Deep-copies a parse tree. The driver clones the parsed files before comptime expansion, so

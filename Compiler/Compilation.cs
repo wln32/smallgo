@@ -1,9 +1,9 @@
-using SmallGo.Comptime;
-using SmallGo.Diagnostics;
-using SmallGo.Semantics;
-using SmallGo.Syntax;
+using Knot.Comptime;
+using Knot.Diagnostics;
+using Knot.Semantics;
+using Knot.Syntax;
 
-namespace SmallGo;
+namespace Knot;
 
 /// <summary>One source file in memory (the CLI reads them from disk, the LSP from open documents).</summary>
 public sealed class SourceFile {

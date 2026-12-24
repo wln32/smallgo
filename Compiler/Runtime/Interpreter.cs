@@ -1,13 +1,13 @@
 using System.Globalization;
 using System.Text;
-using SmallGo.Diagnostics;
-using SmallGo.Semantics;
-using SmallGo.Syntax;
+using Knot.Diagnostics;
+using Knot.Semantics;
+using Knot.Syntax;
 
-namespace SmallGo.Runtime;
+namespace Knot.Runtime;
 
 /// <summary>
-/// Tree-walking interpreter for SmallGo v1. This is the v1 backend: the language semantics
+/// Tree-walking interpreter for Knot v1. This is the v1 backend: the language semantics
 /// are pinned down here, and a byte-code VM can later replace it behind the same AST.
 /// </summary>
 public sealed class Interpreter {
@@ -74,7 +74,7 @@ public sealed class Interpreter {
         InitializeGlobals();
 
         if (!_info.Functions.TryGetValue("main", out var main)) {
-            throw new SgRuntimeError(SourcePos.None, "no 'main' function found: SmallGo programs start at func main()");
+            throw new SgRuntimeError(SourcePos.None, "no 'main' function found: Knot programs start at func main()");
         }
         if (main.ParamNames.Length != 0) {
             throw new SgRuntimeError(main.Pos, "'main' must not take parameters");

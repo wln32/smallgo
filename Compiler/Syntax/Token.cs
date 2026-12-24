@@ -1,6 +1,6 @@
-using SmallGo.Diagnostics;
+using Knot.Diagnostics;
 
-namespace SmallGo.Syntax;
+namespace Knot.Syntax;
 
 public enum TokenKind {
     EOF = 0,

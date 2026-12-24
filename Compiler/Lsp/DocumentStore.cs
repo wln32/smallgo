@@ -1,14 +1,14 @@
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
-/// The files the language server knows about. SmallGo has no packages: the files handed to the
+/// The files the language server knows about. Knot has no packages: the files handed to the
 /// compiler are one program. By default the program is "the folder of the file you are editing
 /// plus every open buffer" — that keeps a repository with many independent examples working.
 /// Set the scope to <c>folder</c> to compile the whole workspace as one program instead.
 /// </summary>
 public sealed class DocumentStore {
     private readonly Dictionary<string, string> _open = new();      // full path → buffer text
-    private readonly List<string> _workspace = new();               // full paths of .sg files on disk
+    private readonly List<string> _workspace = new();               // full paths of .knot files on disk
     private readonly List<string> _order = new();                   // stable compile order
     private string _scope = "directory";
 
@@ -21,13 +21,13 @@ public sealed class DocumentStore {
         set => _scope = value == "folder" ? "folder" : "directory";
     }
 
-    /// <summary>Scans a workspace folder for SmallGo sources.</summary>
+    /// <summary>Scans a workspace folder for Knot sources.</summary>
     public void SetWorkspace(string? root) {
         _workspace.Clear();
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
 
         try {
-            foreach (var path in Directory.EnumerateFiles(root, "*.sg", SearchOption.AllDirectories)) {
+            foreach (var path in Directory.EnumerateFiles(root, "*.knot", SearchOption.AllDirectories)) {
                 string full = Path.GetFullPath(path);
                 // skip build output and VCS directories
                 if (full.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
@@ -86,7 +86,7 @@ public sealed class DocumentStore {
             string? directory = Path.GetDirectoryName(Path.GetFullPath(activePath));
             if (directory != null && Directory.Exists(directory)) {
                 try {
-                    var siblings = Directory.EnumerateFiles(directory, "*.sg", SearchOption.TopDirectoryOnly).ToList();
+                    var siblings = Directory.EnumerateFiles(directory, "*.knot", SearchOption.TopDirectoryOnly).ToList();
                     siblings.Sort(StringComparer.OrdinalIgnoreCase);
                     foreach (var path in siblings) Add(path);
                 } catch (Exception) {

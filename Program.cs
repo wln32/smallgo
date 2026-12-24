@@ -1,13 +1,13 @@
-using SmallGo;
-using SmallGo.Comptime;
-using SmallGo.Diagnostics;
-using SmallGo.Lisp;
-using SmallGo.Syntax;
+using Knot;
+using Knot.Comptime;
+using Knot.Diagnostics;
+using Knot.Lisp;
+using Knot.Syntax;
 
-namespace SmallGo.Cli;
+namespace Knot.Cli;
 
 internal static class Program {
-    private const string Version = "smallgo 0.1.0";
+    private const string Version = "knot 0.1.0";
 
     private static int Main(string[] args) {
         if (args.Length == 0) {
@@ -47,7 +47,7 @@ internal static class Program {
                 PrintUsage();
                 return 0;
             default:
-                Console.Error.WriteLine($"smallgo: unknown command '{command}'");
+                Console.Error.WriteLine($"knot: unknown command '{command}'");
                 PrintUsage();
                 return 2;
         }
@@ -93,7 +93,7 @@ internal static class Program {
                     continue;
             }
             if (arg.StartsWith("--", StringComparison.Ordinal)) {
-                Console.Error.WriteLine($"smallgo: unknown option '{arg}'");
+                Console.Error.WriteLine($"knot: unknown option '{arg}'");
                 return 2;
             }
             files.Add(arg);
@@ -108,11 +108,11 @@ internal static class Program {
         }
 
         if (files.Count == 0) {
-            Console.Error.WriteLine("smallgo: no source files given");
+            Console.Error.WriteLine("knot: no source files given");
             return 2;
         }
         if (opts.DumpTokens && files.Count > 1) {
-            Console.Error.WriteLine("smallgo: --dump-tokens works on a single file");
+            Console.Error.WriteLine("knot: --dump-tokens works on a single file");
             return 2;
         }
         return Driver.CompileAndRun(files, opts);
@@ -121,12 +121,12 @@ internal static class Program {
     private static bool TryTakeNumber(List<string> args, ref int i, out long value) {
         value = 0;
         if (i + 1 >= args.Count) {
-            Console.Error.WriteLine($"smallgo: '{args[i]}' needs a number");
+            Console.Error.WriteLine($"knot: '{args[i]}' needs a number");
             return false;
         }
         i++;
         if (!long.TryParse(args[i], out value) || value <= 0) {
-            Console.Error.WriteLine($"smallgo: '{args[i - 1]}' needs a positive number, got '{args[i]}'");
+            Console.Error.WriteLine($"knot: '{args[i - 1]}' needs a positive number, got '{args[i]}'");
             return false;
         }
         return true;
@@ -137,8 +137,8 @@ internal static class Program {
         // stdout carries the protocol: nothing else may write to it
         var input = Console.OpenStandardInput();
         var output = Console.OpenStandardOutput();
-        var connection = new SmallGo.Lsp.JsonRpcConnection(input, output);
-        var server = new SmallGo.Lsp.LspServer(connection, Console.Error);
+        var connection = new Knot.Lsp.JsonRpcConnection(input, output);
+        var server = new Knot.Lsp.LspServer(connection, Console.Error);
         return server.Run();
     }
 
@@ -152,7 +152,7 @@ internal static class Program {
             string arg = args[i];
             if (arg == "--program") {
                 if (i + 1 >= args.Count) {
-                    Console.Error.WriteLine("smallgo: '--program' needs at least one SmallGo file");
+                    Console.Error.WriteLine("knot: '--program' needs at least one Knot file");
                     return 2;
                 }
                 i++;
@@ -167,12 +167,12 @@ internal static class Program {
                 expression = arg;
                 continue;
             }
-            Console.Error.WriteLine($"smallgo: unexpected argument '{arg}'");
+            Console.Error.WriteLine($"knot: unexpected argument '{arg}'");
             return 2;
         }
 
         if (expression == null) {
-            Console.Error.WriteLine("smallgo: 'lisp' needs an expression, e.g. smallgo lisp \"(+ 1 2)\"");
+            Console.Error.WriteLine("knot: 'lisp' needs an expression, e.g. knot lisp \"(+ 1 2)\"");
             return 2;
         }
 
@@ -203,33 +203,33 @@ internal static class Program {
         try {
             var form = LispReader.ReadOne(expression, out string leftover);
             if (leftover.Length != 0) {
-                Console.Error.WriteLine($"smallgo: unexpected trailing text '{leftover}'");
+                Console.Error.WriteLine($"knot: unexpected trailing text '{leftover}'");
                 return 2;
             }
             var value = evaluator.Eval(form, evaluator.Global);
             Console.WriteLine(value.Print(true));
             return 0;
         } catch (LispException ex) {
-            Console.Error.WriteLine($"smallgo: lisp error: {ex.Message}");
+            Console.Error.WriteLine($"knot: lisp error: {ex.Message}");
             return 1;
         }
     }
 
     private static void PrintUsage() {
         Console.WriteLine("""
-            SmallGo compiler 0.1.0 - a small Go-like language with compile-time lisp evaluation
+            Knot compiler 0.1.0 - a small Go-like language with compile-time lisp evaluation
 
             usage:
-              smallgo run    <files...> [options]   compile and run (needs func main())
-              smallgo check  <files...> [options]   compile only
-              smallgo ast    <files...>             print the AST after comptime expansion
-              smallgo parse-ast <files...>          print the AST as parsed (nothing expanded)
-              smallgo types  <files...>             print the AST with resolved types
-              smallgo symbols <files...>            print the symbol table and name occurrences
-              smallgo tokens <file>                 print the token stream
-              smallgo lisp   <expr> [--program <files...>]   evaluate a lisp expression
-              smallgo lsp                           language server on stdin/stdout (LSP)
-              smallgo version | help
+              knot run    <files...> [options]   compile and run (needs func main())
+              knot check  <files...> [options]   compile only
+              knot ast    <files...>             print the AST after comptime expansion
+              knot parse-ast <files...>          print the AST as parsed (nothing expanded)
+              knot types  <files...>             print the AST with resolved types
+              knot symbols <files...>            print the symbol table and name occurrences
+              knot tokens <file>                 print the token stream
+              knot lisp   <expr> [--program <files...>]   evaluate a lisp expression
+              knot lsp                           language server on stdin/stdout (LSP)
+              knot version | help
 
             options:
               --dump-ast              print the AST

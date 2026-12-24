@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text;
-using SmallGo.Diagnostics;
-using SmallGo.Semantics;
+using Knot.Diagnostics;
+using Knot.Semantics;
 
-namespace SmallGo.Runtime;
+namespace Knot.Runtime;
 
 public enum SgKind {
     Int,
@@ -93,7 +93,7 @@ public sealed class SgObject {
     }
 }
 
-/// <summary>A runtime value of SmallGo v1. Reference semantics for class instances, lists and maps.</summary>
+/// <summary>A runtime value of Knot v1. Reference semantics for class instances, lists and maps.</summary>
 public sealed class SgValue {
     public readonly SgKind Kind;
     public readonly long IntValue;

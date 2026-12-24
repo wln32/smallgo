@@ -1,11 +1,11 @@
 using System.Text.Json.Nodes;
 
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
 /// Folding ranges for one document. Deliberately text-based, not AST-based: it works on the text
 /// the editor has right now — so folding still works while the file does not parse — and a brace
-/// pair is exactly what a reader thinks of as a foldable block in SmallGo.
+/// pair is exactly what a reader thinks of as a foldable block in Knot.
 /// Strings and comments are skipped, so a brace inside a literal is not a block.
 /// </summary>
 public static class FoldingRangeProvider {

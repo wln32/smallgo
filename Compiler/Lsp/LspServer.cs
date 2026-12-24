@@ -1,11 +1,11 @@
 using System.Text.Json.Nodes;
-using SmallGo.Diagnostics;
-using SmallGo.Semantics;
+using Knot.Diagnostics;
+using Knot.Semantics;
 
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
-/// A small language server for SmallGo. Transport, document sync, diagnostics and three queries
+/// A small language server for Knot. Transport, document sync, diagnostics and three queries
 /// (hover, definition, document symbols). Everything it answers comes from the same compiler
 /// pipeline the CLI uses — see <see cref="Driver.Compile"/>.
 /// </summary>
@@ -121,7 +121,7 @@ public sealed class LspServer {
     // ------------------------------------------------------------- lifecycle
 
     private void HandleInitialize(JsonNode? id, JsonNode? parameters) {
-        // the workspace folder tells us which .sg files belong to the program
+        // the workspace folder tells us which .knot files belong to the program
         string? rootUri = LspJson.Str(parameters, "rootUri");
         string? rootPath = rootUri == null ? null : LspJson.ToPath(rootUri);
         if (rootPath == null && parameters is JsonObject obj && obj["workspaceFolders"] is JsonArray folders && folders.Count > 0) {
@@ -134,7 +134,7 @@ public sealed class LspServer {
         if (scope != null) _documents.Scope = scope;
 
         var capabilities = new JsonObject {
-            // 1 = full sync: SmallGo compiles the whole program on every change
+            // 1 = full sync: Knot compiles the whole program on every change
             ["textDocumentSync"] = 1,
             ["hoverProvider"] = true,
             ["definitionProvider"] = true,
@@ -150,7 +150,7 @@ public sealed class LspServer {
         _connection.Respond(id, new JsonObject {
             ["capabilities"] = capabilities,
             ["serverInfo"] = new JsonObject {
-                ["name"] = "smallgo",
+                ["name"] = "knot",
                 ["version"] = Comptime.ComptimeHost.CompilerVersion,
             },
         });
@@ -271,7 +271,7 @@ public sealed class LspServer {
         return new JsonObject {
             ["range"] = LspJson.Range(line, character, length),
             ["severity"] = diagnostic.Severity == Severity.Error ? 1 : 2,
-            ["source"] = "smallgo",
+            ["source"] = "knot",
             ["message"] = message!,
         };
     }
@@ -309,7 +309,7 @@ public sealed class LspServer {
 
         string kind = symbol.Kind.ToString().ToLowerInvariant();
         string owner = symbol.Owner != null ? $" in {symbol.Owner.Name}" : "";
-        string value = $"```smallgo\n{symbol.Name} : {symbol.Type.Display}\n```\n" +
+        string value = $"```knot\n{symbol.Name} : {symbol.Type.Display}\n```\n" +
                        $"{kind}{owner} — declared at line {symbol.Declaration.Line}";
 
         _connection.Respond(id, new JsonObject {
@@ -480,7 +480,7 @@ public sealed class LspServer {
 
     private void Log(string message) {
         try {
-            _log.WriteLine($"[smallgo-lsp] {message}");
+            _log.WriteLine($"[knot-lsp] {message}");
             _log.Flush();
         } catch (Exception) {
             // logging must never fail the server

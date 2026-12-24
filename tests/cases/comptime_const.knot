@@ -10,11 +10,11 @@ const Sum = comptime (begin
     (define (sum-to n)
         (if (= n 0) 0 (+ n (sum-to (- n 1)))))
     (sum-to 10))
-// SmallGo constants are visible to lisp, in declaration order
+// Knot constants are visible to lisp, in declaration order
 const Doubled = comptime (* N 2)
 const Tag = comptime (to-string N)
 
-// constant folding: no lisp involved, but SmallGo constants still fold
+// constant folding: no lisp involved, but Knot constants still fold
 const Sum2 = Sum + Doubled
 
 public func main() {

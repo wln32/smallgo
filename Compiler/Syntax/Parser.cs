@@ -1,7 +1,7 @@
 using System.Globalization;
-using SmallGo.Diagnostics;
+using Knot.Diagnostics;
 
-namespace SmallGo.Syntax;
+namespace Knot.Syntax;
 
 public sealed class Parser {
     private readonly List<Token> _tokens;

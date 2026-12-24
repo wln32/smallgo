@@ -1,18 +1,18 @@
-# Scripted LSP test: drives `smallgo lsp` with a recorded session and asserts on the
+# Scripted LSP test: drives `knot lsp` with a recorded session and asserts on the
 # JSON-RPC answers. No editor required.
 #
 #   pwsh tests/test-lsp.ps1
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repo 'bin\Debug\net10.0\smallgo.exe'
+$exe = Join-Path $repo 'bin\Debug\net10.0\knot.exe'
 if (-not (Test-Path $exe)) {
-    Write-Host "smallgo.exe not found: run 'dotnet build' first" -ForegroundColor Red
+    Write-Host "knot.exe not found: run 'dotnet build' first" -ForegroundColor Red
     exit 1
 }
 
 $fixtureDir = Join-Path $PSScriptRoot 'lsp'
-$fixture = Join-Path $fixtureDir 'main.sg'
+$fixture = Join-Path $fixtureDir 'main.knot'
 $fixtureUri = ([System.Uri](Resolve-Path $fixture).Path).AbsoluteUri
 $fixtureRoot = ([System.Uri](Resolve-Path $fixtureDir).Path).AbsoluteUri
 $fixtureText = [System.IO.File]::ReadAllText($fixture)
@@ -53,7 +53,7 @@ $escapedText = $fixtureText.Replace('\', '\\').Replace('"', '\"').Replace("`r", 
 $session = @()
 $session += Frame ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"' + $fixtureRoot + '","capabilities":{}}}')
 $session += Frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
-$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $fixtureVsUri + '","languageId":"smallgo","version":1,"text":"' + $escapedText + '"}}}')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $fixtureVsUri + '","languageId":"knot","version":1,"text":"' + $escapedText + '"}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":4}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":16,"character":15}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"}}}')
@@ -75,9 +75,9 @@ $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 # reply would deadlock once the server's output fills the pipe buffer.
 
 $temp = [System.IO.Path]::GetTempPath()
-$inFile = Join-Path $temp 'smallgo-lsp-in.txt'
-$outFile = Join-Path $temp 'smallgo-lsp-out.txt'
-$errFile = Join-Path $temp 'smallgo-lsp-err.txt'
+$inFile = Join-Path $temp 'knot-lsp-in.txt'
+$outFile = Join-Path $temp 'knot-lsp-out.txt'
+$errFile = Join-Path $temp 'knot-lsp-err.txt'
 [System.IO.File]::WriteAllBytes($inFile, [System.Text.Encoding]::UTF8.GetBytes(($session -join '')))
 
 $proc = Start-Process -FilePath $exe -ArgumentList 'lsp' -WorkingDirectory $repo -NoNewWindow -PassThru `
@@ -131,7 +131,7 @@ $first = $diagnostics | Select-Object -First 1
 Check ($first.range.start.line -eq 10) "first diagnostic is on line 11 (0-based 10)"
 Check ($first.range.end.character -gt $first.range.start.character) "diagnostic has a non-empty range"
 Check ($first.severity -eq 1) "diagnostic severity is Error"
-Check ($first.source -eq 'smallgo') "diagnostic carries the source name"
+Check ($first.source -eq 'knot') "diagnostic carries the source name"
 Check ($first.message -like '*cannot use value of type string as int64*') "diagnostic message preserved"
 
 $second = $diagnostics | Select-Object -Last 1

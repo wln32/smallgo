@@ -1,11 +1,11 @@
-using SmallGo.Comptime;
-using SmallGo.Diagnostics;
-using SmallGo.Lisp;
-using SmallGo.Runtime;
-using SmallGo.Semantics;
-using SmallGo.Syntax;
+using Knot.Comptime;
+using Knot.Diagnostics;
+using Knot.Lisp;
+using Knot.Runtime;
+using Knot.Semantics;
+using Knot.Syntax;
 
-namespace SmallGo;
+namespace Knot;
 
 public sealed class CompileOptions {
     public bool Run;

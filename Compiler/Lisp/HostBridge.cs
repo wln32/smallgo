@@ -1,4 +1,4 @@
-namespace SmallGo.Lisp;
+namespace Knot.Lisp;
 
 /// <summary>
 /// Compile-time reflection surface exposed to lisp code. Implemented by the comptime host,

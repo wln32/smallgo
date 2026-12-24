@@ -1,10 +1,10 @@
-using SmallGo.Diagnostics;
-using SmallGo.Syntax;
+using Knot.Diagnostics;
+using Knot.Syntax;
 
-namespace SmallGo.Semantics;
+namespace Knot.Semantics;
 
 /// <summary>
-/// Name resolution and type checking for SmallGo v1. Every expression node gets a resolved
+/// Name resolution and type checking for Knot v1. Every expression node gets a resolved
 /// type in <see cref="CheckResult.Types"/>; untyped constants are "pinned" to a concrete type
 /// by the context that consumes them, which is what the interpreter later uses to coerce.
 /// </summary>
@@ -43,16 +43,16 @@ public sealed class Checker {
     private int _instanceCount;
 
     /// <summary>Runs comptime expansion on every monomorphized copy (Phase C).</summary>
-    private readonly SmallGo.Comptime.ComptimeExpander? _expander;
+    private readonly Knot.Comptime.ComptimeExpander? _expander;
 
-    private Checker(List<ParsedFile> files, DiagnosticBag diags, SmallGo.Comptime.ComptimeExpander? expander) {
+    private Checker(List<ParsedFile> files, DiagnosticBag diags, Knot.Comptime.ComptimeExpander? expander) {
         _files = files;
         _diags = diags;
         _expander = expander;
     }
 
     public static CheckResult Check(List<ParsedFile> files, DiagnosticBag diags,
-        SmallGo.Comptime.ComptimeExpander? expander = null) {
+        Knot.Comptime.ComptimeExpander? expander = null) {
         var checker = new Checker(files, diags, expander);
         checker.Run();
         return checker._result;
@@ -210,7 +210,7 @@ public sealed class Checker {
             return SgType.Class(type.Name);
         }
 
-        Error(type.Pos, $"unknown type '{type}' (SmallGo has int64, float64, bool, string, List[T], Map[K, V] and classes)");
+        Error(type.Pos, $"unknown type '{type}' (Knot has int64, float64, bool, string, List[T], Map[K, V] and classes)");
         return SgType.Error;
     }
 
@@ -798,7 +798,7 @@ public sealed class Checker {
             case ExprStmt es: {
                 CheckExpr(es.Value);
                 if (es.Value is not CallExpr) {
-                    Error(es.Pos, "expression statements must be function or method calls in SmallGo");
+                    Error(es.Pos, "expression statements must be function or method calls in Knot");
                 }
                 break;
             }
@@ -1099,7 +1099,7 @@ public sealed class Checker {
         }
         UseSymbol(id.Name, id.Pos, null);
         if (_result.Functions.ContainsKey(id.Name)) {
-            Error(id.Pos, $"function '{id.Name}' cannot be used as a value in SmallGo v1; call it instead");
+            Error(id.Pos, $"function '{id.Name}' cannot be used as a value in Knot v1; call it instead");
             return SgType.Error;
         }
         if (_result.Classes.ContainsKey(id.Name)) {
@@ -1332,7 +1332,7 @@ public sealed class Checker {
     private SgType CheckCall(CallExpr c) {
         if (c.Callee is IdentExpr id) return CheckIdentCall(c, id);
         if (c.Callee is SelectorExpr sel) return CheckMethodCall(c, sel);
-        Error(c.Pos, "this expression is not callable in SmallGo v1");
+        Error(c.Pos, "this expression is not callable in Knot v1");
         return SgType.Error;
     }
 

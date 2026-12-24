@@ -1,13 +1,13 @@
-using SmallGo.Diagnostics;
-using SmallGo.Lisp;
-using SmallGo.Syntax;
+using Knot.Diagnostics;
+using Knot.Lisp;
+using Knot.Syntax;
 
-namespace SmallGo.Comptime;
+namespace Knot.Comptime;
 
 /// <summary>
 /// Runs between parsing and type checking: evaluates every <c>comptime ( ... )</c> expression
 /// with the embedded lisp engine, folds <c>if comptime (...)</c> down to the selected branch
-/// (so the other branch is never type checked), and exposes SmallGo constants to lisp.
+/// (so the other branch is never type checked), and exposes Knot constants to lisp.
 /// </summary>
 public sealed class ComptimeExpander {
     private readonly LispEvaluator _ev;
@@ -424,7 +424,7 @@ public sealed class ComptimeExpander {
     }
 
     /// <summary>
-    /// Folds a SmallGo constant expression by translating it to the equivalent lisp form and
+    /// Folds a Knot constant expression by translating it to the equivalent lisp form and
     /// evaluating that. Anything that is not a compile-time constant simply does not fold.
     /// </summary>
     private bool TryEvalConstant(Expr? expr, out LVal value) {

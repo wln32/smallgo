@@ -1,11 +1,11 @@
 using System.Globalization;
 using System.Text;
-using SmallGo.Diagnostics;
+using Knot.Diagnostics;
 
-namespace SmallGo.Syntax;
+namespace Knot.Syntax;
 
 /// <summary>
-/// SmallGo lexer. Handles UTF-8 source, Go-style automatic semicolon insertion, and
+/// Knot lexer. Handles UTF-8 source, Go-style automatic semicolon insertion, and
 /// captures the raw source text of the Lisp form following the <c>comptime</c> keyword.
 /// </summary>
 public sealed class Lexer {
@@ -56,7 +56,7 @@ public sealed class Lexer {
 
     /// <summary>
     /// Identifier characters. '?' is allowed so that lisp predicate names (<c>numeric?</c>,
-    /// <c>hashable?</c>) can be written as SmallGo constraint names; SmallGo has no operator
+    /// <c>hashable?</c>) can be written as Knot constraint names; Knot has no operator
     /// that uses '?'.
     /// </summary>
     private static bool IsIdentPart(char c) => c == '_' || c == '?' || char.IsLetterOrDigit(c);
@@ -266,7 +266,7 @@ public sealed class Lexer {
                         Advance();
                         return Emit(TokenKind.AndAnd, "&&", start);
                     }
-                    _diags.Error(start, "bitwise operators are not supported in SmallGo v1 (use '&&' for logical and)");
+                    _diags.Error(start, "bitwise operators are not supported in Knot v1 (use '&&' for logical and)");
                     _prevKind = TokenKind.EOF;
                     continue;
 
@@ -276,7 +276,7 @@ public sealed class Lexer {
                         Advance();
                         return Emit(TokenKind.OrOr, "||", start);
                     }
-                    _diags.Error(start, "bitwise operators are not supported in SmallGo v1 (use '||' for logical or)");
+                    _diags.Error(start, "bitwise operators are not supported in Knot v1 (use '||' for logical or)");
                     _prevKind = TokenKind.EOF;
                     continue;
 

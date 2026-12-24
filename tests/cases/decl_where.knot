@@ -20,7 +20,7 @@ public class Missing where (class? "Nope") {
     public broken NoSuchType
 }
 
-// dropped as well, decided by a SmallGo constant
+// dropped as well, decided by a Knot constant
 public const Level = comptime (* 2 3)
 public const Enabled = comptime (> Level 5)
 

@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
 /// LSP base protocol: JSON-RPC messages framed with <c>Content-Length</c> headers over a byte
@@ -121,8 +121,8 @@ public static class LspJson {
 
     /// <summary>
     /// Converts a file:// URI back to a local path. Clients spell these two ways:
-    /// <c>file:///C:/x/y.sg</c> (which <see cref="Uri.LocalPath"/> handles) and
-    /// <c>file:///c%3A/x/y.sg</c> (what VS Code sends, which .NET turns into <c>/c:/x/y.sg</c>
+    /// <c>file:///C:/x/y.knot</c> (which <see cref="Uri.LocalPath"/> handles) and
+    /// <c>file:///c%3A/x/y.knot</c> (what VS Code sends, which .NET turns into <c>/c:/x/y.knot</c>
     /// because the percent-encoded colon is data to it) — so a leading slash in front of a drive
     /// letter is dropped and the path is normalised.
     /// </summary>
@@ -135,7 +135,7 @@ public static class LspJson {
             return null;
         }
         if (local.Length >= 3 && local[0] == '/' && char.IsLetter(local[1]) && local[2] == ':') {
-            local = local.Substring(1);   // "/c:/x/y.sg" → "c:/x/y.sg"
+            local = local.Substring(1);   // "/c:/x/y.knot" → "c:/x/y.knot"
         }
         try {
             return Path.GetFullPath(local);

@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace SmallGo.Lisp;
+namespace Knot.Lisp;
 
 /// <summary>Builtin procedures installed into the comptime lisp global environment.</summary>
 public static class Builtins {

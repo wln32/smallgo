@@ -1,4 +1,4 @@
-// Using the lisp helpers defined in another file (see comptime_prelude_lib.part.sg)
+// Using the lisp helpers defined in another file (see comptime_prelude_lib.part.knot)
 
 const Level = comptime (clamp 1 5 (+ 2 3))
 const Tag = comptime (bracket (number->string Level))
@@ -15,7 +15,7 @@ const Summary = comptime (string-join
     " ")
 
 // a compile-time assertion: it passes here, and would stop the build if it failed
-// (see tests/errors/err_assert.sg)
+// (see tests/errors/err_assert.knot)
 const Checked = comptime (assert (> Level 3) "level must be > 3")
 
 public func main() {

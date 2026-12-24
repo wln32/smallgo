@@ -1,6 +1,6 @@
-namespace SmallGo.Diagnostics;
+namespace Knot.Diagnostics;
 
-/// <summary>A position in a SmallGo source file. Line and Column are 1-based.</summary>
+/// <summary>A position in a Knot source file. Line and Column are 1-based.</summary>
 public readonly struct SourcePos {
     public readonly string File;
     public readonly int Line;

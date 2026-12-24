@@ -1,18 +1,18 @@
-# SmallGo test runner.
+# Knot test runner.
 #   pwsh tests/run-tests.ps1            run all tests
 #   pwsh tests/run-tests.ps1 -Update    regenerate the .out files from the current compiler
 #
-# cases/<name>.sg      must exit 0, print exactly <name>.out on stdout and nothing on stderr
+# cases/<name>.knot      must exit 0, print exactly <name>.out on stdout and nothing on stderr
 # cases/<name>.files   optional list of files to pass (paths relative to the repo root)
-# errors/<name>.sg     must fail and every line of <name>.err must appear in the output
+# errors/<name>.knot     must fail and every line of <name>.err must appear in the output
 
 param([switch]$Update)
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repo 'bin\Debug\net10.0\smallgo.exe'
+$exe = Join-Path $repo 'bin\Debug\net10.0\knot.exe'
 if (-not (Test-Path $exe)) {
-    Write-Host "smallgo.exe not found: run 'dotnet build' first" -ForegroundColor Red
+    Write-Host "knot.exe not found: run 'dotnet build' first" -ForegroundColor Red
     exit 1
 }
 
@@ -50,7 +50,7 @@ function Get-CaseMode([string]$caseFile) {
     return 'run'
 }
 
-function Invoke-SmallGo([string[]]$runArgs, [string]$mode = 'run') {
+function Invoke-Knot([string[]]$runArgs, [string]$mode = 'run') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
     $psi.Arguments = $mode + ' ' + (($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')
@@ -74,10 +74,10 @@ $fail = 0
 
 # ---------------------------------------------------------------- output cases
 
-foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.sg') | Sort-Object Name) {
-    if ($case.Name -like '*.part.sg') { continue }
+foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.knot') | Sort-Object Name) {
+    if ($case.Name -like '*.part.knot') { continue }
     $expectedFile = [IO.Path]::ChangeExtension($case.FullName, '.out')
-    Invoke-SmallGo (Get-ArgList $case.FullName) (Get-CaseMode $case.FullName)
+    Invoke-Knot (Get-ArgList $case.FullName) (Get-CaseMode $case.FullName)
 
     if ($Update) {
         if ($lastExitCode -ne 0) {
@@ -123,10 +123,10 @@ foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.sg') | Sort-Ob
 
 # ----------------------------------------------------------------- error cases
 
-foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'errors\*.sg') | Sort-Object Name) {
-    if ($case.Name -like '*.part.sg') { continue }
+foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'errors\*.knot') | Sort-Object Name) {
+    if ($case.Name -like '*.part.knot') { continue }
     $errFile = [IO.Path]::ChangeExtension($case.FullName, '.err')
-    Invoke-SmallGo (Get-ArgList $case.FullName)
+    Invoke-Knot (Get-ArgList $case.FullName)
 
     if ($lastExitCode -eq 0) {
         Write-Host "FAIL $($case.Name): expected a failure but the compiler succeeded" -ForegroundColor Red

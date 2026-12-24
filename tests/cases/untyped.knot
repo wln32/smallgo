@@ -29,7 +29,7 @@ public func main() {
     println(One + 2)
 
     // an int64 variable does not accept an untyped float
-    // (see tests/errors/err_untyped.sg for the rejecting case)
+    // (see tests/errors/err_untyped.knot for the rejecting case)
     var mixed float64 = One + 0.5
     println(mixed)
 

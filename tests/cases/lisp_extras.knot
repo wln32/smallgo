@@ -28,7 +28,7 @@ const Zipped = comptime (string-join
          (zip (list 1 2) (list "a" "b"))) ",")
 const Uniqued = comptime (string-join (map number->string (unique (list 1 2 1 3 2))) "")
 const Found = comptime (find (lambda (x) (> x 10)) (list 3 11 7))
-// (a lisp list cannot cross into SmallGo, so the result is flattened to a string)
+// (a lisp list cannot cross into Knot, so the result is flattened to a string)
 const Tail = comptime (string-join
     (map (lambda (xs) (string-join (map number->string xs) ""))
          (list (take (list 1 2 3 4) 2) (drop (list 1 2 3 4) 2) (list (last (list 1 2 3)))))

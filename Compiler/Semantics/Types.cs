@@ -1,4 +1,4 @@
-namespace SmallGo.Semantics;
+namespace Knot.Semantics;
 
 public enum TypeKind {
     Int,
@@ -17,7 +17,7 @@ public enum TypeKind {
     Error,
 }
 
-/// <summary>A SmallGo type. Instances for the scalar types are shared singletons.</summary>
+/// <summary>A Knot type. Instances for the scalar types are shared singletons.</summary>
 public sealed class SgType {
     public readonly TypeKind Kind;
     public readonly string? ClassName;

@@ -1,2 +1,2 @@
-tests/cases/comptime_prelude_lib.part.sg
-tests/cases/comptime_prelude.sg
+tests/cases/comptime_prelude_lib.part.knot
+tests/cases/comptime_prelude.knot

@@ -1,7 +1,7 @@
-using SmallGo.Diagnostics;
-using SmallGo.Syntax;
+using Knot.Diagnostics;
+using Knot.Syntax;
 
-namespace SmallGo.Semantics;
+namespace Knot.Semantics;
 
 public sealed class FieldInfo {
     public string Name { get; }
@@ -70,7 +70,7 @@ public sealed class FuncInfo {
     /// <summary>Class that owns this method, or null for a plain function.</summary>
     public ClassInfo? Owner { get; set; }
 
-    /// <summary>Receiver type of a method (always a class type in SmallGo).</summary>
+    /// <summary>Receiver type of a method (always a class type in Knot).</summary>
     public SgType? ReceiverType { get; set; }
 
     public string? ReceiverName => Decl.Receiver?.Name;

@@ -1,8 +1,8 @@
 using System.Text.Json.Nodes;
-using SmallGo.Semantics;
-using SmallGo.Syntax;
+using Knot.Semantics;
+using Knot.Syntax;
 
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
 /// Builds completion items for one position. Two contexts:

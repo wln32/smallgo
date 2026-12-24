@@ -1,14 +1,14 @@
-using SmallGo.Lisp;
-using SmallGo.Syntax;
+using Knot.Lisp;
+using Knot.Syntax;
 
-namespace SmallGo.Comptime;
+namespace Knot.Comptime;
 
 /// <summary>
 /// Declaration-level snapshot of the program, handed to lisp code through the reflection
 /// builtins. Built after parsing and before comptime expansion, so it never depends on types.
 /// </summary>
 public sealed class ComptimeHost : IComptimeHost {
-    public const string CompilerVersion = "smallgo 0.1.0";
+    public const string CompilerVersion = "knot 0.1.0";
 
     private readonly Dictionary<string, ClassDecl> _classes = new();
     private readonly Dictionary<string, FuncDecl> _functions = new();

@@ -1,6 +1,6 @@
 // the pristine parse tree must survive comptime expansion:
-// 'smallgo parse-ast' shows the dead branch, 'smallgo ast' does not.
-// (run by the test suite with `smallgo parse-ast`)
+// 'knot parse-ast' shows the dead branch, 'knot ast' does not.
+// (run by the test suite with `knot parse-ast`)
 
 const Level = comptime (+ 1 2)
 

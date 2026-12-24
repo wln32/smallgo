@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace SmallGo.Lisp;
+namespace Knot.Lisp;
 
 /// <summary>Reader for the comptime lisp dialect.</summary>
 public sealed class LispReader {

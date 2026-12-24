@@ -1,4 +1,4 @@
 * text=auto eol=lf
-*.sg text eol=lf
+*.knot text eol=lf
 *.cs text eol=lf
 *.ps1 text eol=crlf

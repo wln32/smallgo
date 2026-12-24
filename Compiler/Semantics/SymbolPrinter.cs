@@ -1,9 +1,9 @@
 using System.Text;
 
-namespace SmallGo.Semantics;
+namespace Knot.Semantics;
 
 /// <summary>
-/// Renders the symbol table and the name occurrences. Used by <c>smallgo symbols</c> and by the
+/// Renders the symbol table and the name occurrences. Used by <c>knot symbols</c> and by the
 /// test suite: it is the editor-facing view of the program without any LSP machinery.
 /// </summary>
 public static class SymbolPrinter {

@@ -1,5 +1,5 @@
 // symbol table fixture: every declaration kind and use kind an editor has to resolve.
-// (run by the test suite with `smallgo symbols`, not `smallgo run`)
+// (run by the test suite with `knot symbols`, not `knot run`)
 
 public class Point {
     public x int64

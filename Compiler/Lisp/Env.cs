@@ -1,4 +1,4 @@
-namespace SmallGo.Lisp;
+namespace Knot.Lisp;
 
 public sealed class LispEnv {
     private readonly Dictionary<string, LVal> _vars = new();

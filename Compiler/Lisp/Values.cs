@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text;
 
-namespace SmallGo.Lisp;
+namespace Knot.Lisp;
 
-/// <summary>Raised for any compile-time lisp error; the driver turns it into a SmallGo diagnostic.</summary>
+/// <summary>Raised for any compile-time lisp error; the driver turns it into a Knot diagnostic.</summary>
 public sealed class LispException : Exception {
     public LispException(string message) : base(message) { }
 }

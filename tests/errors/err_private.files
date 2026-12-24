@@ -1,2 +1,2 @@
-tests/errors/err_private.sg
-tests/errors/err_private_lib.part.sg
+tests/errors/err_private.knot
+tests/errors/err_private_lib.part.knot

@@ -1,8 +1,8 @@
 using System.Text.Json.Nodes;
-using SmallGo.Diagnostics;
-using SmallGo.Semantics;
+using Knot.Diagnostics;
+using Knot.Semantics;
 
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
 /// Find references / rename for one symbol. Both need the same thing: every source position of
@@ -86,14 +86,14 @@ public static class ReferencesProvider {
         return new JsonObject { ["changes"] = changes };
     }
 
-    /// <summary>Null when <paramref name="name"/> is a usable SmallGo identifier, else the reason.</summary>
+    /// <summary>Null when <paramref name="name"/> is a usable Knot identifier, else the reason.</summary>
     public static string? ValidateName(string name) {
         if (name.Length == 0) return "the new name is empty";
         if (!IsStart(name[0])) return $"'{name}' is not an identifier: it must start with a letter or '_'";
         for (int i = 1; i < name.Length; i++) {
             if (!IsPart(name[i])) return $"'{name}' is not an identifier: '{name[i]}' cannot appear in a name";
         }
-        if (Reserved.Contains(name)) return $"'{name}' is a reserved word in SmallGo";
+        if (Reserved.Contains(name)) return $"'{name}' is a reserved word in Knot";
         return null;
     }
 

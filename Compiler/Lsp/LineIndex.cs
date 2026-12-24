@@ -1,6 +1,6 @@
-using SmallGo.Diagnostics;
+using Knot.Diagnostics;
 
-namespace SmallGo.Lsp;
+namespace Knot.Lsp;
 
 /// <summary>
 /// Maps between LSP positions (0-based line and UTF-16 character) and our <see cref="SourcePos"/>

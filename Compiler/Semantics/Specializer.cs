@@ -1,6 +1,6 @@
-using SmallGo.Syntax;
+using Knot.Syntax;
 
-namespace SmallGo.Semantics;
+namespace Knot.Semantics;
 
 /// <summary>
 /// Deep-copies a generic function/method body with its type parameters replaced by concrete

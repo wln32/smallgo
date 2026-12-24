@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Text;
-using SmallGo.Semantics;
+using Knot.Semantics;
 
-namespace SmallGo.Syntax;
+namespace Knot.Syntax;
 
 /// <summary>Renders an AST (and optionally the resolved type of every expression) as text.</summary>
 public static class AstPrinter {

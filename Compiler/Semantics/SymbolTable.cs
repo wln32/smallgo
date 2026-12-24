@@ -1,6 +1,6 @@
-using SmallGo.Diagnostics;
+using Knot.Diagnostics;
 
-namespace SmallGo.Semantics;
+namespace Knot.Semantics;
 
 public enum SymbolKind {
     Class,

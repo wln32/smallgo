@@ -1,4 +1,4 @@
-namespace SmallGo.Lisp;
+namespace Knot.Lisp;
 
 /// <summary>
 /// Tree-walking evaluator for the comptime lisp dialect. Lexical scoping with closures,
