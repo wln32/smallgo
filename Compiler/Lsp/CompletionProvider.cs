@@ -1,0 +1,178 @@
+using System.Text.Json.Nodes;
+using SmallGo.Semantics;
+using SmallGo.Syntax;
+
+namespace SmallGo.Lsp;
+
+/// <summary>
+/// Builds completion items for one position. Two contexts:
+/// <list type="bullet">
+/// <item><c>p.</c> / <c>p?.</c> — members of the receiver's type (needs the type the checker
+/// recorded for the expression ending right before the dot).</item>
+/// <item>anything else — locals and parameters of the enclosing callable, globals, functions,
+/// classes, builtin type names and keywords.</item>
+/// </list>
+/// </summary>
+public static class CompletionProvider {
+    private static readonly string[] Keywords = {
+        "class", "func", "if", "else", "for", "range", "return", "var", "const",
+        "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where",
+    };
+
+    private static readonly string[] BuiltinTypes = {
+        "int64", "float64", "bool", "string", "List", "Map", "Nullable", "Tuple",
+    };
+
+    // CompletionItemKind values from the LSP spec
+    private const int KindMethod = 2;
+    private const int KindFunction = 3;
+    private const int KindField = 5;
+    private const int KindVariable = 6;
+    private const int KindClass = 7;
+    private const int KindKeyword = 14;
+    private const int KindConstant = 21;
+    private const int KindTypeParameter = 25;
+
+    public static JsonArray Build(Compilation compilation, string path, string source, int offset) {
+        var items = new JsonArray();
+        var result = compilation.Result;
+
+        // member completion: the character right before the cursor is '.', which is either
+        // "p." or the dot of "p?."
+        if (offset > 0 && offset <= source.Length && source[offset - 1] == '.') {
+            int dotOffset = offset - 1;
+            var receiver = ReceiverTypeAt(compilation, path, dotOffset)
+                           ?? ReceiverTypeFromName(compilation, path, source, dotOffset, offset);
+            if (receiver != null) {
+                AddMembers(items, result, receiver);
+                return items;
+            }
+        }
+
+        AddGeneral(items, result, path, offset);
+        return items;
+    }
+
+    /// <summary>
+    /// Fallback for "p." while the statement does not parse yet (nothing typed after the dot): the
+    /// checker never saw that receiver, so scan the identifier in front of the dot and look up the
+    /// visible symbol with that name.
+    /// </summary>
+    private static SgType? ReceiverTypeFromName(Compilation compilation, string path, string source, int dotOffset, int offset) {
+        int end = dotOffset;
+        if (end > 0 && source[end - 1] == '?') end--;          // "p?." → the name is "p"
+        int start = end;
+        while (start > 0 && IsNameChar(source[start - 1])) start--;
+        if (start >= end) return null;
+
+        string name = source.Substring(start, end - start);
+        var result = compilation.Result;
+        Symbol? best = null;
+
+        foreach (var symbol in result.Symbols) {
+            if (symbol.Name != name) continue;
+            if (symbol.Kind is not (SymbolKind.Parameter or SymbolKind.Variable or SymbolKind.Constant)) continue;
+            if (symbol.Declaration.Offset > offset) continue;   // not declared yet at this point
+            if (best == null || symbol.Declaration.Offset > best.Declaration.Offset) best = symbol;
+        }
+        return best?.Type;
+    }
+
+    private static bool IsNameChar(char c) => c == '_' || c == '?' || char.IsLetterOrDigit(c);
+
+    /// <summary>
+    /// The type of the expression that ends at <paramref name="dotOffset"/> (the dot of a member
+    /// access). Nodes carry end positions, so the tightest node ending there is the receiver.
+    /// </summary>
+    public static SgType? ReceiverTypeAt(Compilation compilation, string path, int dotOffset) {
+        var result = compilation.Result;
+        Node? best = null;
+        foreach (var node in result.Types.Keys) {
+            if (node.Pos.File != path) continue;
+            int start = node.Pos.Offset;
+            int end = node.End.Offset > start ? node.End.Offset : start;
+            if (end != dotOffset || start >= end) continue;
+            if (best == null || start > best.Pos.Offset) best = node;
+        }
+        if (best == null) return null;
+        return result.Types.TryGetValue(best, out var type) ? type : null;
+    }
+
+    private static void AddMembers(JsonArray items, CheckResult result, SgType receiver) {
+        if (receiver.Kind == TypeKind.Class && receiver.ClassName != null &&
+            result.Classes.TryGetValue(receiver.ClassName, out var cls)) {
+            foreach (var field in cls.Fields) {
+                items.Add(Item(field.Name, KindField, field.Type.Display));
+            }
+            foreach (var method in cls.MethodOrder) {
+                items.Add(Item(method.Name, KindMethod, $"{method.Name}({Params(method)}) : {method.ReturnType.Display}"));
+            }
+            return;
+        }
+
+        if (receiver.IsNullableType) {
+            items.Add(Item("HasValue", KindField, "bool"));
+            items.Add(Item("Value", KindField, receiver.Underlying!.Display));
+            return;
+        }
+
+        if (receiver.IsTuple) {
+            for (int i = 0; i < receiver.Elements!.Count; i++) {
+                items.Add(Item($"Item{i + 1}", KindField, receiver.Elements[i].Display));
+                string? name = receiver.ElementNames != null && i < receiver.ElementNames.Count ? receiver.ElementNames[i] : null;
+                if (name != null) items.Add(Item(name, KindField, receiver.Elements[i].Display));
+            }
+        }
+    }
+
+    private static string Params(FuncInfo method) =>
+        string.Join(", ", method.ParamTypes.Select(p => p.Display));
+
+    private static void AddGeneral(JsonArray items, CheckResult result, string path, int offset) {
+        // the callable the cursor is in: the closest declaration before it in this file
+        Symbol? callable = null;
+        foreach (var symbol in result.Symbols) {
+            if (symbol.File != path) continue;
+            if (symbol.Kind is not (SymbolKind.Function or SymbolKind.Method)) continue;
+            if (symbol.Declaration.Offset > offset) continue;
+            if (callable == null || symbol.Declaration.Offset > callable.Declaration.Offset) callable = symbol;
+        }
+
+        foreach (var symbol in result.Symbols) {
+            if (symbol.Kind is SymbolKind.Parameter or SymbolKind.Variable && symbol.Owner == callable) {
+                // a local is only visible after it was declared
+                if (symbol.Declaration.Offset > offset) continue;
+                items.Add(Item(symbol.Name, KindVariable, symbol.Type.Display));
+                continue;
+            }
+            if (symbol.Owner != null) continue;                 // members belong to '.' completion
+            switch (symbol.Kind) {
+                case SymbolKind.Class:
+                    items.Add(Item(symbol.Name, KindClass, symbol.Type.Display));
+                    break;
+                case SymbolKind.Function:
+                    items.Add(Item(symbol.Name, KindFunction, symbol.Type.Display));
+                    break;
+                case SymbolKind.Variable:
+                    items.Add(Item(symbol.Name, KindVariable, symbol.Type.Display));
+                    break;
+                case SymbolKind.Constant:
+                    items.Add(Item(symbol.Name, KindConstant, symbol.Type.Display));
+                    break;
+            }
+        }
+
+        foreach (var typeName in BuiltinTypes) {
+            items.Add(Item(typeName, KindTypeParameter, "builtin type"));
+        }
+        foreach (var keyword in Keywords) {
+            items.Add(Item(keyword, KindKeyword, "keyword"));
+        }
+    }
+
+    private static JsonObject Item(string label, int kind, string detail) => new JsonObject {
+        ["label"] = label,
+        ["kind"] = kind,
+        ["detail"] = detail,
+    };
+}

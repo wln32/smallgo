@@ -90,6 +90,9 @@ public sealed class LspServer {
             case "textDocument/hover":
                 HandleHover(id, parameters);
                 break;
+            case "textDocument/completion":
+                HandleCompletion(id, parameters);
+                break;
             case "textDocument/definition":
                 HandleDefinition(id, parameters);
                 break;
@@ -124,6 +127,10 @@ public sealed class LspServer {
             ["hoverProvider"] = true,
             ["definitionProvider"] = true,
             ["documentSymbolProvider"] = true,
+            ["completionProvider"] = new JsonObject {
+                ["triggerCharacters"] = new JsonArray { ".", "?" },
+                ["resolveProvider"] = false,
+            },
         };
         _connection.Respond(id, new JsonObject {
             ["capabilities"] = capabilities,
@@ -293,6 +300,21 @@ public sealed class LspServer {
         _connection.Respond(id, new JsonObject {
             ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = value },
             ["range"] = RangeOf(occurrence),
+        });
+    }
+
+    private void HandleCompletion(JsonNode? id, JsonNode? parameters) {
+        var (path, pos) = ResolvePosition(parameters);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => Path.GetFullPath(f.Path) == path);
+        if (path == null || parsed == null || _compilation == null) {
+            _connection.Respond(id, new JsonObject { ["isIncomplete"] = false, ["items"] = new JsonArray() });
+            return;
+        }
+
+        var items = CompletionProvider.Build(_compilation, Path.GetFullPath(parsed.Path), parsed.Source, pos.Offset);
+        _connection.Respond(id, new JsonObject {
+            ["isIncomplete"] = false,
+            ["items"] = items,
         });
     }
 
