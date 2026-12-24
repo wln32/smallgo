@@ -1,0 +1,369 @@
+using System.Text.Json.Nodes;
+using SmallGo.Diagnostics;
+using SmallGo.Semantics;
+
+namespace SmallGo.Lsp;
+
+/// <summary>
+/// A small language server for SmallGo. Transport, document sync, diagnostics and three queries
+/// (hover, definition, document symbols). Everything it answers comes from the same compiler
+/// pipeline the CLI uses — see <see cref="Driver.Compile"/>.
+/// </summary>
+public sealed class LspServer {
+    private readonly JsonRpcConnection _connection;
+    private readonly TextWriter _log;
+    private readonly DocumentStore _documents = new();
+    private readonly CompileOptions _options;
+
+    private Compilation? _compilation;
+    private bool _shutdownRequested;
+    private bool _exitRequested;
+
+    public LspServer(JsonRpcConnection connection, TextWriter log) {
+        _connection = connection;
+        _log = log;
+        // never let the compiler write to stdout: that stream carries the protocol
+        _options = CompileOptions.Silent();
+        _options.MaxComptimeSteps = 1_000_000;
+    }
+
+    public int Run() {
+        while (!_exitRequested) {
+            JsonNode? message;
+            try {
+                message = _connection.Read();
+            } catch (Exception ex) {
+                Log($"read failed: {ex.Message}");
+                break;
+            }
+            if (message is null) break; // client closed the stream
+
+            JsonNode? id = LspJson.Obj(message, "id");
+            string? method = LspJson.Str(message, "method");
+            JsonNode? parameters = LspJson.Obj(message, "params");
+
+            if (method == null) continue; // a response to us: nothing to do
+
+            try {
+                Dispatch(method, id, parameters);
+            } catch (Exception ex) {
+                Log($"{method} failed: {ex}");
+                if (id != null) _connection.RespondError(id, -32603, $"internal error: {ex.Message}");
+            }
+        }
+        // LSP: exiting after a proper shutdown is a success, otherwise it is an error
+        return _exitRequested && !_shutdownRequested ? 1 : 0;
+    }
+
+    private void Dispatch(string method, JsonNode? id, JsonNode? parameters) {
+        switch (method) {
+            case "initialize":
+                HandleInitialize(id, parameters);
+                break;
+            case "initialized":
+                break;
+            case "shutdown":
+                _shutdownRequested = true;
+                _connection.Respond(id, null);
+                break;
+            case "exit":
+                _exitRequested = true;
+                break;
+            case "textDocument/didOpen":
+                HandleDidOpen(parameters);
+                break;
+            case "textDocument/didChange":
+                HandleDidChange(parameters);
+                break;
+            case "textDocument/didClose":
+                HandleDidClose(parameters);
+                break;
+            case "textDocument/didSave":
+                Recompile();
+                break;
+            case "textDocument/hover":
+                HandleHover(id, parameters);
+                break;
+            case "textDocument/definition":
+                HandleDefinition(id, parameters);
+                break;
+            case "textDocument/documentSymbol":
+                HandleDocumentSymbol(id, parameters);
+                break;
+            default:
+                // a request we do not know must be answered, a notification silently dropped
+                if (id != null) _connection.RespondError(id, -32601, $"method not found: {method}");
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------- lifecycle
+
+    private void HandleInitialize(JsonNode? id, JsonNode? parameters) {
+        // the workspace folder tells us which .sg files belong to the program
+        string? rootUri = LspJson.Str(parameters, "rootUri");
+        string? rootPath = rootUri == null ? null : LspJson.ToPath(rootUri);
+        if (rootPath == null && parameters is JsonObject obj && obj["workspaceFolders"] is JsonArray folders && folders.Count > 0) {
+            string? folderUri = LspJson.Str(folders[0], "uri");
+            rootPath = folderUri == null ? null : LspJson.ToPath(folderUri);
+        }
+        _documents.SetWorkspace(rootPath);
+
+        var capabilities = new JsonObject {
+            // 1 = full sync: SmallGo compiles the whole program on every change
+            ["textDocumentSync"] = 1,
+            ["hoverProvider"] = true,
+            ["definitionProvider"] = true,
+            ["documentSymbolProvider"] = true,
+        };
+        _connection.Respond(id, new JsonObject {
+            ["capabilities"] = capabilities,
+            ["serverInfo"] = new JsonObject {
+                ["name"] = "smallgo",
+                ["version"] = Comptime.ComptimeHost.CompilerVersion,
+            },
+        });
+    }
+
+    // ---------------------------------------------------------- documents
+
+    private void HandleDidOpen(JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? text = LspJson.Str(document, "text");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        if (path == null) return;
+
+        _documents.Open(path, text ?? "");
+        Recompile();
+    }
+
+    private void HandleDidChange(JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        var changes = parameters is JsonObject obj && obj["contentChanges"] is JsonArray array ? array : null;
+        if (path == null || changes == null || changes.Count == 0) return;
+
+        // textDocumentSync = 1 (full): the last change carries the whole buffer
+        string text = LspJson.Str(changes[changes.Count - 1], "text") ?? "";
+        _documents.Change(path, text);
+        Recompile();
+    }
+
+    private void HandleDidClose(JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        if (path == null) return;
+
+        _documents.Close(path);
+        // the buffer is gone; drop its diagnostics so nothing stale stays on screen
+        _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
+            ["uri"] = LspJson.ToUri(path),
+            ["diagnostics"] = new JsonArray(),
+        });
+        Recompile();
+    }
+
+    /// <summary>Recompiles the whole program and publishes diagnostics for every known file.</summary>
+    private void Recompile() {
+        try {
+            _compilation = Driver.Compile(_documents.Snapshot(), _options);
+        } catch (Exception ex) {
+            // a compiler bug must not take the server down
+            Log($"compile failed: {ex}");
+            _compilation = null;
+            return;
+        }
+        PublishDiagnostics();
+    }
+
+    // ---------------------------------------------------------- diagnostics
+
+    private void PublishDiagnostics() {
+        var compilation = _compilation;
+        if (compilation == null) return;
+
+        var byFile = new Dictionary<string, List<Diagnostic>>();
+        foreach (var diagnostic in compilation.Diagnostics.Sorted()) {
+            if (!byFile.TryGetValue(diagnostic.Pos.File, out var list)) {
+                list = new List<Diagnostic>();
+                byFile[diagnostic.Pos.File] = list;
+            }
+            list.Add(diagnostic);
+        }
+
+        // every known file gets a publish, so an empty array clears stale squiggles
+        var paths = new HashSet<string>(_documents.WorkspacePaths, StringComparer.OrdinalIgnoreCase);
+        foreach (var path in _documents.OpenPaths) paths.Add(path);
+        foreach (var path in byFile.Keys) paths.Add(path);
+
+        foreach (var path in paths) {
+            var items = new JsonArray();
+            if (byFile.TryGetValue(path, out var diagnostics)) {
+                foreach (var diagnostic in diagnostics) items.Add(ToLspDiagnostic(diagnostic));
+            }
+            _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
+                ["uri"] = LspJson.ToUri(path),
+                ["diagnostics"] = items,
+            });
+        }
+    }
+
+    private JsonObject ToLspDiagnostic(Diagnostic diagnostic) {
+        SourcePos pos = diagnostic.Pos;
+        int line = Math.Max(0, pos.Line - 1);
+        int character = Math.Max(0, pos.Column - 1);
+
+        // highlight the identifier that starts here when we know one, otherwise one character
+        int length = 1;
+        var occurrence = _compilation?.Result.OccurrenceAt(pos);
+        if (occurrence != null) length = occurrence.Length;
+
+        var message = diagnostic.Message;
+        if (!string.IsNullOrEmpty(diagnostic.Context)) message += $"\n({diagnostic.Context})";
+
+        return new JsonObject {
+            ["range"] = LspJson.Range(line, character, length),
+            ["severity"] = diagnostic.Severity == Severity.Error ? 1 : 2,
+            ["source"] = "smallgo",
+            ["message"] = message!,
+        };
+    }
+
+    // --------------------------------------------------------------- queries
+
+    /// <summary>Resolves a request's (path, position) into a source position of the current compile.</summary>
+    private (string? Path, SourcePos Pos) ResolvePosition(JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        var position = LspJson.Obj(parameters, "position");
+        if (path == null || position == null) return (null, SourcePos.None);
+
+        int line = LspJson.Int(position, "line") ?? 0;
+        int character = LspJson.Int(position, "character") ?? 0;
+
+        // use the text that was actually compiled: it may be an open buffer, not the file on disk
+        var parsed = _compilation?.Parsed.FirstOrDefault(f => f.Path == path);
+        if (parsed == null) return (path, SourcePos.None);
+        return (path, new LineIndex(parsed.Source).ToSourcePos(path, line, character));
+    }
+
+    private void HandleHover(JsonNode? id, JsonNode? parameters) {
+        var (_, pos) = ResolvePosition(parameters);
+        var occurrence = _compilation?.Result.OccurrenceAt(pos);
+        var symbol = occurrence?.Symbol;
+        if (occurrence == null || symbol == null) {
+            _connection.Respond(id, null);
+            return;
+        }
+
+        string kind = symbol.Kind.ToString().ToLowerInvariant();
+        string owner = symbol.Owner != null ? $" in {symbol.Owner.Name}" : "";
+        string value = $"```smallgo\n{symbol.Name} : {symbol.Type.Display}\n```\n" +
+                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}";
+
+        _connection.Respond(id, new JsonObject {
+            ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = value },
+            ["range"] = RangeOf(occurrence),
+        });
+    }
+
+    private void HandleDefinition(JsonNode? id, JsonNode? parameters) {
+        var (_, pos) = ResolvePosition(parameters);
+        var symbol = _compilation?.Result.OccurrenceAt(pos)?.Symbol;
+        if (symbol == null) {
+            _connection.Respond(id, null);
+            return;
+        }
+        var declaration = symbol.Declaration;
+        _connection.Respond(id, LspJson.Location(
+            LspJson.ToUri(declaration.File),
+            Math.Max(0, declaration.Line - 1),
+            Math.Max(0, declaration.Column - 1),
+            symbol.Name.Length));
+    }
+
+    private void HandleDocumentSymbol(JsonNode? id, JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        if (path == null || _compilation == null) {
+            _connection.Respond(id, new JsonArray());
+            return;
+        }
+
+        // every symbol declared in this file, nested through Owner (class → field/method,
+        // callable → parameter/local)
+        var inFile = _compilation.Result.Symbols.Where(s => s.File == path).ToList();
+        var included = new HashSet<Symbol>(inFile);
+        var children = new Dictionary<Symbol, List<Symbol>>();
+        foreach (var symbol in inFile) {
+            if (symbol.Owner == null || !included.Contains(symbol.Owner)) continue;
+            if (!children.TryGetValue(symbol.Owner, out var list)) {
+                list = new List<Symbol>();
+                children[symbol.Owner] = list;
+            }
+            list.Add(symbol);
+        }
+
+        var roots = inFile.Where(s => s.Owner == null || !included.Contains(s.Owner))
+            .OrderBy(s => s.Declaration.Offset)
+            .ToList();
+
+        var result = new JsonArray();
+        foreach (var symbol in roots) result.Add(SymbolNode(symbol, children));
+        _connection.Respond(id, result);
+    }
+
+    private JsonObject SymbolNode(Symbol symbol, Dictionary<Symbol, List<Symbol>> children) {
+        var node = new JsonObject {
+            ["name"] = symbol.Name,
+            ["detail"] = symbol.Type.Display,
+            ["kind"] = LspSymbolKind(symbol.Kind),
+            ["range"] = PositionRange(symbol.Declaration, symbol.Name.Length),
+            ["selectionRange"] = PositionRange(symbol.Declaration, symbol.Name.Length),
+        };
+        if (children.TryGetValue(symbol, out var nested) && nested.Count > 0) {
+            var array = new JsonArray();
+            foreach (var child in nested.OrderBy(s => s.Declaration.Offset)) {
+                array.Add(SymbolNode(child, children));
+            }
+            node["children"] = array;
+        }
+        return node;
+    }
+
+    private static int LspSymbolKind(SymbolKind kind) {
+        switch (kind) {
+            case SymbolKind.Class: return 5;          // Class
+            case SymbolKind.Method: return 6;         // Method
+            case SymbolKind.Field: return 8;          // Field
+            case SymbolKind.Function: return 12;      // Function
+            case SymbolKind.Variable: return 13;      // Variable
+            case SymbolKind.Constant: return 14;      // Constant
+            case SymbolKind.Parameter: return 13;     // Variable
+            case SymbolKind.TypeParameter: return 26; // TypeParameter
+            default: return 13;
+        }
+    }
+
+    private static JsonObject RangeOf(NameOccurrence occurrence) =>
+        PositionRange(occurrence.Position, occurrence.Length);
+
+    private static JsonObject PositionRange(SourcePos pos, int length) =>
+        LspJson.Range(Math.Max(0, pos.Line - 1), Math.Max(0, pos.Column - 1), length);
+
+    // ---------------------------------------------------------------- helpers
+
+    private void Log(string message) {
+        try {
+            _log.WriteLine($"[smallgo-lsp] {message}");
+            _log.Flush();
+        } catch (Exception) {
+            // logging must never fail the server
+        }
+    }
+}

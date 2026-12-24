@@ -1,0 +1,20 @@
+// LSP fixture: hover / definition / documentSymbol / diagnostics.
+public class Point {
+    public x int64
+    public y int64
+}
+
+public func (p Point) Sum() int64 {
+    return p.x + p.y
+}
+func helper(n int64) int64 {
+    var bad int64 = "not an int64"
+    return n * 2
+}
+
+public func main() {
+    p := Point{x: 1, y: 2}
+    total := p.Sum() + helper(3)
+    println(total)
+    println(missingThing)
+}

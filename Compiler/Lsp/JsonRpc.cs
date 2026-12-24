@@ -1,0 +1,129 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace SmallGo.Lsp;
+
+/// <summary>
+/// LSP base protocol: JSON-RPC messages framed with <c>Content-Length</c> headers over a byte
+/// stream. Uses System.Text.Json only (no third party dependency).
+/// </summary>
+public sealed class JsonRpcConnection {
+    private readonly Stream _input;
+    private readonly Stream _output;
+
+    public JsonRpcConnection(Stream input, Stream output) {
+        _input = input;
+        _output = output;
+    }
+
+    /// <summary>Reads one message, or null when the client closed the stream.</summary>
+    public JsonNode? Read() {
+        int contentLength = -1;
+        var headerLine = new List<byte>();
+
+        while (true) {
+            int b = _input.ReadByte();
+            if (b < 0) return null;            // stream closed
+            if (b != '\n') {
+                headerLine.Add((byte)b);
+                continue;
+            }
+            string line = Encoding.ASCII.GetString(headerLine.ToArray()).TrimEnd('\r');
+            headerLine.Clear();
+            if (line.Length == 0) break;        // blank line: headers are done
+            if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) {
+                if (int.TryParse(line.Substring("Content-Length:".Length).Trim(), out int parsed)) {
+                    contentLength = parsed;
+                }
+            }
+        }
+
+        if (contentLength < 0) return null;
+
+        var body = new byte[contentLength];
+        int read = 0;
+        while (read < contentLength) {
+            int n = _input.Read(body, read, contentLength - read);
+            if (n <= 0) return null;
+            read += n;
+        }
+
+        try {
+            return JsonNode.Parse(Encoding.UTF8.GetString(body));
+        } catch (Exception) {
+            // a malformed message must not kill the server; the caller logs and continues
+            return new JsonObject();
+        }
+    }
+
+    public void Write(JsonNode message) {
+        byte[] body = Encoding.UTF8.GetBytes(message.ToJsonString());
+        byte[] header = Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\n\r\n");
+        _output.Write(header, 0, header.Length);
+        _output.Write(body, 0, body.Length);
+        _output.Flush();
+    }
+
+    public void Respond(JsonNode? id, JsonNode? result) {
+        var message = new JsonObject {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id?.DeepClone(),
+            ["result"] = result,
+        };
+        Write(message);
+    }
+
+    public void RespondError(JsonNode? id, int code, string message) {
+        Write(new JsonObject {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id?.DeepClone(),
+            ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
+        });
+    }
+
+    public void Notify(string method, JsonNode? parameters) {
+        var message = new JsonObject {
+            ["jsonrpc"] = "2.0",
+            ["method"] = method,
+        };
+        if (parameters != null) message["params"] = parameters;
+        Write(message);
+    }
+}
+
+/// <summary>Small helpers for reading and building the JSON shapes LSP uses.</summary>
+public static class LspJson {
+    public static string? Str(JsonNode? node, string name) =>
+        node is JsonObject obj && obj[name] is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
+
+    public static int? Int(JsonNode? node, string name) =>
+        node is JsonObject obj && obj[name] is JsonValue value && value.TryGetValue<int>(out var i) ? i : null;
+
+    public static JsonNode? Obj(JsonNode? node, string name) =>
+        node is JsonObject obj ? obj[name] : null;
+
+    /// <summary>Builds an LSP range from a 0-based start position plus a length in characters.</summary>
+    public static JsonObject Range(int line, int character, int length) => new JsonObject {
+        ["start"] = new JsonObject { ["line"] = line, ["character"] = character },
+        ["end"] = new JsonObject { ["line"] = line, ["character"] = character + Math.Max(length, 1) },
+    };
+
+    public static JsonObject Location(string uri, int line, int character, int length) => new JsonObject {
+        ["uri"] = uri,
+        ["range"] = Range(line, character, length),
+    };
+
+    /// <summary>Converts a local path to a file:// URI (the form LSP uses).</summary>
+    public static string ToUri(string path) => new Uri(Path.GetFullPath(path)).AbsoluteUri;
+
+    /// <summary>Converts a file:// URI back to a local path.</summary>
+    public static string? ToPath(string uri) {
+        try {
+            return uri.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+                ? new Uri(uri).LocalPath
+                : null;
+        } catch (Exception) {
+            return null;
+        }
+    }
+}

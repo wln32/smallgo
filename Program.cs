@@ -35,6 +35,8 @@ internal static class Program {
                 return Compile(rest, run: false, forceDump: DumpKind.Tokens);
             case "lisp":
                 return EvalLisp(rest);
+            case "lsp":
+                return RunLsp();
             case "version":
             case "--version":
                 Console.WriteLine(Version);
@@ -130,6 +132,16 @@ internal static class Program {
         return true;
     }
 
+    /// <summary>Runs the language server on stdin/stdout (Content-Length framed JSON-RPC).</summary>
+    private static int RunLsp() {
+        // stdout carries the protocol: nothing else may write to it
+        var input = Console.OpenStandardInput();
+        var output = Console.OpenStandardOutput();
+        var connection = new SmallGo.Lsp.JsonRpcConnection(input, output);
+        var server = new SmallGo.Lsp.LspServer(connection, Console.Error);
+        return server.Run();
+    }
+
     /// <summary>Evaluates a lisp expression with the compiler's comptime library.</summary>
     private static int EvalLisp(List<string> args) {
         var programFiles = new List<string>();
@@ -216,6 +228,7 @@ internal static class Program {
               smallgo symbols <files...>            print the symbol table and name occurrences
               smallgo tokens <file>                 print the token stream
               smallgo lisp   <expr> [--program <files...>]   evaluate a lisp expression
+              smallgo lsp                           language server on stdin/stdout (LSP)
               smallgo version | help
 
             options:

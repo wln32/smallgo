@@ -1,0 +1,157 @@
+# Scripted LSP test: drives `smallgo lsp` with a recorded session and asserts on the
+# JSON-RPC answers. No editor required.
+#
+#   pwsh tests/test-lsp.ps1
+
+$ErrorActionPreference = 'Continue'
+$repo = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $repo 'bin\Debug\net10.0\smallgo.exe'
+if (-not (Test-Path $exe)) {
+    Write-Host "smallgo.exe not found: run 'dotnet build' first" -ForegroundColor Red
+    exit 1
+}
+
+$fixtureDir = Join-Path $PSScriptRoot 'lsp'
+$fixture = Join-Path $fixtureDir 'main.sg'
+$fixtureUri = ([System.Uri](Resolve-Path $fixture).Path).AbsoluteUri
+$fixtureRoot = ([System.Uri](Resolve-Path $fixtureDir).Path).AbsoluteUri
+$fixtureText = [System.IO.File]::ReadAllText($fixture)
+
+function Frame([string]$json) {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    return "Content-Length: $($bytes.Length)`r`n`r`n$json"
+}
+
+function Read-Messages([string]$stream) {
+    $messages = @()
+    $index = 0
+    while ($index -lt $stream.Length) {
+        $headerEnd = $stream.IndexOf("`r`n`r`n", $index)
+        if ($headerEnd -lt 0) { break }
+        $header = $stream.Substring($index, $headerEnd - $index)
+        $length = 0
+        foreach ($line in ($header -split "`r`n")) {
+            if ($line -like 'Content-Length:*') { $length = [int]($line.Substring(15).Trim()) }
+        }
+        $bodyStart = $headerEnd + 4
+        if ($length -le 0 -or ($bodyStart + $length) -gt $stream.Length) { break }
+        $messages += ($stream.Substring($bodyStart, $length) | ConvertFrom-Json)
+        $index = $bodyStart + $length
+    }
+    return $messages
+}
+
+# ---------------------------------------------------------------- build the session
+
+$escapedText = $fixtureText.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+
+$session = @()
+$session += Frame ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"' + $fixtureRoot + '","capabilities":{}}}')
+$session += Frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $fixtureUri + '","languageId":"smallgo","version":1,"text":"' + $escapedText + '"}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureUri + '"},"position":{"line":15,"character":4}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $fixtureUri + '"},"position":{"line":16,"character":15}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $fixtureUri + '"}}}')
+$session += Frame '{"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}'
+$session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+
+# --------------------------------------------------------------- run the server
+# The session goes through files rather than pipes: writing a whole session before reading any
+# reply would deadlock once the server's output fills the pipe buffer.
+
+$temp = [System.IO.Path]::GetTempPath()
+$inFile = Join-Path $temp 'smallgo-lsp-in.txt'
+$outFile = Join-Path $temp 'smallgo-lsp-out.txt'
+$errFile = Join-Path $temp 'smallgo-lsp-err.txt'
+[System.IO.File]::WriteAllBytes($inFile, [System.Text.Encoding]::UTF8.GetBytes(($session -join '')))
+
+$proc = Start-Process -FilePath $exe -ArgumentList 'lsp' -WorkingDirectory $repo -NoNewWindow -PassThru `
+    -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+$exited = $proc.WaitForExit(20000)
+if (-not $exited) {
+    $proc.Kill()
+    Write-Host "FAIL the language server did not exit after the exit notification" -ForegroundColor Red
+    exit 1
+}
+
+$stdout = [System.IO.File]::ReadAllText($outFile)
+$stderr = [System.IO.File]::ReadAllText($errFile)
+
+# ---------------------------------------------------------------- assertions
+
+$failures = @()
+function Check([bool]$condition, [string]$what) {
+    if ($condition) {
+        Write-Host "ok   $what" -ForegroundColor Green
+    } else {
+        Write-Host "FAIL $what" -ForegroundColor Red
+        $script:failures += $what
+    }
+}
+
+$messages = @(Read-Messages $stdout)
+Check ($messages.Count -gt 0) "server produced JSON-RPC messages"
+Check $exited "server exits after shutdown/exit"
+
+$initialize = $messages | Where-Object { $_.id -eq 1 } | Select-Object -First 1
+Check ($null -ne $initialize) "initialize answered"
+Check ($initialize.result.capabilities.textDocumentSync -eq 1) "capabilities: textDocumentSync = 1 (full)"
+Check ($initialize.result.capabilities.hoverProvider -eq $true) "capabilities: hoverProvider"
+Check ($initialize.result.capabilities.definitionProvider -eq $true) "capabilities: definitionProvider"
+Check ($initialize.result.capabilities.documentSymbolProvider -eq $true) "capabilities: documentSymbolProvider"
+
+$published = @($messages | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' })
+Check ($published.Count -ge 1) "publishDiagnostics sent after didOpen"
+
+$forFile = $published | Where-Object { $_.params.uri -eq $fixtureUri } | Select-Object -Last 1
+Check ($null -ne $forFile) "diagnostics published for the opened file"
+$diagnostics = @($forFile.params.diagnostics)
+Check ($diagnostics.Count -ge 2) "the fixture reports several diagnostics"
+
+$first = $diagnostics | Select-Object -First 1
+Check ($first.range.start.line -eq 10) "first diagnostic is on line 11 (0-based 10)"
+Check ($first.range.end.character -gt $first.range.start.character) "diagnostic has a non-empty range"
+Check ($first.severity -eq 1) "diagnostic severity is Error"
+Check ($first.source -eq 'smallgo') "diagnostic carries the source name"
+Check ($first.message -like '*cannot use value of type string as int64*') "diagnostic message preserved"
+
+$second = $diagnostics | Select-Object -Last 1
+Check ($second.range.start.line -eq 18) "second diagnostic is on line 19 (0-based 18)"
+Check (($second.range.end.character - $second.range.start.character) -eq 'missingThing'.Length) "range covers the identifier"
+
+$hover = $messages | Where-Object { $_.id -eq 2 } | Select-Object -First 1
+Check ($null -ne $hover) "hover answered"
+Check ($hover.result.contents.value -like '*Point*') "hover shows the type of the symbol"
+Check ($hover.result.range.start.line -eq 15) "hover range covers the identifier"
+
+$definition = $messages | Where-Object { $_.id -eq 3 } | Select-Object -First 1
+Check ($null -ne $definition) "definition answered"
+Check ($definition.result.uri -eq $fixtureUri) "definition points at the same file"
+Check ($definition.result.range.start.line -eq 6) "definition points at the declaration line"
+
+$symbols = $messages | Where-Object { $_.id -eq 4 } | Select-Object -First 1
+Check ($null -ne $symbols) "documentSymbol answered"
+$top = @($symbols.result)
+$topNames = @($top | ForEach-Object { $_.name })
+Check ($topNames -contains 'Point') "documentSymbol lists the class"
+Check ($topNames -contains 'helper') "documentSymbol lists the function"
+Check ($topNames -contains 'main') "documentSymbol lists main"
+
+$point = $top | Where-Object { $_.name -eq 'Point' } | Select-Object -First 1
+$pointChildren = @($point.children | ForEach-Object { $_.name })
+Check ($pointChildren -contains 'x') "documentSymbol nests fields under the class"
+Check ($pointChildren -contains 'Sum') "documentSymbol nests methods under the class"
+
+$shutdown = $messages | Where-Object { $_.id -eq 5 } | Select-Object -First 1
+Check ($null -ne $shutdown) "shutdown answered"
+
+Write-Host ""
+if ($failures.Count -gt 0) {
+    Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
+    Write-Host "--- server stderr ---"
+    Write-Host $stderr
+    Write-Host "--- raw stdout ---"
+    Write-Host $stdout
+    exit 1
+}
+Write-Host "LSP tests passed" -ForegroundColor Green
