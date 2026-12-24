@@ -1,4 +1,0 @@
-// comptime in statement position is not supported (only as an expression)
-public func main() {
-    comptime (print "hi")
-}

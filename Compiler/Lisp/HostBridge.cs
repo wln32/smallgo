@@ -14,7 +14,10 @@ public interface IComptimeHost {
 
     bool HasClass(string className);
     IReadOnlyList<string>? FieldNames(string className);
+    IReadOnlyList<string>? FieldTypes(string className);
     IReadOnlyList<string>? MethodNames(string className);
+    IReadOnlyList<string>? MethodParamTypes(string className, string method);
+    string? ClassFile(string className);
     bool HasField(string className, string field);
     bool HasMethod(string className, string method);
     string? FieldType(string className, string field);
@@ -41,6 +44,19 @@ public static class HostBuiltins {
             return LValOps.ListFrom(names.ToArray());
         });
         Define(g, "has-field", 2, 2, (e, a) => LBool.Of(host.HasField(Str(a[0], "has-field"), Str(a[1], "has-field"))));
+        Define(g, "field-types", 1, 1, (e, a) => {
+            string cls = Str(a[0], "field-types");
+            var names = host.FieldTypes(cls) ?? throw new LispException($"unknown class '{cls}'");
+            return LValOps.ListFrom(names.ToArray());
+        });
+        Define(g, "method-params", 2, 2, (e, a) => {
+            var types = host.MethodParamTypes(Str(a[0], "method-params"), Str(a[1], "method-params"));
+            return types == null ? LBool.False : LValOps.ListFrom(types.ToArray());
+        });
+        Define(g, "class-file", 1, 1, (e, a) => {
+            var file = host.ClassFile(Str(a[0], "class-file"));
+            return file == null ? LBool.False : new LString(file);
+        });
         Define(g, "has-method", 2, 2, (e, a) => LBool.Of(host.HasMethod(Str(a[0], "has-method"), Str(a[1], "has-method"))));
         Define(g, "field-type", 2, 2, (e, a) => {
             var t = host.FieldType(Str(a[0], "field-type"), Str(a[1], "field-type"));

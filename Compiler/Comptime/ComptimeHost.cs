@@ -70,6 +70,19 @@ public sealed class ComptimeHost : IComptimeHost {
             ? (_methods.TryGetValue(className, out var list) ? list.Select(m => m.Name).ToList() : new List<string>())
             : null;
 
+    public IReadOnlyList<string>? FieldTypes(string className) =>
+        _classes.TryGetValue(className, out var cls)
+            ? cls.Fields.Select(f => f.TypeName).ToList()
+            : null;
+
+    public IReadOnlyList<string>? MethodParamTypes(string className, string method) =>
+        _methods.TryGetValue(className, out var list)
+            ? list.FirstOrDefault(m => m.Name == method)?.Params.Select(p => p.TypeName).ToList()
+            : null;
+
+    public string? ClassFile(string className) =>
+        _classes.TryGetValue(className, out var cls) ? cls.File : null;
+
     public bool HasField(string className, string field) =>
         _classes.TryGetValue(className, out var cls) && cls.Fields.Any(f => f.Name == field);
 

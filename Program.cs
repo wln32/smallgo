@@ -68,6 +68,9 @@ internal static class Program {
                 case "--trace-comptime":
                     opts.TraceComptime = true;
                     continue;
+                case "--allow-file-read":
+                    opts.AllowFileRead = true;
+                    continue;
                 case "--max-comptime-steps":
                     if (!TryTakeNumber(args, ref i, out long comptimeSteps)) return 2;
                     opts.MaxComptimeSteps = comptimeSteps;
@@ -206,6 +209,7 @@ internal static class Program {
               --dump-types            print the AST with resolved types
               --dump-tokens           print the token stream (single file)
               --trace-comptime        print output of (print ...) inside comptime code
+              --allow-file-read       let comptime lisp code call (read-file "path")
               --max-comptime-steps N  lisp step budget (default 2000000)
               --max-steps N           runtime step budget (default 50000000)
 

@@ -1,0 +1,5 @@
+// a failing assertion in comptime statement position stops the build
+public func main() {
+    comptime (assert (= 1 2) "one is not two")
+    println("unreachable")
+}

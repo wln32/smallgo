@@ -1,0 +1,84 @@
+// lisp engine extras: eval/read, list helpers, math, format, c[ad]r accessors,
+// compile-time tail calls, and comptime in statement position.
+
+public class Config {
+    public name string
+    public level int64
+}
+
+public func (c Config) Bump(n int64) int64 {
+    return c.level + n
+}
+
+const Sorted = comptime (string-join (sort (list "pear" "fig" "apple") (lambda (a b) (< a b))) ",")
+const Squares = comptime (string-join (map (lambda (x) (number->string (* x x))) (range 1 6)) " ")
+
+// read + eval: build lisp from text and from data, then run it at compile time
+const Evaled = comptime (eval (read "(+ 40 2)"))
+const FromData = comptime (eval (list (quote *) 6 7))
+
+const Formatted = comptime (format "~a:~a=~a" "level" 3 (+ 1 2))
+const Quoted = comptime (format "~s" "x")
+const Replaced = comptime (string-replace "a-b-c" "-" "+")
+const Repeated = comptime (string-repeat "ab" 3)
+
+const Flattened = comptime (length (flatten (list 1 (list 2 (list 3 4)) 5)))
+const Zipped = comptime (string-join
+    (map (lambda (p) (string-append (number->string (car p)) (cadr p)))
+         (zip (list 1 2) (list "a" "b"))) ",")
+const Uniqued = comptime (string-join (map number->string (unique (list 1 2 1 3 2))) "")
+const Found = comptime (find (lambda (x) (> x 10)) (list 3 11 7))
+// (a lisp list cannot cross into SmallGo, so the result is flattened to a string)
+const Tail = comptime (string-join
+    (map (lambda (xs) (string-join (map number->string xs) ""))
+         (list (take (list 1 2 3 4) 2) (drop (list 1 2 3 4) 2) (list (last (list 1 2 3)))))
+    "/")
+const Caar = comptime (caar (list (list 7 8) 9))
+
+const Mathed = comptime (string-append
+    (number->string (int (sqrt 16))) "/" (number->string (floor (log 100))))
+
+// reflection extras
+const ConfigFieldTypes = comptime (string-join (field-types "Config") ",")
+const BumpParams = comptime (string-join (method-params "Config" "Bump") ",")
+const ConfigFileKnown = comptime (> (length (class-file "Config")) 0)
+
+// compile-time tail calls: 20000 iterations without growing the stack
+const DeepSum = comptime (begin
+    (define (sum-tail n acc) (if (= n 0) acc (sum-tail (- n 1) (+ acc n))))
+    (sum-tail 20000 0))
+const NamedLetSum = comptime (let loop ((i 0) (acc 0)) (if (= i 1000) acc (loop (+ i 1) (+ acc i))))
+
+public func main() {
+    println(Sorted)
+    println(Squares)
+    println(Evaled)
+    println(FromData)
+    println(Formatted)
+    println(Quoted)
+    println(Replaced)
+    println(Repeated)
+    println(Flattened)
+    println(Zipped)
+    println(Uniqued)
+    println(Found)
+    println(Tail)
+    println(Caar)
+    println(Mathed)
+    println(ConfigFieldTypes)
+    println(BumpParams)
+    println(ConfigFileKnown)
+    println(DeepSum)
+    println(NamedLetSum)
+
+    // a comptime statement defines a lisp helper used by a later comptime expression
+    comptime (define (dbl x) (* x 2))
+    const V = comptime (dbl 21)
+    println(V)
+
+    // statement position is handy for compile-time assertions too
+    comptime (assert (= V 42) "V must be 42")
+    println("assertions passed")
+
+    println(Config{name: "db", level: 3}.Bump(4))
+}

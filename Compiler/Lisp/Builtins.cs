@@ -281,6 +281,112 @@ public static class Builtins {
         Add(g, "number->string", 1, 1, (e, a) => new LString(ToDisplay(a[0])));
         Add(g, "symbol->string", 1, 1, (e, a) => a[0] is LSym s ? new LString(s.Name) : throw new LispException("symbol->string expects a symbol"));
         Add(g, "string->symbol", 1, 1, (e, a) => new LSym(RequireString(a[0], "string->symbol")));
+        Add(g, "string-repeat", 2, 2, (e, a) => {
+            string s = RequireString(a[0], "string-repeat");
+            long n = RequireInt(a[1], "string-repeat");
+            if (n < 0) throw new LispException("string-repeat expects a non-negative count");
+            if (s.Length * n > 1_000_000) throw new LispException("string-repeat result is too large");
+            return new LString(string.Concat(Enumerable.Repeat(s, (int)n)));
+        });
+        Add(g, "string-replace", 3, 3, (e, a) => new LString(
+            RequireString(a[0], "string-replace").Replace(
+                RequireString(a[1], "string-replace"),
+                RequireString(a[2], "string-replace"),
+                StringComparison.Ordinal)));
+        Add(g, "format", 1, -1, (e, a) => new LString(Format(RequireString(a[0], "format"), a)));
+
+        // ---- math
+        Add(g, "sqrt", 1, 1, (e, a) => new LFloat(Math.Sqrt(LValOps.ToDouble(a[0]))));
+        Add(g, "exp", 1, 1, (e, a) => new LFloat(Math.Exp(LValOps.ToDouble(a[0]))));
+        Add(g, "log", 1, 2, (e, a) => a.Length == 2
+            ? new LFloat(Math.Log(LValOps.ToDouble(a[0]), LValOps.ToDouble(a[1])))
+            : new LFloat(Math.Log(LValOps.ToDouble(a[0]))));
+        Add(g, "sin", 1, 1, (e, a) => new LFloat(Math.Sin(LValOps.ToDouble(a[0]))));
+        Add(g, "cos", 1, 1, (e, a) => new LFloat(Math.Cos(LValOps.ToDouble(a[0]))));
+        Add(g, "tan", 1, 1, (e, a) => new LFloat(Math.Tan(LValOps.ToDouble(a[0]))));
+        g.Define("pi", new LFloat(Math.PI));
+
+        // ---- extra list helpers
+        Add(g, "sort", 2, 2, (e, a) => {
+            var items = RequireList(a[0], "sort").ToList();
+            var less = a[1];
+            items.Sort((x, y) => {
+                if (LValOps.IsTruthy(e.Apply(less, new[] { x, y }))) return -1;
+                if (LValOps.IsTruthy(e.Apply(less, new[] { y, x }))) return 1;
+                return 0;
+            });
+            return LValOps.List(items);
+        });
+        Add(g, "find", 2, 2, (e, a) => {
+            foreach (var x in RequireList(a[1], "find")) {
+                if (LValOps.IsTruthy(e.Apply(a[0], new[] { x }))) return x;
+            }
+            return LBool.False;
+        });
+        Add(g, "take", 2, 2, (e, a) => {
+            var items = RequireList(a[0], "take");
+            long n = RequireInt(a[1], "take");
+            if (n < 0 || n > items.Length) throw new LispException("take count out of range");
+            return LValOps.List(items.Take((int)n));
+        });
+        Add(g, "drop", 2, 2, (e, a) => {
+            var items = RequireList(a[0], "drop");
+            long n = RequireInt(a[1], "drop");
+            if (n < 0 || n > items.Length) throw new LispException("drop count out of range");
+            return LValOps.List(items.Skip((int)n));
+        });
+        Add(g, "last", 1, 1, (e, a) => {
+            var items = RequireList(a[0], "last");
+            if (items.Length == 0) throw new LispException("last of an empty list");
+            return items[^1];
+        });
+        Add(g, "flatten", 1, 1, (e, a) => {
+            var flat = new List<LVal>();
+            Flatten(RequireList(a[0], "flatten"), flat);
+            return LValOps.List(flat);
+        });
+        Add(g, "zip", 2, 2, (e, a) => {
+            var xs = RequireList(a[0], "zip");
+            var ys = RequireList(a[1], "zip");
+            int n = Math.Min(xs.Length, ys.Length);
+            var result = new List<LVal>();
+            for (int i = 0; i < n; i++) result.Add(LValOps.List(xs[i], ys[i]));
+            return LValOps.List(result);
+        });
+        Add(g, "unique", 1, 1, (e, a) => {
+            var seen = new List<LVal>();
+            foreach (var x in RequireList(a[0], "unique")) {
+                if (!seen.Any(s => LValOps.Equal(s, x))) seen.Add(x);
+            }
+            return LValOps.List(seen);
+        });
+
+        // ---- c[ad]+r accessors
+        foreach (string cxr in new[] { "caar", "cdar", "cddr", "caaar", "caadr", "cadar", "cdaar", "cdadr", "cddar", "cdddr" }) {
+            string ops = cxr.Substring(1, cxr.Length - 2);
+            string captured = cxr;
+            Add(g, captured, 1, 1, (e, a) => Cxr(ops, a[0], captured));
+        }
+
+        // ---- meta: read + eval, lets comptime code build and run lisp at compile time
+        Add(g, "read", 1, 1, (e, a) => LispReader.ReadOne(RequireString(a[0], "read"), out _));
+        Add(g, "eval", 1, 1, (e, a) => e.Eval(a[0], e.Global));
+
+        // ---- environment / filesystem (read-file is off unless enabled by the driver)
+        Add(g, "env", 1, 1, (e, a) => {
+            string? value = Environment.GetEnvironmentVariable(RequireString(a[0], "env"));
+            return value == null ? LBool.False : new LString(value);
+        });
+        Add(g, "read-file", 1, 1, (e, a) => {
+            string path = RequireString(a[0], "read-file");
+            if (!e.AllowFileRead) {
+                throw new LispException("read-file is disabled during comptime evaluation (pass --allow-file-read to enable it)");
+            }
+            if (!File.Exists(path)) throw new LispException($"read-file: no such file '{path}'");
+            var info = new FileInfo(path);
+            if (info.Length > 1_000_000) throw new LispException($"read-file: '{path}' is larger than 1 MB");
+            return new LString(File.ReadAllText(path));
+        });
 
         // ---- conversions
         Add(g, "to-string", 1, 1, (e, a) => new LString(ToDisplay(a[0])));
@@ -325,6 +431,59 @@ public static class Builtins {
 
     private static long RequireInt(LVal v, string who) =>
         v is LInt i ? i.Value : throw new LispException($"{who} expects an integer, got {v.Print(true)}");
+
+    private static LVal Cxr(string ops, LVal value, string who) {
+        for (int i = ops.Length - 1; i >= 0; i--) {
+            if (value is not LPair p) throw new LispException($"{who} expects a list, got {value.Print(true)}");
+            value = ops[i] == 'a' ? p.Car : p.Cdr;
+        }
+        return value;
+    }
+
+    private static void Flatten(LVal[] items, List<LVal> into) {
+        foreach (var item in items) {
+            if (item is LPair) {
+                if (LValOps.TryToArray(item, out var inner)) Flatten(inner, into);
+                else into.Add(item);
+            } else if (item is LNil) {
+                // an empty list contributes nothing
+            } else {
+                into.Add(item);
+            }
+        }
+    }
+
+    private static string Format(string fmt, LVal[] args) {
+        var sb = new StringBuilder();
+        int next = 1;
+        for (int i = 0; i < fmt.Length; i++) {
+            char c = fmt[i];
+            if (c != '~' || i + 1 >= fmt.Length) {
+                sb.Append(c);
+                continue;
+            }
+            char directive = fmt[++i];
+            switch (directive) {
+                case 'a':
+                case 'A':
+                    if (next >= args.Length) throw new LispException("format: not enough arguments for '~a'");
+                    sb.Append(ToDisplay(args[next++]));
+                    break;
+                case 's':
+                case 'S':
+                    if (next >= args.Length) throw new LispException("format: not enough arguments for '~s'");
+                    sb.Append(args[next++].Print(true));
+                    break;
+                case '~':
+                    sb.Append('~');
+                    break;
+                default:
+                    sb.Append('~').Append(directive);
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
 
     private static string RequireString(LVal v, string who) =>
         v is LString s ? s.Value : throw new LispException($"{who} expects a string, got {v.Print(true)}");

@@ -115,6 +115,13 @@ public sealed class ComptimeExpander {
                 id.Target = RewriteExpr(id.Target);
                 return new List<Stmt> { id };
 
+            // a bare comptime form in statement position is a compile-time side effect
+            // (logging, assertions); its value is discarded and the statement disappears
+            case ExprStmt es when es.Value is ComptimeExpr statementComptime: {
+                EvalLisp(statementComptime.Source, statementComptime.Pos);
+                return new List<Stmt>();
+            }
+
             case ExprStmt es:
                 es.Value = RewriteExpr(es.Value);
                 return new List<Stmt> { es };

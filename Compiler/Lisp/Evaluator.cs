@@ -16,6 +16,9 @@ public sealed class LispEvaluator {
     /// <summary>Where <c>(print ...)</c> inside comptime code goes.</summary>
     public TextWriter Log { get; set; } = TextWriter.Null;
 
+    /// <summary>When false (the default) the <c>read-file</c> builtin refuses to touch the disk.</summary>
+    public bool AllowFileRead { get; set; }
+
     /// <summary>Accumulated output of <c>(print ...)</c> when no Log writer is set.</summary>
     public readonly List<string> LogBuffer = new();
 
@@ -86,25 +89,14 @@ public sealed class LispEvaluator {
                 return b.Fn(this, args);
 
             case LClosure c: {
-                if (args.Length < c.Params.Length) {
-                    throw new LispException($"'{c.Name}' expects {c.Params.Length} argument(s), got {args.Length}");
-                }
-                if (c.RestParam == null && args.Length > c.Params.Length) {
-                    throw new LispException($"'{c.Name}' expects {c.Params.Length} argument(s), got {args.Length}");
-                }
-                var env = new LispEnv(c.Env);
-                for (int i = 0; i < c.Params.Length; i++) env.Define(c.Params[i].Name, args[i]);
-                if (c.RestParam != null) {
-                    env.Define(c.RestParam.Name, LValOps.List(args.Skip(c.Params.Length)));
-                }
                 if (Depth >= MaxDepth) {
                     throw new LispException($"comptime evaluation exceeded the recursion depth limit of {MaxDepth}");
                 }
                 Depth++;
                 try {
-                    LVal result = LNil.Instance;
-                    foreach (var form in c.Body) result = Eval(form, env);
-                    return result;
+                    var env = BindClosure(c, args);
+                    for (int i = 0; i < c.Body.Length - 1; i++) Eval(c.Body[i], env);
+                    return c.Body.Length == 0 ? LNil.Instance : EvalTail(c.Body[^1], env);
                 } finally {
                     Depth--;
                 }
@@ -112,6 +104,150 @@ public sealed class LispEvaluator {
 
             default:
                 throw new LispException($"not a procedure: {fn.Print(true)}");
+        }
+    }
+
+    private static LispEnv BindClosure(LClosure c, LVal[] args) {
+        if (args.Length < c.Params.Length) {
+            throw new LispException($"'{c.Name}' expects {c.Params.Length} argument(s), got {args.Length}");
+        }
+        if (c.RestParam == null && args.Length > c.Params.Length) {
+            throw new LispException($"'{c.Name}' expects {c.Params.Length} argument(s), got {args.Length}");
+        }
+        var env = new LispEnv(c.Env);
+        for (int i = 0; i < c.Params.Length; i++) env.Define(c.Params[i].Name, args[i]);
+        if (c.RestParam != null) env.Define(c.RestParam.Name, LValOps.List(args.Skip(c.Params.Length)));
+        return env;
+    }
+
+    /// <summary>
+    /// Evaluates a form in tail position. Tail calls are turned into a loop, so compile-time
+    /// recursion (for example a named <c>let</c> loop) runs until the step budget is exhausted
+    /// instead of overflowing the C# stack.
+    /// </summary>
+    public LVal EvalTail(LVal form, LispEnv env) {
+        while (true) {
+            Steps++;
+            if (Steps > MaxSteps) {
+                throw new LispException($"comptime evaluation exceeded the step budget of {MaxSteps} steps");
+            }
+
+            if (form is LSym tailSym) return Lookup(tailSym, env);
+            if (form is not LPair pair) return form;
+
+            if (pair.Car is LSym head) {
+                switch (head.Name) {
+                    case "if": {
+                        var items = ToForms(pair.Cdr, "if");
+                        if (items.Length < 2 || items.Length > 3) {
+                            throw new LispException("'if' expects (if test then [else])");
+                        }
+                        if (LValOps.IsTruthy(Eval(items[0], env))) {
+                            form = items[1];
+                            continue;
+                        }
+                        if (items.Length == 3) {
+                            form = items[2];
+                            continue;
+                        }
+                        return LNil.Instance;
+                    }
+
+                    case "cond": {
+                        LVal testValue = LBool.True;
+                        LVal[] chosen = Array.Empty<LVal>();
+                        bool matched = false;
+                        foreach (var clause in ToForms(pair.Cdr, "cond")) {
+                            var parts = ToForms(clause, "cond clause");
+                            if (parts.Length == 0) throw new LispException("empty clause in 'cond'");
+                            if (parts[0] is LSym elseSym && elseSym.Name == "else") {
+                                chosen = parts;
+                                matched = true;
+                                break;
+                            }
+                            testValue = Eval(parts[0], env);
+                            if (LValOps.IsTruthy(testValue)) {
+                                chosen = parts;
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (!matched) return LNil.Instance;
+                        if (chosen.Length == 1) return testValue;
+                        for (int i = 1; i < chosen.Length - 1; i++) Eval(chosen[i], env);
+                        form = chosen[^1];
+                        continue;
+                    }
+
+                    case "begin": {
+                        var items = ToForms(pair.Cdr, "begin");
+                        if (items.Length == 0) return LNil.Instance;
+                        for (int i = 0; i < items.Length - 1; i++) Eval(items[i], env);
+                        form = items[^1];
+                        continue;
+                    }
+
+                    case "when":
+                    case "unless": {
+                        var items = ToForms(pair.Cdr, head.Name);
+                        if (items.Length < 1) throw new LispException($"'{head.Name}' expects ({head.Name} test body...)");
+                        bool truthy = LValOps.IsTruthy(Eval(items[0], env));
+                        bool taken = head.Name == "when" ? truthy : !truthy;
+                        if (!taken) return LNil.Instance;
+                        if (items.Length == 1) return LNil.Instance;
+                        for (int i = 1; i < items.Length - 1; i++) Eval(items[i], env);
+                        form = items[^1];
+                        continue;
+                    }
+
+                    case "and": {
+                        var items = ToForms(pair.Cdr, "and");
+                        if (items.Length == 0) return LBool.True;
+                        for (int i = 0; i < items.Length - 1; i++) {
+                            if (!LValOps.IsTruthy(Eval(items[i], env))) return LBool.False;
+                        }
+                        form = items[^1];
+                        continue;
+                    }
+
+                    case "or": {
+                        var items = ToForms(pair.Cdr, "or");
+                        if (items.Length == 0) return LBool.False;
+                        for (int i = 0; i < items.Length - 1; i++) {
+                            var value = Eval(items[i], env);
+                            if (LValOps.IsTruthy(value)) return value;
+                        }
+                        form = items[^1];
+                        continue;
+                    }
+
+                    case "quote":
+                    case "quasiquote":
+                    case "unquote":
+                    case "unquote-splicing":
+                    case "define":
+                    case "set!":
+                    case "lambda":
+                    case "let":
+                    case "let*":
+                    case "letrec":
+                        // not tail relevant: fall back to the ordinary evaluator
+                        return Eval(form, env);
+                }
+            }
+
+            var fn = Eval(pair.Car, env);
+            var args = EvalArgs(pair.Cdr, env);
+            if (fn is LClosure closure) {
+                // a real tail call: reuse this loop iteration instead of growing the stack
+                var next = BindClosure(closure, args);
+                for (int i = 0; i < closure.Body.Length - 1; i++) Eval(closure.Body[i], next);
+                if (closure.Body.Length == 0) return LNil.Instance;
+                form = closure.Body[^1];
+                env = next;
+                continue;
+            }
+            return Apply(fn, args);
         }
     }
 

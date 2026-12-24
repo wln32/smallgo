@@ -1,0 +1,6 @@
+// read-file is refused unless the driver enables it with --allow-file-read
+const Data = comptime (read-file "README.md")
+
+public func main() {
+    println(len(Data))
+}

@@ -13,6 +13,7 @@ public sealed class CompileOptions {
     public bool DumpAst;
     public bool DumpTypes;
     public bool TraceComptime;
+    public bool AllowFileRead;
     public long MaxComptimeSteps = 2_000_000;
     public long MaxRunSteps = 50_000_000;
     public TextWriter Out = Console.Out;
@@ -45,7 +46,10 @@ public static class Driver {
         }
 
         // ---- comptime expansion (lisp engine)
-        var evaluator = new LispEvaluator { MaxSteps = opts.MaxComptimeSteps };
+        var evaluator = new LispEvaluator {
+            MaxSteps = opts.MaxComptimeSteps,
+            AllowFileRead = opts.AllowFileRead,
+        };
         if (opts.TraceComptime) evaluator.Log = opts.Err;
         HostBuiltins.Install(evaluator, new ComptimeHost(files));
         var expander = new ComptimeExpander(evaluator, diags);
