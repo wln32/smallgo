@@ -1,0 +1,365 @@
+using System.Globalization;
+using System.Text;
+
+namespace SmallGo.Lisp;
+
+/// <summary>Builtin procedures installed into the comptime lisp global environment.</summary>
+public static class Builtins {
+    public static void Install(LispEvaluator ev) {
+        var g = ev.Global;
+
+        // ---- arithmetic
+        Add(g, "+", 0, -1, (e, a) => {
+            if (a.Length == 0) return new LInt(0);
+            if (a.Any(x => x is LFloat)) return new LFloat(a.Sum(LValOps.ToDouble));
+            long sum = 0;
+            foreach (var x in a) sum = unchecked(sum + RequireInt(x, "+"));
+            return new LInt(sum);
+        });
+        Add(g, "-", 1, -1, (e, a) => {
+            if (a.Length == 1) {
+                return a[0] is LFloat f ? new LFloat(-f.Value) : new LInt(unchecked(-RequireInt(a[0], "-")));
+            }
+            if (a.Any(x => x is LFloat)) {
+                double acc = LValOps.ToDouble(a[0]);
+                for (int i = 1; i < a.Length; i++) acc -= LValOps.ToDouble(a[i]);
+                return new LFloat(acc);
+            }
+            long value = RequireInt(a[0], "-");
+            for (int i = 1; i < a.Length; i++) value = unchecked(value - RequireInt(a[i], "-"));
+            return new LInt(value);
+        });
+        Add(g, "*", 0, -1, (e, a) => {
+            if (a.Length == 0) return new LInt(1);
+            if (a.Any(x => x is LFloat)) return new LFloat(a.Aggregate(1.0, (acc, x) => acc * LValOps.ToDouble(x)));
+            long product = 1;
+            foreach (var x in a) product = unchecked(product * RequireInt(x, "*"));
+            return new LInt(product);
+        });
+        Add(g, "/", 1, -1, (e, a) => {
+            bool isFloat = a.Any(x => x is LFloat);
+            if (isFloat) {
+                double acc = LValOps.ToDouble(a[0]);
+                for (int i = 1; i < a.Length; i++) acc /= LValOps.ToDouble(a[i]);
+                return new LFloat(acc);
+            }
+            if (a.Length == 1) {
+                long d0 = RequireInt(a[0], "/");
+                if (d0 == 0) throw new LispException("division by zero");
+                return new LInt(1 / d0);
+            }
+            long value = RequireInt(a[0], "/");
+            for (int i = 1; i < a.Length; i++) {
+                long d = RequireInt(a[i], "/");
+                if (d == 0) throw new LispException("division by zero");
+                value /= d;
+            }
+            return new LInt(value);
+        });
+        Add(g, "quotient", 2, 2, (e, a) => {
+            long d = RequireInt(a[1], "quotient");
+            if (d == 0) throw new LispException("division by zero");
+            return new LInt(RequireInt(a[0], "quotient") / d);
+        });
+        Add(g, "remainder", 2, 2, (e, a) => {
+            long d = RequireInt(a[1], "remainder");
+            if (d == 0) throw new LispException("division by zero");
+            return new LInt(RequireInt(a[0], "remainder") % d);
+        });
+        Add(g, "modulo", 2, 2, (e, a) => {
+            long d = RequireInt(a[1], "modulo");
+            if (d == 0) throw new LispException("division by zero");
+            long r = RequireInt(a[0], "modulo") % d;
+            if (r != 0 && ((r < 0) != (d < 0))) r += d;
+            return new LInt(r);
+        });
+        Add(g, "%", 2, 2, (e, a) => (LVal)new LInt(RequireInt(a[0], "%") % RequireInt(a[1], "%")));
+        Add(g, "abs", 1, 1, (e, a) => a[0] is LFloat f ? new LFloat(Math.Abs(f.Value)) : new LInt(Math.Abs(RequireInt(a[0], "abs"))));
+        Add(g, "min", 1, -1, (e, a) => a.Any(x => x is LFloat)
+            ? new LFloat(a.Min(LValOps.ToDouble))
+            : new LInt(a.Min(x => RequireInt(x, "min"))));
+        Add(g, "max", 1, -1, (e, a) => a.Any(x => x is LFloat)
+            ? new LFloat(a.Max(LValOps.ToDouble))
+            : new LInt(a.Max(x => RequireInt(x, "max"))));
+        Add(g, "floor", 1, 1, (e, a) => new LInt((long)Math.Floor(LValOps.ToDouble(a[0]))));
+        Add(g, "ceiling", 1, 1, (e, a) => new LInt((long)Math.Ceiling(LValOps.ToDouble(a[0]))));
+        Add(g, "truncate", 1, 1, (e, a) => new LInt((long)Math.Truncate(LValOps.ToDouble(a[0]))));
+        Add(g, "round", 1, 1, (e, a) => new LInt((long)Math.Round(LValOps.ToDouble(a[0]))));
+        Add(g, "expt", 2, 2, (e, a) => new LFloat(Math.Pow(LValOps.ToDouble(a[0]), LValOps.ToDouble(a[1]))));
+
+        // ---- comparison
+        Add(g, "=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) == 0)));
+        Add(g, "<", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) < 0)));
+        Add(g, "<=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) <= 0)));
+        Add(g, ">", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) > 0)));
+        Add(g, ">=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) >= 0)));
+        Add(g, "eq?", 2, 2, (e, a) => LBool.Of(LValOps.Equal(a[0], a[1])));
+        Add(g, "eqv?", 2, 2, (e, a) => LBool.Of(LValOps.Equal(a[0], a[1])));
+        Add(g, "equal?", 2, 2, (e, a) => LBool.Of(LValOps.Equal(a[0], a[1])));
+        Add(g, "not", 1, 1, (e, a) => LBool.Of(!LValOps.IsTruthy(a[0])));
+
+        // ---- predicates
+        Add(g, "null?", 1, 1, (e, a) => LBool.Of(a[0] is LNil));
+        Add(g, "pair?", 1, 1, (e, a) => LBool.Of(a[0] is LPair));
+        Add(g, "list?", 1, 1, (e, a) => LBool.Of(LValOps.IsProperList(a[0])));
+        Add(g, "boolean?", 1, 1, (e, a) => LBool.Of(a[0] is LBool));
+        Add(g, "symbol?", 1, 1, (e, a) => LBool.Of(a[0] is LSym));
+        Add(g, "string?", 1, 1, (e, a) => LBool.Of(a[0] is LString));
+        Add(g, "number?", 1, 1, (e, a) => LBool.Of(LValOps.IsNumber(a[0])));
+        Add(g, "integer?", 1, 1, (e, a) => LBool.Of(a[0] is LInt));
+        Add(g, "float?", 1, 1, (e, a) => LBool.Of(a[0] is LFloat));
+        Add(g, "procedure?", 1, 1, (e, a) => LBool.Of(a[0] is LClosure || a[0] is LBuiltin));
+        Add(g, "zero?", 1, 1, (e, a) => LBool.Of(LValOps.ToDouble(a[0]) == 0));
+        Add(g, "even?", 1, 1, (e, a) => LBool.Of(RequireInt(a[0], "even?") % 2 == 0));
+        Add(g, "odd?", 1, 1, (e, a) => LBool.Of(RequireInt(a[0], "odd?") % 2 != 0));
+
+        // ---- lists
+        Add(g, "cons", 2, 2, (e, a) => new LPair(a[0], a[1]));
+        Add(g, "car", 1, 1, (e, a) => {
+            if (a[0] is LPair p) return p.Car;
+            throw new LispException($"car expects a pair, got {a[0].Print(true)}");
+        });
+        Add(g, "cdr", 1, 1, (e, a) => {
+            if (a[0] is LPair p) return p.Cdr;
+            throw new LispException($"cdr expects a pair, got {a[0].Print(true)}");
+        });
+        Add(g, "cadr", 1, 1, (e, a) => Nth(RequireList(a[0], "cadr"), 1));
+        Add(g, "caddr", 1, 1, (e, a) => Nth(RequireList(a[0], "caddr"), 2));
+        Add(g, "list", 0, -1, (e, a) => LValOps.List(a));
+        Add(g, "append", 0, -1, (e, a) => {
+            var items = new List<LVal>();
+            for (int i = 0; i < a.Length; i++) {
+                if (i == a.Length - 1) {
+                    items.Add(a[i]);
+                } else {
+                    items.AddRange(RequireList(a[i], "append"));
+                }
+            }
+            LVal result = items.Count > 0 ? items[^1] : LNil.Instance;
+            for (int i = items.Count - 2; i >= 0; i--) result = new LPair(items[i], result);
+            return result;
+        });
+        Add(g, "reverse", 1, 1, (e, a) => LValOps.List(RequireList(a[0], "reverse").Reverse()));
+        Add(g, "length", 1, 1, (e, a) => a[0] is LString s ? new LInt(s.Value.Length) : new LInt(RequireList(a[0], "length").Length));
+        Add(g, "list-ref", 2, 2, (e, a) => Nth(RequireList(a[0], "list-ref"), (int)RequireInt(a[1], "list-ref")));
+        Add(g, "list-tail", 2, 2, (e, a) => {
+            var items = RequireList(a[0], "list-tail");
+            int n = (int)RequireInt(a[1], "list-tail");
+            if (n < 0 || n > items.Length) throw new LispException("list-tail index out of range");
+            return LValOps.List(items.Skip(n));
+        });
+        Add(g, "member", 2, 2, (e, a) => {
+            var items = RequireList(a[1], "member");
+            for (int i = 0; i < items.Length; i++) {
+                if (LValOps.Equal(items[i], a[0])) return LValOps.List(items.Skip(i));
+            }
+            return LBool.False;
+        });
+        Add(g, "assoc", 2, 2, (e, a) => {
+            var items = RequireList(a[1], "assoc");
+            foreach (var item in items) {
+                if (item is LPair p && LValOps.Equal(p.Car, a[0])) return item;
+            }
+            return LBool.False;
+        });
+        Add(g, "map", 2, 2, (e, a) => {
+            var items = RequireList(a[1], "map");
+            return LValOps.List(items.Select(x => e.Apply(a[0], new[] { x })));
+        });
+        Add(g, "filter", 2, 2, (e, a) => {
+            var items = RequireList(a[1], "filter");
+            return LValOps.List(items.Where(x => LValOps.IsTruthy(e.Apply(a[0], new[] { x }))));
+        });
+        Add(g, "for-each", 2, 2, (e, a) => {
+            foreach (var x in RequireList(a[1], "for-each")) e.Apply(a[0], new[] { x });
+            return LNil.Instance;
+        });
+        Add(g, "foldl", 3, 3, (e, a) => {
+            LVal acc = a[1];
+            foreach (var x in RequireList(a[2], "foldl")) acc = e.Apply(a[0], new[] { x, acc });
+            return acc;
+        });
+        Add(g, "foldr", 3, 3, (e, a) => {
+            LVal acc = a[1];
+            var items = RequireList(a[2], "foldr");
+            for (int i = items.Length - 1; i >= 0; i--) acc = e.Apply(a[0], new[] { items[i], acc });
+            return acc;
+        });
+        Add(g, "range", 1, 3, (e, a) => {
+            long start = 0, end, step = 1;
+            if (a.Length == 1) {
+                end = RequireInt(a[0], "range");
+            } else {
+                start = RequireInt(a[0], "range");
+                end = RequireInt(a[1], "range");
+                if (a.Length == 3) step = RequireInt(a[2], "range");
+            }
+            if (step == 0) throw new LispException("range step must not be zero");
+            var items = new List<LVal>();
+            if (step > 0) {
+                for (long v = start; v < end; v += step) {
+                    items.Add(new LInt(v));
+                    if (items.Count > 1_000_000) throw new LispException("range produced too many elements");
+                }
+            } else {
+                for (long v = start; v > end; v += step) {
+                    items.Add(new LInt(v));
+                    if (items.Count > 1_000_000) throw new LispException("range produced too many elements");
+                }
+            }
+            return LValOps.List(items);
+        });
+        Add(g, "apply", 2, -1, (e, a) => {
+            var tail = RequireList(a[^1], "apply");
+            var args = new List<LVal>();
+            for (int i = 1; i < a.Length - 1; i++) args.Add(a[i]);
+            args.AddRange(tail);
+            return e.Apply(a[0], args.ToArray());
+        });
+
+        // ---- strings
+        Add(g, "string-append", 0, -1, (e, a) => {
+            var sb = new StringBuilder();
+            foreach (var x in a) sb.Append(RequireString(x, "string-append"));
+            return new LString(sb.ToString());
+        });
+        Add(g, "concat", 0, -1, (e, a) => {
+            var sb = new StringBuilder();
+            foreach (var x in a) sb.Append(ToDisplay(x));
+            return new LString(sb.ToString());
+        });
+        Add(g, "string-length", 1, 1, (e, a) => new LInt(RequireString(a[0], "string-length").Length));
+        Add(g, "string-ref", 2, 2, (e, a) => {
+            string s = RequireString(a[0], "string-ref");
+            int i = (int)RequireInt(a[1], "string-ref");
+            if (i < 0 || i >= s.Length) throw new LispException($"string-ref index {i} out of range");
+            return new LString(s.Substring(i, 1));
+        });
+        Add(g, "substring", 2, 3, (e, a) => {
+            string s = RequireString(a[0], "substring");
+            int start = (int)RequireInt(a[1], "substring");
+            int end = a.Length == 3 ? (int)RequireInt(a[2], "substring") : s.Length;
+            if (start < 0 || end > s.Length || start > end) throw new LispException("substring indices out of range");
+            return new LString(s.Substring(start, end - start));
+        });
+        Add(g, "string-contains?", 2, 2, (e, a) =>
+            LBool.Of(RequireString(a[0], "string-contains?").Contains(RequireString(a[1], "string-contains?"), StringComparison.Ordinal)));
+        Add(g, "string-index", 2, 2, (e, a) =>
+            new LInt(RequireString(a[0], "string-index").IndexOf(RequireString(a[1], "string-index"), StringComparison.Ordinal)));
+        Add(g, "string-prefix?", 2, 2, (e, a) =>
+            LBool.Of(RequireString(a[0], "string-prefix?").StartsWith(RequireString(a[1], "string-prefix?"), StringComparison.Ordinal)));
+        Add(g, "string-suffix?", 2, 2, (e, a) =>
+            LBool.Of(RequireString(a[0], "string-suffix?").EndsWith(RequireString(a[1], "string-suffix?"), StringComparison.Ordinal)));
+        Add(g, "string-split", 2, 2, (e, a) => {
+            string s = RequireString(a[0], "string-split");
+            string sep = RequireString(a[1], "string-split");
+            if (sep.Length == 0) return LValOps.List(s.Select(c => (LVal)new LString(c.ToString())));
+            return LValOps.List(s.Split(sep).Select(p => (LVal)new LString(p)));
+        });
+        Add(g, "string-join", 1, 2, (e, a) => {
+            var items = RequireList(a[0], "string-join");
+            string sep = a.Length == 2 ? RequireString(a[1], "string-join") : "";
+            return new LString(string.Join(sep, items.Select(x => RequireString(x, "string-join"))));
+        });
+        Add(g, "string-upcase", 1, 1, (e, a) => new LString(RequireString(a[0], "string-upcase").ToUpperInvariant()));
+        Add(g, "string-downcase", 1, 1, (e, a) => new LString(RequireString(a[0], "string-downcase").ToLowerInvariant()));
+        Add(g, "string-trim", 1, 1, (e, a) => new LString(RequireString(a[0], "string-trim").Trim()));
+        Add(g, "string->list", 1, 1, (e, a) =>
+            LValOps.List(RequireString(a[0], "string->list").Select(c => (LVal)new LString(c.ToString()))));
+        Add(g, "list->string", 1, 1, (e, a) => {
+            var sb = new StringBuilder();
+            foreach (var x in RequireList(a[0], "list->string")) sb.Append(RequireString(x, "list->string"));
+            return new LString(sb.ToString());
+        });
+        Add(g, "string->number", 1, 1, (e, a) => {
+            string s = RequireString(a[0], "string->number").Trim();
+            if (long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long iv)) return new LInt(iv);
+            if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv)) return new LFloat(dv);
+            return LBool.False;
+        });
+        Add(g, "number->string", 1, 1, (e, a) => new LString(ToDisplay(a[0])));
+        Add(g, "symbol->string", 1, 1, (e, a) => a[0] is LSym s ? new LString(s.Name) : throw new LispException("symbol->string expects a symbol"));
+        Add(g, "string->symbol", 1, 1, (e, a) => new LSym(RequireString(a[0], "string->symbol")));
+
+        // ---- conversions
+        Add(g, "to-string", 1, 1, (e, a) => new LString(ToDisplay(a[0])));
+        Add(g, "int", 1, 1, (e, a) => new LInt(LValOps.ToLong(a[0])));
+        Add(g, "float", 1, 1, (e, a) => new LFloat(LValOps.ToDouble(a[0])));
+        Add(g, "bool", 1, 1, (e, a) => LBool.Of(LValOps.IsTruthy(a[0])));
+
+        // ---- output / errors
+        Add(g, "print", 0, -1, (e, a) => {
+            var sb = new StringBuilder();
+            foreach (var x in a) sb.Append(ToDisplay(x));
+            e.WriteLog(sb.ToString());
+            return LNil.Instance;
+        });
+        Add(g, "display", 1, 1, (e, a) => {
+            e.WriteLog(ToDisplay(a[0]));
+            return LNil.Instance;
+        });
+        Add(g, "newline", 0, 0, (e, a) => {
+            e.WriteLog("\n");
+            return LNil.Instance;
+        });
+        Add(g, "error", 1, -1, (e, a) => {
+            var sb = new StringBuilder();
+            foreach (var x in a) {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(ToDisplay(x));
+            }
+            throw new LispException(sb.ToString());
+        });
+        Add(g, "assert", 1, 2, (e, a) => {
+            if (LValOps.IsTruthy(a[0])) return LNil.Instance;
+            string msg = a.Length == 2 ? ToDisplay(a[1]) : "assertion failed";
+            throw new LispException(msg);
+        });
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private static void Add(LispEnv g, string name, int min, int max, LispBuiltinFn fn) =>
+        g.Define(name, new LBuiltin(name, min, max, fn));
+
+    private static long RequireInt(LVal v, string who) =>
+        v is LInt i ? i.Value : throw new LispException($"{who} expects an integer, got {v.Print(true)}");
+
+    private static string RequireString(LVal v, string who) =>
+        v is LString s ? s.Value : throw new LispException($"{who} expects a string, got {v.Print(true)}");
+
+    private static LVal[] RequireList(LVal v, string who) {
+        if (v is LNil) return Array.Empty<LVal>();
+        if (LValOps.TryToArray(v, out var items)) return items;
+        throw new LispException($"{who} expects a list, got {v.Print(true)}");
+    }
+
+    private static LVal Nth(LVal[] items, int index) {
+        if (index < 0 || index >= items.Length) throw new LispException($"index {index} out of range");
+        return items[index];
+    }
+
+    private static int NumericCompare(LVal a, LVal b) {
+        if (a is LString sa) {
+            if (b is not LString sb) throw new LispException($"cannot compare a string with {b.Print(true)}");
+            return string.CompareOrdinal(sa.Value, sb.Value);
+        }
+        return LValOps.ToDouble(a).CompareTo(LValOps.ToDouble(b));
+    }
+
+    private static bool ChainCompare(LVal[] args, Func<LVal, LVal, bool> cmp) {
+        if (args.Length == 1) return true;
+        for (int i = 0; i + 1 < args.Length; i++) {
+            if (!cmp(args[i], args[i + 1])) return false;
+        }
+        return true;
+    }
+
+    public static string ToDisplay(LVal v) {
+        switch (v) {
+            case LString s: return s.Value;
+            case LNil: return "()";
+            default: return v.Print(false);
+        }
+    }
+}

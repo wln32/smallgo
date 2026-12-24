@@ -1,0 +1,83 @@
+using SmallGo.Diagnostics;
+
+namespace SmallGo.Syntax;
+
+public enum TokenKind {
+    EOF = 0,
+
+    Identifier,
+    Int,
+    Float,
+    String,
+
+    /// <summary>Raw source text of the Lisp form that follows the <c>comptime</c> keyword.</summary>
+    LispForm,
+
+    // keywords
+    Class,
+    Func,
+    If,
+    Else,
+    For,
+    Return,
+    Var,
+    Const,
+    Break,
+    Continue,
+    Nil,
+    True,
+    False,
+    Comptime,
+    Public,
+    Private,
+
+    // punctuation
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Comma,
+    Dot,
+    Semi,
+    Colon,
+
+    // assignment
+    Assign,       // =
+    Define,       // :=
+    PlusAssign,   // +=
+    MinusAssign,  // -=
+    StarAssign,   // *=
+    SlashAssign,  // /=
+    PlusPlus,     // ++
+    MinusMinus,   // --
+
+    // operators
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    EqEq,
+    NotEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    AndAnd,
+    OrOr,
+    Bang,
+}
+
+public readonly struct Token {
+    public readonly TokenKind Kind;
+    public readonly string Text;
+    public readonly SourcePos Pos;
+
+    public Token(TokenKind kind, string text, SourcePos pos) {
+        Kind = kind;
+        Text = text;
+        Pos = pos;
+    }
+
+    public override string ToString() => $"{Kind}({Text})";
+}
