@@ -1,0 +1,38 @@
+{
+  "name": "smallgo",
+  "displayName": "SmallGo",
+  "description": "SmallGo language support (diagnostics, hover, go-to-definition, outline)",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:smallgo"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "smallgo",
+        "aliases": [
+          "SmallGo",
+          "smallgo"
+        ],
+        "extensions": [
+          ".sg"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "smallgo",
+        "scopeName": "source.smallgo",
+        "path": "./smallgo.tmLanguage.json"
+      }
+    ]
+  }
+}

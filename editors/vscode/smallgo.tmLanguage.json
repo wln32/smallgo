@@ -1,0 +1,42 @@
+﻿{
+  "name": "SmallGo",
+  "scopeName": "source.smallgo",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.smallgo", "match": "//.*$" },
+        { "name": "comment.block.smallgo", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        { "name": "string.quoted.double.smallgo", "begin": "\"", "end": "\"", "patterns": [ { "name": "constant.character.escape.smallgo", "match": "\\\\." } ] },
+        { "name": "string.quoted.other.smallgo", "begin": "`", "end": "`" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.smallgo", "match": "\\b(0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9]+)?)\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.smallgo", "match": "\\b(if|else|for|range|return|break|continue)\\b" },
+        { "name": "keyword.declaration.smallgo", "match": "\\b(class|func|var|const|public|private|where|comptime)\\b" },
+        { "name": "keyword.operator.smallgo", "match": "\\b(nil|true|false)\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        { "name": "support.type.smallgo", "match": "\\b(int64|float64|bool|string|List|Map|Nullable|Tuple)\\b" }
+      ]
+    }
+  }
+}

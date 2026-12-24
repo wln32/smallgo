@@ -25,7 +25,8 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 75 个用例
+.\tests\run-tests.ps1                      # 75 个编译器用例
+.\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 ```
 
 CLI：
@@ -39,6 +40,7 @@ smallgo types  <files...>                打印 AST + 每个表达式的解析�
 smallgo symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 smallgo tokens <file>                    打印 token 流
 smallgo lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
+smallgo lsp                              语言服务器（stdin/stdout，给编辑器用）
 smallgo version | help
 
 选项：
@@ -587,6 +589,12 @@ Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
 Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）+ 符号表
 Compiler/Semantics/SymbolTable.cs    Symbol / NameOccurrence（编辑器用）
 Compiler/Semantics/SymbolPrinter.cs  smallgo symbols 的输出
+Compiler/Compilation.cs             Driver.Compile 的结果（诊断 + 两份 AST + CheckResult）
+Compiler/Lsp/JsonRpc.cs             LSP 传输层（Content-Length 帧）+ JSON 小工具
+Compiler/Lsp/LineIndex.cs           位置换算（LSP 0 基 ↔ 内部 1 基）
+Compiler/Lsp/DocumentStore.cs       工作区扫描 + 打开的缓冲区
+Compiler/Lsp/LspServer.cs           语言服务器：生命周期、文档同步、诊断、hover/定义/大纲
+editors/vscode/                     零依赖的最小 VS Code 客户端 + 语法高亮
 Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
 Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
 Compiler/Runtime/Interpreter.cs     解释器
@@ -635,29 +643,50 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ---
 
-## 编辑器支持（LSP）准备
+## 语言服务器（LSP）
 
-LSP 需要的三块基础设施已经就位，都做了 golden 测试：
+`smallgo lsp` 就是一个 LSP 服务器（stdin/stdout，`Content-Length` 帧），零第三方依赖：
 
-| 能力 | 现状 | 怎么用 |
-|---|---|---|
-| **诊断** | `DiagnosticBag` 带位置、按位置排序；一个文件里**多个错误一次报完** | 直接映射成 `publishDiagnostics` |
-| **hover / 类型** | `CheckResult.Types`：每个表达式节点 → 它的 `SgType` | `smallgo types` 就是原型 |
-| **符号表** | `CheckResult.Symbols` + `CheckResult.Names`（每次出现都带**精确的标识符位置**和指向的符号），`OccurrenceAt(pos)` | 定义跳转 / 查找引用 / 重命名 / 局部补全 |
-| **两份 AST** | 解析结果**不被展开**（Driver 先克隆再展开） | 编辑器看未展开（每一行都还在），编译器看展开后的（死分支已删） |
-| **错误恢复** | `ErrorStmt` / `ErrorExpr` 占位节点 + 语句级/声明级同步 | 半截代码也能出类型和补全 |
+```powershell
+.\bin\Debug\net10.0\smallgo.exe lsp        # 编辑器启动它，而不是人手动跑
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，30 条断言
+```
 
-细节：
+**支持的能力（Stage 1）**：
 
-- **名字出现（`NameOccurrence`）** 是扁平列表，不依赖 AST 遍历：光标位置直接查到符号，
-  而且给了长度（rename 可以直接替换那一段），这对 `p.Sum()` 这种成员访问尤其重要
-  （成员名不是 AST 节点，只有位置）。
-- **单态化实例共享模板的符号**：`Box[int64].Get` 和 `Box[string].Get` 指向同一个 `Method Get` 符号，
-  引用数会把所有实例化里的调用合并计数（同一位置去重）。
-- **错误恢复后流水线继续走**：解析有错时不再提前退出，comptime 展开和类型检查照样跑，
-  所以一次能得到"语法错误 + 类型错误"的全量列表。
-- 还没做（下一步 LSP 时才需要）：`comptime` 失败时的降级策略（现在是报错并跳过该处）、
-  实例化的相关位置信息（`Diagnostic.Context` 目前是字符串）、JSON-RPC 传输层。
+| 能力 | 说明 |
+|---|---|
+| **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。一条诊断的 range 会尽量覆盖那个标识符（靠符号表的名字出现位置） |
+| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown） |
+| **跳转定义** | F12，可跨文件跳（`uri` + range） |
+| **文档大纲** | class → 字段/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |
+| **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
+
+**用法**（VS Code）：`editors/vscode/` 里有一个零依赖的最小客户端（手写 JSON-RPC + 语法高亮），
+把它拷到 `%USERPROFILE%\.vscode\extensions\smallgo-0.1.0\` 再重启 VS Code 即可；
+默认从工作区里找 `bin/Debug/net10.0/smallgo.exe`，也可以在设置里用 `smallgo.path` 指定。
+
+设计要点：
+
+- **编译一次拿全部**：`Driver.Compile(内存里的源码) → Compilation{ 诊断, 未展开 AST, 展开后 AST, CheckResult }`。
+  CLI 和 LSP 走的是**同一条**编译路径（`Driver.CompileAndRun` 只是它的薄包装），所以编辑器看到的东西
+  和编译结果不会不一致。
+- **每次改动全量重编**：SmallGo 文件很小（毫秒级）；而且 `CheckResult.Types` 是按节点身份建的字典，
+  节点是每次解析新造的，所以"从头编译"才是自然模型，不做增量。
+- **stdout 只跑协议**：服务器用 `CompileOptions.Silent()`（`Out`/`Err` 都是 `TextWriter.Null`），
+  程序的 `print` 和 `--dump-*` 永远不会污染 JSON-RPC 流。
+- **服务端不会崩**：未知 method 回 `-32601`（通知则忽略）；任何 handler 异常回 `-32603` 并记到 stderr；
+  编译异常也只是标记"没有编译结果"，继续服务。
+- **位置换算**：LSP 是 0 基、我们内部是 1 基 + 0 基 offset，`LineIndex` 用一个按行起点索引做换算；
+  **列号都是 UTF-16 code unit**，所以不需要任何编码转换。
+- **工作区**：`initialize` 的 `rootUri` → 递归扫 `*.sg`（跳过 `bin/obj/.git/.vs`），
+  加上打开过的文档，合成"一个程序"（SmallGo 没有包，所有文件就是一个程序）。
+- **脚本化测试**：`tests/test-lsp.ps1` 把一整段会话写进文件，用 `Content-Length` 帧喂给服务器，
+  再解析 stdout 的每条消息做断言（`tests/lsp/main.sg` 是夹具）。注意这里用**文件重定向**而不是管道：
+  客户端"先写完整个会话再读回复"会在服务端输出填满管道时死锁。
+
+**还没做（Stage 2/3）**：`completion`、`references`、`rename`、`foldingRange`、`semanticTokens`；
+`comptime` 失败时的降级（现在是报错并跳过那处）、`Diagnostic.Context` 结构化（`relatedInformation`）。
 
 ---
 
