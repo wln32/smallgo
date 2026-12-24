@@ -679,6 +679,39 @@ public sealed class Checker {
                 break;
             }
 
+            case ForRangeStmt r: {
+                var subjectType = CheckExpr(r.Subject);
+                SgType keyType = SgType.Error;
+                SgType valueType = SgType.Error;
+                if (subjectType.Kind == TypeKind.List) {
+                    keyType = SgType.Int;
+                    valueType = subjectType.ElemType!;
+                } else if (subjectType.Kind == TypeKind.Map) {
+                    keyType = subjectType.KeyType!;
+                    valueType = subjectType.ElemType!;
+                } else if (subjectType.Kind != TypeKind.Error) {
+                    Error(r.Pos, $"cannot range over {subjectType.Display} (only List[T] and Map[K, V] can be ranged over)");
+                }
+
+                var saved = _scope;
+                _scope = new Scope(saved);
+                if (r.KeyName != null && r.KeyName != "_") {
+                    if (!_scope.Define(r.KeyName, keyType, isConst: false)) {
+                        Error(r.Pos, $"'{r.KeyName}' is already declared in this block");
+                    }
+                }
+                if (r.ValueName != null && r.ValueName != "_") {
+                    if (!_scope.Define(r.ValueName, valueType, isConst: false)) {
+                        Error(r.Pos, $"'{r.ValueName}' is already declared in this block");
+                    }
+                }
+                _loopDepth++;
+                CheckStmt(r.Body);
+                _loopDepth--;
+                _scope = saved;
+                break;
+            }
+
             case ReturnStmt r: {
                 var fn = _currentFunction;
                 if (fn == null) {

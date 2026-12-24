@@ -99,6 +99,16 @@ public static class AstPrinter {
                 sb.AppendLine($"{pad}for{(f.Cond == null ? "" : " " + ExprText(f.Cond, types))}");
                 PrintBlock(sb, f.Body, types, depth + 1);
                 break;
+            case ForRangeStmt fr: {
+                string head = fr.KeyName == null
+                    ? "for range "
+                    : fr.ValueName == null
+                        ? $"for {fr.KeyName} := range "
+                        : $"for {fr.KeyName}, {fr.ValueName} := range ";
+                sb.AppendLine($"{pad}{head}{ExprText(fr.Subject, types)}");
+                PrintBlock(sb, fr.Body, types, depth + 1);
+                break;
+            }
             case ReturnStmt r:
                 sb.AppendLine($"{pad}return{(r.Value == null ? "" : " " + ExprText(r.Value, types))}");
                 break;

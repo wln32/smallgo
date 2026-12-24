@@ -31,6 +31,7 @@ public enum TokenKind {
     Public,
     Private,
     Where,
+    Range,
 
     // punctuation
     LParen,

@@ -177,6 +177,11 @@ public sealed class Interpreter {
                 break;
             }
 
+            case ForRangeStmt range: {
+                ExecForRange(range, env);
+                break;
+            }
+
             case ReturnStmt r:
                 throw new ReturnSignal(r.Value == null ? SgValue.Nil : Eval(r.Value, env));
 
@@ -189,6 +194,46 @@ public sealed class Interpreter {
             default:
                 throw new SgRuntimeError(stmt.Pos, "internal error: cannot execute this statement");
         }
+    }
+
+    private void ExecForRange(ForRangeStmt range, Env env) {
+        var subject = Eval(range.Subject, env);
+        var loopEnv = new Env(env);
+
+        if (subject.Kind == SgKind.List) {
+            var items = subject.ListValue!;
+            int count = items.Count; // the length is captured once, like Go's range over a slice
+            for (int i = 0; i < count; i++) {
+                if (range.KeyName is not null and not "_") loopEnv.Define(range.KeyName, SgValue.Int(i));
+                if (range.ValueName is not null and not "_") loopEnv.Define(range.ValueName, items[i]);
+                if (!RunRangeBody(range.Body, loopEnv)) break;
+            }
+            return;
+        }
+
+        if (subject.Kind == SgKind.Map) {
+            var map = subject.MapValue!;
+            foreach (var key in SgValue.SortedKeys(map)) {
+                if (range.KeyName is not null and not "_") loopEnv.Define(range.KeyName, key.ToValue());
+                if (range.ValueName is not null and not "_") loopEnv.Define(range.ValueName, map[key]);
+                if (!RunRangeBody(range.Body, loopEnv)) break;
+            }
+            return;
+        }
+
+        // a nil List or Map has nothing to iterate over
+    }
+
+    /// <summary>Runs one iteration; false means the loop was broken out of.</summary>
+    private bool RunRangeBody(BlockStmt body, Env env) {
+        try {
+            ExecBlock(body, env);
+        } catch (BreakSignal) {
+            return false;
+        } catch (ContinueSignal) {
+            // continue with the next element
+        }
+        return true;
     }
 
     private void AssignTo(Expr target, SgValue value, Env env) {

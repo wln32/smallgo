@@ -1,0 +1,6 @@
+public func main() {
+    n := 5
+    for _, v := range n {
+        println(v)
+    }
+}

@@ -1,0 +1,7 @@
+public func main() {
+    s := "abc"
+    // strings have no rune/char type in SmallGo v1, so they cannot be ranged over
+    for i, c := range s {
+        println(str(i) + c)
+    }
+}

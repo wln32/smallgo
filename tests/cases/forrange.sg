@@ -1,0 +1,117 @@
+// 'for ... range' over List[T] (index, element) and Map[K, V] (key, value, sorted key order)
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+public func main() {
+    // index and element
+    xs := List[int64]{10, 20, 30}
+    sum := 0
+    for i, v := range xs {
+        sum += i * v
+    }
+    println(sum)                       // 0*10 + 1*20 + 2*30 = 80
+
+    // index only
+    for i := range xs {
+        print(i)
+    }
+    println("")
+
+    // value only: '_' discards the index
+    for _, v := range xs {
+        print(v)
+        print(" ")
+    }
+    println("")
+
+    // discard both
+    n := 0
+    for range xs {
+        n++
+    }
+    println(n)
+
+    // elements of a class type
+    points := List[Point]{Point{x: 1, y: 2}, Point{x: 3, y: 4}}
+    for i, p := range points {
+        println(str(i) + ":" + str(p.x + p.y))
+    }
+
+    // break and continue work as usual
+    total := 0
+    for _, v := range (List[int64]{1, 2, 3, 4, 5}) {
+        if v == 2 {
+            continue
+        }
+        if v == 5 {
+            break
+        }
+        total += v
+    }
+    println(total)                     // 1 + 3 + 4
+
+    // nested ranges
+    pairs := 0
+    for _, a := range (List[int64]{1, 2}) {
+        for _, b := range (List[int64]{10, 20, 30}) {
+            pairs += 1
+        }
+    }
+    println(pairs)
+
+    // maps: key and value in sorted key order (deterministic)
+    m := Map[string, int64]{"b": 2, "a": 1, "c": 3}
+    for k, v := range m {
+        println(k + "=" + str(v))
+    }
+    keys := ""
+    for k := range m {
+        keys += k
+    }
+    println(keys)
+    values := 0
+    for _, v := range m {
+        values += v
+    }
+    println(values)
+
+    // int keys iterate in ascending order
+    nums := Map[int64, string]{3: "three", 1: "one", 2: "two"}
+    for k, v := range nums {
+        println(str(k) + v)
+    }
+
+    // the length is captured once: appending inside the loop does not run away
+    grow := List[int64]{1, 2}
+    seen := 0
+    for range grow {
+        seen++
+        if seen < 5 {
+            grow = append(grow, 0)
+        }
+    }
+    println(seen)
+    println(len(grow))
+
+    // ranging over an empty or nil container executes zero times
+    var empty List[int64]
+    for _, v := range empty {
+        println("never " + str(v))
+    }
+    var emptyMap Map[string, int64]
+    for k, v := range emptyMap {
+        println("never " + k + str(v))
+    }
+    println("empty loops done")
+
+    // nested containers
+    grid := List[List[int64]]{List[int64]{1, 2}, List[int64]{3}}
+    for i, row := range grid {
+        for j, cell := range row {
+            println(str(i) + "," + str(j) + "=" + str(cell))
+        }
+    }
+}

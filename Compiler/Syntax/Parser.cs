@@ -385,9 +385,25 @@ public sealed class Parser {
         return new IfStmt(pos, cond, then, @else);
     }
 
-    /// <summary>Parses an if/for header expression: class literals must be parenthesized here.</summary>
-    private Expr ParseCondition() {
+    /// <summary>
+    /// Parses the tail of a <c>for ... range</c> statement: the subject expression and the body.
+    /// The subject is parsed in a no-composite-literal context, so <c>for range xs {</c> works.
+    /// </summary>
+    private ForRangeStmt ParseForRange(SourcePos pos, string? keyName, string? valueName) {
         bool saved = _noLiteral;
+        _noLiteral = true;
+        Expr subject;
+        try {
+            subject = ParseExpr();
+        } finally {
+            _noLiteral = saved;
+        }
+        var body = ParseBlock();
+        return new ForRangeStmt(pos, keyName, valueName, subject, body);
+    }
+
+    /// <summary>Parses an if/for header expression: class literals must be parenthesized here.</summary>
+    private Expr ParseCondition() {        bool saved = _noLiteral;
         _noLiteral = true;
         try {
             return ParseExpr();
@@ -396,9 +412,31 @@ public sealed class Parser {
         }
     }
 
-    private ForStmt ParseFor() {
+    private Stmt ParseFor() {
         var pos = Current.Pos;
         Expect(TokenKind.For, "'for'");
+
+        // 'for ... range xs { }': three shapes, decided by a short lookahead
+        if (Check(TokenKind.Range)) {
+            Advance();
+            return ParseForRange(pos, null, null);
+        }
+        if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Define && Peek(2).Kind == TokenKind.Range) {
+            string keyName = Advance().Text;
+            Advance(); // ':='
+            Advance(); // 'range'
+            return ParseForRange(pos, keyName, null);
+        }
+        if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Comma &&
+            Peek(2).Kind == TokenKind.Identifier && Peek(3).Kind == TokenKind.Define &&
+            Peek(4).Kind == TokenKind.Range) {
+            string keyName = Advance().Text;
+            Advance(); // ','
+            string valueName = Advance().Text;
+            Advance(); // ':='
+            Advance(); // 'range'
+            return ParseForRange(pos, keyName, valueName);
+        }
 
         if (Check(TokenKind.LBrace)) {
             var body = ParseBlock();

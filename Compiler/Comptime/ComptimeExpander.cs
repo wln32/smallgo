@@ -322,6 +322,11 @@ public sealed class ComptimeExpander {
                 if (r.Value != null) r.Value = RewriteExpr(r.Value);
                 return new List<Stmt> { r };
 
+            case ForRangeStmt fr:
+                fr.Subject = RewriteExpr(fr.Subject);
+                fr.Body.Stmts = ExpandStmts(fr.Body.Stmts);
+                return new List<Stmt> { fr };
+
             default:
                 return new List<Stmt> { stmt };
         }

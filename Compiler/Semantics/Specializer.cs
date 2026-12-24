@@ -68,6 +68,8 @@ internal sealed class Specializer {
                     Block(f.Body));
             case ReturnStmt r:
                 return new ReturnStmt(r.Pos, r.Value == null ? null : ExprCopy(r.Value));
+            case ForRangeStmt fr:
+                return new ForRangeStmt(fr.Pos, fr.KeyName, fr.ValueName, ExprCopy(fr.Subject), Block(fr.Body));
             case BreakStmt br:
                 return new BreakStmt(br.Pos);
             case ContinueStmt c:

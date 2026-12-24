@@ -258,6 +258,25 @@ public sealed class ForStmt : Stmt {
     }
 }
 
+/// <summary>
+/// <c>for i, v := range xs { }</c> over a <c>List[T]</c> (index, element) or a <c>Map[K, V]</c>
+/// (key, value, in sorted key order). <see cref="KeyName"/> is null for <c>for range xs { }</c>;
+/// <see cref="ValueName"/> is null for the one-variable form. A name of <c>_</c> discards it.
+/// </summary>
+public sealed class ForRangeStmt : Stmt {
+    public string? KeyName { get; }
+    public string? ValueName { get; }
+    public Expr Subject { get; set; }
+    public BlockStmt Body { get; }
+
+    public ForRangeStmt(SourcePos pos, string? keyName, string? valueName, Expr subject, BlockStmt body) : base(pos) {
+        KeyName = keyName;
+        ValueName = valueName;
+        Subject = subject;
+        Body = body;
+    }
+}
+
 public sealed class ReturnStmt : Stmt {
     public Expr? Value { get; set; }
 
