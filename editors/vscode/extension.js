@@ -72,7 +72,9 @@ class Server {
 
     dispatch(message) {
         if (message.id !== undefined && this.pending.has(message.id)) {
-            this.pending.get(message.id)(message.result === undefined ? null : message.result);
+            // the second argument carries a protocol error (e.g. "that name is reserved"), which
+            // a request handler may want to report to the user
+            this.pending.get(message.id)(message.result === undefined ? null : message.result, message.error || null);
             this.pending.delete(message.id);
             return;
         }
@@ -195,6 +197,10 @@ function startServer(context, documentHint) {
             textDocument: {
                 hover: { contentFormat: ['markdown'] },
                 documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+                completion: { completionItem: { snippetSupport: false } },
+                references: {},
+                rename: { prepareSupport: true },
+                foldingRange: { lineFoldingOnly: true },
             },
         },
     }).then(() => {
@@ -306,6 +312,79 @@ function activate(context) {
                     toRange(node.selectionRange),
                     (node.children || []).map(convert));
                 return result.map(convert);
+            },
+        }));
+
+        context.subscriptions.push(vscode.languages.registerCompletionItemProvider('smallgo', {
+            async provideCompletionItems(document, position) {
+                if (!server) return [];
+                const result = await server.request('textDocument/completion', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                });
+                if (!result || !result.items) return [];
+                // the server sends complete items (label, kind, detail): nothing to resolve later
+                return result.items.map((item) => {
+                    const completion = new vscode.CompletionItem(item.label, item.kind);
+                    if (item.detail) completion.detail = item.detail;
+                    return completion;
+                });
+            },
+        }, '.', '?'));
+
+        context.subscriptions.push(vscode.languages.registerReferenceProvider('smallgo', {
+            async provideReferences(document, position, context) {
+                if (!server) return [];
+                const result = await server.request('textDocument/references', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                    context: { includeDeclaration: context.includeDeclaration },
+                });
+                if (!Array.isArray(result)) return [];
+                return result.map((location) => new vscode.Location(toUri(location.uri), toRange(location.range)));
+            },
+        }));
+
+        context.subscriptions.push(vscode.languages.registerRenameProvider('smallgo', {
+            async prepareRename(document, position) {
+                if (!server) return null;
+                const result = await server.request('textDocument/prepareRename', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                });
+                if (!result || !result.range) return null;
+                return { range: toRange(result.range), placeholder: result.placeholder || '' };
+            },
+            async provideRenameEdits(document, position, newName) {
+                if (!server) return null;
+                const [result, error] = await server.request('textDocument/rename', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                    newName,
+                });
+                if (!result || !result.changes) {
+                    if (error && error.message) vscode.window.showErrorMessage(`SmallGo: ${error.message}`);
+                    return null;
+                }
+                const edit = new vscode.WorkspaceEdit();
+                for (const [uri, edits] of Object.entries(result.changes)) {
+                    for (const one of edits) edit.replace(toUri(uri), toRange(one.range), one.newText);
+                }
+                return edit;
+            },
+        }));
+
+        context.subscriptions.push(vscode.languages.registerFoldingRangeProvider('smallgo', {
+            async provideFoldingRanges(document) {
+                if (!server) return [];
+                const result = await server.request('textDocument/foldingRange', {
+                    textDocument: { uri: document.uri.toString() },
+                });
+                if (!Array.isArray(result)) return [];
+                return result.map((range) => new vscode.FoldingRange(
+                    range.startLine,
+                    range.endLine,
+                    range.kind === 'comment' ? vscode.FoldingRangeKind.Comment : vscode.FoldingRangeKind.Region));
             },
         }));
 

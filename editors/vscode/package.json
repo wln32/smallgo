@@ -2,7 +2,7 @@
   "name": "smallgo",
   "publisher": "smallgo",
   "displayName": "SmallGo",
-  "description": "SmallGo language support: diagnostics, hover, go-to-definition, document symbols (via `smallgo lsp`)",
+  "description": "SmallGo language support: diagnostics, hover, go-to-definition, document symbols, completion, references, rename and folding (via `smallgo lsp`)",
   "version": "0.1.0",
   "license": "MIT",
   "engines": {
