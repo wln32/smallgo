@@ -698,6 +698,8 @@ public sealed class Parser {
             }
 
             case TokenKind.LParen: {
+                // '(int64, string){1, "a"}': a tuple type in parentheses used as a literal head
+                if (!_noLiteral && ParenFollowedByBrace()) return ParseCompositeLiteral();
                 Advance();
                 bool saved = _noLiteral;
                 _noLiteral = false;
@@ -748,6 +750,26 @@ public sealed class Parser {
                 if (depth == 0) {
                     return k + 1 < _tokens.Count && _tokens[k + 1].Kind == after;
                 }
+            } else if (kind == TokenKind.EOF) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Decides whether <c>(...) {</c> is a parenthesized tuple type followed by a literal body
+    /// (as in <c>(int64, string){1, "a"}</c>) rather than a grouped expression.
+    /// </summary>
+    private bool ParenFollowedByBrace() {
+        int depth = 0;
+        for (int k = _i; k < _tokens.Count; k++) {
+            var kind = _tokens[k].Kind;
+            if (kind == TokenKind.LParen) {
+                depth++;
+            } else if (kind == TokenKind.RParen) {
+                depth--;
+                if (depth == 0) return k + 1 < _tokens.Count && _tokens[k + 1].Kind == TokenKind.LBrace;
             } else if (kind == TokenKind.EOF) {
                 return false;
             }

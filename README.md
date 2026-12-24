@@ -1,7 +1,7 @@
 # SmallGo — 带编译期 Lisp 求值的 Go 子集编译器
 
 SmallGo 是一门 Go 风格的极小子集语言：4 个标量类型（`int64`、`float64`、`bool`、`string`）、`class`，
-以及三个内置泛型类型 `List[T]` / `Map[K, V]` / `Nullable[T]`；并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
+以及内置泛型类型 `List[T]` / `Map[K, V]` / `Nullable[T]` / `Tuple[...]`；并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
 
 亮点是 `if comptime (...)`：条件在编译期求值，**未被选中的分支会在类型检查之前被整段删除**，
 所以那段代码根本不需要合法、不需要类型正确、甚至可以引用不存在的类。
@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 65 个用例
+.\tests\run-tests.ps1                      # 72 个用例
 ```
 
 CLI：
@@ -81,6 +81,7 @@ smallgo types examples\config.sg      # 可以看到被删除的分支已经不�
 | `List[T]` | `nil` | 内置泛型列表，**引用语义**（见下节） |
 | `Map[K, V]` | `nil` | 内置泛型映射，**引用语义**；`K` 只能是 `int64` / `string` / `bool` |
 | `Nullable[T]` | `nil` | 内置可空类型（C# `Nullable<T>` 对齐）：**一个 `T` 或 nil**；`T` 只能是值类型 |
+| `Tuple[T1, T2, ...]` | — | 内置元组**值**（C# `ValueTuple` 对齐）：不可变、逐元素比较；元素名是装饰（见"多返回值与元组"） |
 
 - 没有隐式数值转换，`int64 + float64` 报错；转换必须显式：`int64(x)`、`float64(x)`（float→int 截断）。
 - `string(x)` 只在 `x` 已是 string 时可用；要把任意标量变字符串用内建 `str(x)`。
@@ -264,6 +265,54 @@ var sum Nullable[int64] = p?.a + p?.b   // 提升结果可以存下来
 
 提升是按**底层类型**做的，所以 `int64 + float64` 那条规矩不变：`p?.v + 1.5`（`v int64`）仍然报
 `invalid operation: Nullable[int64] + untyped float`。
+
+### 多返回值与元组（`Tuple`）
+
+`Tuple[T1, T2, ...]` 是内置**值类型**（C# `ValueTuple` 对齐）：不可变、按元素比较、可以存进变量/容器/字段。
+`(A, B)` 是 `Tuple[A, B]` 的类型语法糖。多返回值就是返回一个元组：
+
+```go
+func divmod(a int64, b int64) Tuple[int64, int64] {
+    return a / b, a % b                                 // 'return a, b' 就是构造元组
+}
+
+func stats(xs List[int64]) (sum int64, count int64) {   // ← 具名元组
+    ...
+    return total, len(xs)
+}
+
+q, r := divmod(17, 5)              // 解构（:= 定义新变量）
+q, r = divmod(23, 4)               // 解构（= 赋给已有变量）
+_, rem := divmod(10, 3)            // '_' 丢弃不要的那个
+
+t := stats(List[int64]{10, 20})
+println(t.sum)                     // 具名元素
+println(t.Item1)                   // 位置元素永远可用
+```
+
+**具名元组的设计（和 C# 完全一致）**：元素名只是**类型上的装饰**，不参与类型同一性。
+`Tuple[sum int64, count int64]` 和 `Tuple[int64, int64]` 是同一个类型，可以互相赋值；
+名字只决定你能不能写 `.sum`（位置写法 `Item1`/`Item2` 永远有效）。名字来自**声明处**的类型标注
+（返回类型、变量/参数/字段类型、字面量自己的类型）。
+
+| 写法 | 说明 |
+|---|---|
+| `Tuple[int64, string]` / `(int64, string)` | 匿名元组类型（两种写法等价） |
+| `(sum int64, count int64)` / `Tuple[sum int64, count int64]` | 具名元组类型（同上，名字是装饰） |
+| `Tuple[int64, string]{1, "a"}` | 位置字面量 |
+| `Tuple[n int64, s string]{n: 1, s: "a"}` | 具名字面量（按名字填） |
+| `t.Item2` / `t.sum` | 元素访问；具名时两种都行 |
+| `a, b := f()` / `a, b = f()` | 解构；`_` 丢弃 |
+
+约定与边界：
+
+- **元素名不能以 `ItemN` 命名**（会和位置访问冲突）：`Tuple[Item1 int64, b string]` 报错。
+- 元组是**值**：`Tuple[int64, string]{1, "a"} == Tuple[int64, string]{1, "a"}` → `true`（逐元素比较，
+  元素是 class 时按引用同一性）。元组不能是 `nil`，所以 `t == nil` 报错、`?.` 也不能用在元组上。
+- 元组**不能当 Map 键**（键只能是 `int64`/`string`/`bool`），也不能用 `<` 比较。
+- 至少 2 个元素（`Tuple[int64]` 报错）；`return a, b` 的元组类型来自**声明的返回类型**。
+- 还没有：无类型标注的元组字面量 `(1, 2)`（写 `Tuple[int64, int64]{1, 2}` 或 `return 1, 2`）、
+  把元组展开成实参表（`g(f())`）、解构到字段（`a.x, a.y = f()`）。
 
 ### 内建函数
 
@@ -575,7 +624,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`T: bound` / `where (...)` 约束与声明级条件编译、
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
-编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`，以及 41 个错误/诊断用例。
+编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、`Tuple` 与多返回值，以及 47 个错误/诊断用例。
 
 ---
 
@@ -604,6 +653,6 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 2. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
 3. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
-4. 语言扩展：`switch`、多返回值、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
+4. 语言扩展：`switch`、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
 5. `where` 也支持 `var`/`const`；声明级 `where` 连带丢弃同类的全部方法。
 6. 增量编译 / 缓存编译期结果（实例化缓存 key 已经是 `Box[int64]`，可以持久化）。
