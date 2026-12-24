@@ -98,6 +98,13 @@ public sealed class Parser {
                 program.Decls.Add(ParseValueDecl(start, isPublic, isConst: false));
             } else if (Check(TokenKind.Const)) {
                 program.Decls.Add(ParseValueDecl(start, isPublic, isConst: true));
+            } else if (Check(TokenKind.Comptime)) {
+                Advance();
+                if (!Check(TokenKind.LispForm)) {
+                    Fail(Current.Pos, "'comptime' must be followed by a lisp form, e.g. comptime (define (f x) x)");
+                }
+                var form = Advance();
+                program.Decls.Add(new TopLevelComptime(new ComptimeExpr(start, form.Text)));
             } else {
                 Fail(Current.Pos, $"expected 'class', 'func', 'var' or 'const', found {Describe(Current)}");
             }

@@ -1,0 +1,27 @@
+// top-level comptime forms are compile-time side effects: they extend the lisp
+// environment for the rest of the program (no dummy constant needed)
+
+comptime (begin
+    (define (kv k v) (format "~a=~a" k v))
+    (define (csv xs) (string-join xs ",")))
+
+public class Info {
+    public name string
+    public level int64
+}
+
+const Level = comptime (+ 2 3)
+const Config = comptime (csv (list (kv "name" "demo") (kv "level" Level)))
+const Computed = comptime (eval (list (quote *) Level 8))
+const Pairs = comptime (csv (map (lambda (f t) (format "~a:~a" f t))
+    (list (quote a) (quote b)) (list "1" "2")))
+const FieldTypes = comptime (csv (field-types "Info"))
+comptime (assert (= Computed 40) "Computed must be 40")
+
+public func main() {
+    println(Config)
+    println(Computed)
+    println(Pairs)
+    println(FieldTypes)
+    println(Info{name: "demo", level: Level}.level)
+}

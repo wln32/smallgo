@@ -163,9 +163,17 @@ public static class Builtins {
             }
             return LBool.False;
         });
-        Add(g, "map", 2, 2, (e, a) => {
-            var items = RequireList(a[1], "map");
-            return LValOps.List(items.Select(x => e.Apply(a[0], new[] { x })));
+        Add(g, "map", 2, -1, (e, a) => {
+            // (map f xs) or (map f xs ys ...) -- stops at the shortest list
+            var lists = a.Skip(1).Select(x => RequireList(x, "map")).ToArray();
+            int n = lists.Min(l => l.Length);
+            var result = new List<LVal>();
+            for (int i = 0; i < n; i++) {
+                var args = new LVal[lists.Length];
+                for (int k = 0; k < lists.Length; k++) args[k] = lists[k][i];
+                result.Add(e.Apply(a[0], args));
+            }
+            return LValOps.List(result);
         });
         Add(g, "filter", 2, 2, (e, a) => {
             var items = RequireList(a[1], "filter");

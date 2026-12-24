@@ -33,6 +33,12 @@ public sealed class ComptimeExpander {
 
     private void ExpandDecl(Decl decl) {
         switch (decl) {
+            case TopLevelComptime tc:
+                // a top-level comptime form is a compile-time side effect: usually a
+                // (define ...) that other comptime forms can then use
+                EvalLisp(tc.Form.Source, tc.Form.Pos);
+                break;
+
             case ValueDecl vd:
                 if (vd.Init != null) {
                     vd.Init = RewriteExpr(vd.Init);

@@ -88,8 +88,17 @@ public sealed class FuncDecl : Decl {
 
 // ------------------------------------------------- top-level var / const
 
-public sealed class ValueDecl : Decl {
-    public string Name { get; }
+/// <summary>A top-level <c>comptime ( ... )</c> declaration: a compile-time side effect
+/// (typically a <c>define</c> that extends the lisp environment for the whole program).</summary>
+public sealed class TopLevelComptime : Decl {
+    public ComptimeExpr Form { get; }
+
+    public TopLevelComptime(ComptimeExpr form) : base(form.Pos) {
+        Form = form;
+    }
+}
+
+public sealed class ValueDecl : Decl {    public string Name { get; }
     public string? TypeName { get; }
     public Expr? Init { get; set; }
     public bool IsPublic { get; }

@@ -1,0 +1,44 @@
+// SmallGo example: compile-time metaprogramming with the embedded lisp engine.
+
+public class BuildInfo {
+    public name string
+    public level int64
+}
+
+public func (b BuildInfo) Describe() string {
+    return b.name + " (level " + str(b.level) + ")"
+}
+
+// a top-level comptime form extends the lisp environment: we define a small
+// generator library once, and use it from several comptime expressions below
+comptime (begin
+    (define (kv k v) (format "~a=~a" k v))
+    (define (csv xs) (string-join xs ",")))
+
+const Level = comptime (+ 2 3)
+// format + csv: build a config string at compile time
+const Config = comptime (csv (list (kv "name" "demo") (kv "level" Level) (kv "v" 2)))
+// read + eval: build lisp data and run it
+const Computed = comptime (eval (list (quote *) Level 8))
+// reflection: derive a description from the class declaration itself
+const Shape = comptime (csv (map (lambda (f t) (format "~a:~a" f t))
+    (list (quote x) (quote y)) (list "a" "b")))
+const FieldSummary = comptime (csv (field-types "BuildInfo"))
+// a compile-time assertion guards the generated configuration
+comptime (assert (= Computed 40) "Computed must be 40")
+
+public func main() {
+    println(Config)
+    println(Computed)
+    println(Shape)
+    println(FieldSummary)
+
+    b := BuildInfo{name: "demo", level: Level}
+    println(b.Describe())
+
+    if comptime (and (= Computed 40) (> Level 4)) {
+        println("configuration looks right")
+    } else {
+        println("this branch is never compiled")
+    }
+}

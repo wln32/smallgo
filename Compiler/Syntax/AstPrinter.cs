@@ -20,6 +20,10 @@ public static class AstPrinter {
     private static void PrintDecl(StringBuilder sb, Decl decl, Dictionary<Node, SgType>? types, int depth) {
         string pad = Indent(depth);
         switch (decl) {
+            case TopLevelComptime tc:
+                sb.AppendLine($"{pad}comptime{tc.Form.Source}");
+                break;
+
             case ClassDecl cls:
                 sb.AppendLine($"{pad}{(cls.IsPublic ? "public " : "")}class {cls.Name}");
                 foreach (var f in cls.Fields) {

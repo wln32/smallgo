@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 30 个用例
+.\tests\run-tests.ps1                      # 31 个用例
 ```
 
 CLI：
@@ -191,6 +191,14 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 
 - `comptime` 后面**必须**跟一个 `(`，括号里的内容按 lisp 语法读取（`comptime` 与 `(` 之间可以有空白和注释）。
   Lisp 原文由词法器按括号配平抓取（正确处理 lisp 字符串与 `;` 注释），再交给 lisp reader。
+- `comptime (...)` 也可以**写在顶层**（不产生任何声明），用来给整个程序定义 lisp 帮手：
+
+  ```go
+  comptime (begin
+      (define (kv k v) (format "~a=~a" k v))
+      (define (csv xs) (string-join xs ",")))
+  const Config = comptime (csv (list (kv "name" "demo") (kv "level" 5)))
+  ```
 - lisp 的值类型：`nil()/bool/int64/float64/string/symbol/pair/closure/builtin`。
   只有前 5 种（`nil` 包含在内）能跨界回到 SmallGo；返回列表或函数会报
   `comptime expressions must produce int64, float64, string, bool or nil; got (1 2 3)`。
