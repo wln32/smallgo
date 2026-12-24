@@ -1,6 +1,6 @@
-# SmallGo — 带编译期 Lisp 求值的 Go 子集编译器
+# Knot — 带编译期 Lisp 求值的 Go 子集编译器
 
-SmallGo 是一门 Go 风格的极小子集语言：4 个标量类型（`int64`、`float64`、`bool`、`string`）、`class`，
+Knot 是一门 Go 风格的极小子集语言：4 个标量类型（`int64`、`float64`、`bool`、`string`）、`class`，
 以及内置泛型类型 `List[T]` / `Map[K, V]` / `Nullable[T]` / `Tuple[...]`；并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
 
 亮点是 `if comptime (...)`：条件在编译期求值，**未被选中的分支会在类型检查之前被整段删除**，
@@ -22,9 +22,9 @@ if comptime (class? "Debugger") {
 ## 快速开始
 
 ```powershell
-dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
-.\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
-.\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
+dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
+.\bin\Debug\net10.0\knot.exe run examples\hello.knot
+.\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
 .\tests\run-tests.ps1                      # 75 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 ```
@@ -32,16 +32,16 @@ dotnet build                               # 产物: bin\Debug\net10.0\smallgo.e
 CLI：
 
 ```
-smallgo run    <files...> [options]      编译并运行（需要 func main()）
-smallgo check  <files...> [options]      只编译
-smallgo ast    <files...>                打印 comptime 展开后的 AST
-smallgo parse-ast <files...>             打印刚解析出来的 AST（什么都没展开）
-smallgo types  <files...>                打印 AST + 每个表达式的解析类型
-smallgo symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
-smallgo tokens <file>                    打印 token 流
-smallgo lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
-smallgo lsp                              语言服务器（stdin/stdout，给编辑器用）
-smallgo version | help
+knot run    <files...> [options]      编译并运行（需要 func main()）
+knot check  <files...> [options]      只编译
+knot ast    <files...>                打印 comptime 展开后的 AST
+knot parse-ast <files...>             打印刚解析出来的 AST（什么都没展开）
+knot types  <files...>                打印 AST + 每个表达式的解析类型
+knot symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
+knot tokens <file>                    打印 token 流
+knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
+knot lsp                              语言服务器（stdin/stdout，给编辑器用）
+knot version | help
 
 选项：
   --dump-ast / --dump-parse-ast / --dump-types / --dump-symbols / --dump-tokens
@@ -54,9 +54,9 @@ smallgo version | help
 示例：
 
 ```powershell
-smallgo lisp "(string-append \"a\" (number->string (* 3 4)))"   # "a12"
-smallgo lisp --program examples\comptime.sg "(fields \"Config\")" # ("name" "level")
-smallgo types examples\config.sg      # 可以看到被删除的分支已经不在 AST 里
+knot lisp "(string-append \"a\" (number->string (* 3 4)))"   # "a12"
+knot lisp --program examples\comptime.knot "(fields \"Config\")" # ("name" "level")
+knot types examples\config.knot      # 可以看到被删除的分支已经不在 AST 里
 ```
 
 ---
@@ -359,7 +359,7 @@ First[int64](List[int64]{1, 2}, 0)    // 调用泛型函数必须显式写 [int6
   没有约束时，错误出现在构造函数体里，并带上实例上下文：
 
   ```
-  stack.sg:8:20: error: invalid operation: Point + Point
+  stack.knot:8:20: error: invalid operation: Point + Point
     in instantiation Box[Point].Sum
   ```
 - **实例上限 200**，超过就报错（防止组合爆炸）。
@@ -380,7 +380,7 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
 ```
 
 - **`T: bound`**：`bound` 是一个 **lisp 过程的**名字，编译器用该类型参数的具体类型名调它一次，结果必须是 `#t`。
-  所以 `numeric?` / `hashable?` 这类谓词在 SmallGo 里可以原样写（`?` 是合法标识符字符）。
+  所以 `numeric?` / `hashable?` 这类谓词在 Knot 里可以原样写（`?` 是合法标识符字符）。
 - **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
   复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
 - 两者是 AND 关系；`where` 写在 `[T]` 与 `{` 之间（class）或返回类型之后（func）。
@@ -407,7 +407,7 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
 ```go
 class Feature where (class? "Box") { ... }     // Box 存在则保留
 public const Level = comptime (* 2 3)
-class HighLevel where (> Level 5) { ... }      // 也可以用 SmallGo 常量决定
+class HighLevel where (> Level 5) { ... }      // 也可以用 Knot 常量决定
 class Missing where (class? "Nope") { ... }    // 被丢掉（连带里面的错误也不会报）
 
 if comptime (class? "Missing") {               // false —— 这段不会被编译
@@ -451,7 +451,7 @@ if comptime (cond ((= N 5) #t) (else #f)) {
   const Config = comptime (csv (list (kv "name" "demo") (kv "level" 5)))
   ```
 - lisp 的值类型：`nil()/bool/int64/float64/string/symbol/pair/closure/builtin`。
-  只有前 5 种（`nil` 包含在内）能跨界回到 SmallGo；返回列表或函数会报
+  只有前 5 种（`nil` 包含在内）能跨界回到 Knot；返回列表或函数会报
   `comptime expressions must produce int64, float64, string, bool or nil; got (1 2 3)`。
   要传出去就先 `string-join` / `format` 压成字符串。
 - `if comptime` 的条件必须是 `#t` 或 `#f`；展开器把整个 `if` 替换成被选中的分支（`else if` 链逐个处理），
@@ -479,7 +479,7 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 
 - 展开阶段在 **parser 之后、类型检查之前**，单遍按"文件顺序 → 顶层声明顺序 → 声明内前序"执行。
 - 每遇到一个 `const`（顶层或函数内），如果它的初值能折叠成常量，就把值注入 lisp 全局环境，
-  因此**后声明的 comptime 可以看见前面声明的 SmallGo 常量**：
+  因此**后声明的 comptime 可以看见前面声明的 Knot 常量**：
 
   ```go
   const N = comptime (+ 2 3)
@@ -588,7 +588,7 @@ Compiler/Semantics/Types.cs         SgType
 Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
 Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）+ 符号表
 Compiler/Semantics/SymbolTable.cs    Symbol / NameOccurrence（编辑器用）
-Compiler/Semantics/SymbolPrinter.cs  smallgo symbols 的输出
+Compiler/Semantics/SymbolPrinter.cs  knot symbols 的输出
 Compiler/Compilation.cs             Driver.Compile 的结果（诊断 + 两份 AST + CheckResult）
 Compiler/Lsp/JsonRpc.cs             LSP 传输层（Content-Length 帧）+ JSON 小工具
 Compiler/Lsp/LineIndex.cs           位置换算（LSP 0 基 ↔ 内部 1 基）
@@ -607,8 +607,8 @@ examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
 ### 几个关键设计
 
 1. **AST ↔ Lisp 的桥是单向 + 常量折叠**
-   - Lisp → SmallGo：`comptime` 结果只能是 5 种标量值，直接替换成字面量 AST 节点（保留原 SourcePos，报错可定位）。
-   - SmallGo → Lisp：`const` 的值注入 lisp 全局环境；SmallGo 常量表达式在需要时被翻译成等价 lisp 形式求值，
+   - Lisp → Knot：`comptime` 结果只能是 5 种标量值，直接替换成字面量 AST 节点（保留原 SourcePos，报错可定位）。
+   - Knot → Lisp：`const` 的值注入 lisp 全局环境；Knot 常量表达式在需要时被翻译成等价 lisp 形式求值，
      所以 `const Sum2 = N + Doubled` 这类折叠和 `comptime` 用的是同一套语义。
 2. **untyped 常量靠"pin"落地**
    类型检查给每个表达式记一个自然类型（可能是 untyped），消费点调用 `Pin(expr, target)`：
@@ -618,7 +618,7 @@ examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
 4. **错误可定位**：每个 token 带 `File:Line:Col`，lisp 错误会挂在 `comptime` 的位置上：
 
    ```
-   examples/comptime.sg:23:22: error: comptime expressions must produce int64, float64, string, bool or nil; got ("name" "level")
+   examples/comptime.knot:23:22: error: comptime expressions must produce int64, float64, string, bool or nil; got ("name" "level")
    ```
 5. **限额**：编译期有步数预算 + 递归深度；运行期有步数预算（默认 5000 万）+ 调用深度（1 万），
    编译不会因为一段死循环 lisp 卡死。
@@ -628,9 +628,9 @@ examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
 ## 测试
 
 ```
-tests/cases/<name>.sg        必须退出码 0，stdout 精确等于 <name>.out，stderr 为空
-tests/cases/<name>.files     多文件用例：逐行列出要传给 smallgo 的文件（相对仓库根）
-tests/errors/<name>.sg       必须失败，且 <name>.err 的每一行都要出现在输出里
+tests/cases/<name>.knot        必须退出码 0，stdout 精确等于 <name>.out，stderr 为空
+tests/cases/<name>.files     多文件用例：逐行列出要传给 knot 的文件（相对仓库根）
+tests/errors/<name>.knot       必须失败，且 <name>.err 的每一行都要出现在输出里
 tests/errors/<name>.files    同上，用于多文件错误用例
 tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 ```
@@ -641,17 +641,17 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
 编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
-`Tuple` 与多返回值、**符号表**（`smallgo symbols`）与**解析错误恢复**（一次报多个错），
+`Tuple` 与多返回值、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错），
 以及 48 个错误/诊断用例。
 
 ---
 
 ## 语言服务器（LSP）
 
-`smallgo lsp` 就是一个 LSP 服务器（stdin/stdout，`Content-Length` 帧），零第三方依赖：
+`knot lsp` 就是一个 LSP 服务器（stdin/stdout，`Content-Length` 帧），零第三方依赖：
 
 ```powershell
-.\bin\Debug\net10.0\smallgo.exe lsp        # 编辑器启动它，而不是人手动跑
+.\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
 .\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，45 条断言
 ```
 
@@ -670,15 +670,15 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 | **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
 
 **用法**（VS Code）：`editors/vscode/` 里有一个零依赖的最小客户端（手写 JSON-RPC + 语法高亮），
-把它拷到 `%USERPROFILE%\.vscode\extensions\smallgo-0.1.0\` 再重启 VS Code 即可；
-默认从工作区里找 `bin/Debug/net10.0/smallgo.exe`，也可以在设置里用 `smallgo.path` 指定。
+把它拷到 `%USERPROFILE%\.vscode\extensions\knot-0.1.0\` 再重启 VS Code 即可；
+默认从工作区里找 `bin/Debug/net10.0/knot.exe`，也可以在设置里用 `knot.path` 指定。
 
 设计要点：
 
 - **编译一次拿全部**：`Driver.Compile(内存里的源码) → Compilation{ 诊断, 未展开 AST, 展开后 AST, CheckResult }`。
   CLI 和 LSP 走的是**同一条**编译路径（`Driver.CompileAndRun` 只是它的薄包装），所以编辑器看到的东西
   和编译结果不会不一致。
-- **每次改动全量重编**：SmallGo 文件很小（毫秒级）；而且 `CheckResult.Types` 是按节点身份建的字典，
+- **每次改动全量重编**：Knot 文件很小（毫秒级）；而且 `CheckResult.Types` 是按节点身份建的字典，
   节点是每次解析新造的，所以"从头编译"才是自然模型，不做增量。
 - **stdout 只跑协议**：服务器用 `CompileOptions.Silent()`（`Out`/`Err` 都是 `TextWriter.Null`），
   程序的 `print` 和 `--dump-*` 永远不会污染 JSON-RPC 流。
@@ -686,10 +686,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
   编译异常也只是标记"没有编译结果"，继续服务。
 - **位置换算**：LSP 是 0 基、我们内部是 1 基 + 0 基 offset，`LineIndex` 用一个按行起点索引做换算；
   **列号都是 UTF-16 code unit**，所以不需要任何编码转换。
-- **工作区**：`initialize` 的 `rootUri` → 递归扫 `*.sg`（跳过 `bin/obj/.git/.vs`），
-  加上打开过的文档，合成"一个程序"（SmallGo 没有包，所有文件就是一个程序）。
+- **工作区**：`initialize` 的 `rootUri` → 递归扫 `*.knot`（跳过 `bin/obj/.git/.vs`），
+  加上打开过的文档，合成"一个程序"（Knot 没有包，所有文件就是一个程序）。
 - **脚本化测试**：`tests/test-lsp.ps1` 把一整段会话写进文件，用 `Content-Length` 帧喂给服务器，
-  再解析 stdout 的每条消息做断言（`tests/lsp/main.sg` 是夹具）。注意这里用**文件重定向**而不是管道：
+  再解析 stdout 的每条消息做断言（`tests/lsp/main.knot` 是夹具）。注意这里用**文件重定向**而不是管道：
   客户端"先写完整个会话再读回复"会在服务端输出填满管道时死锁。
 - **补全分两种语境**：光标前一个字符是 `.` → 只能给成员，接收者类型来自"结束位置正好在点号上的
   最内层节点"（靠 `Node.End`）；如果那条语句还没解析成（`x := p.` 打完点号就该出补全），退化成
