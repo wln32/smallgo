@@ -1,0 +1,18 @@
+// error recovery: one parse error must not hide the other mistakes in the file.
+// All of these should be reported in a single pass.
+
+func broken(a int64, ) int64 {
+    return a
+}
+
+public func main() {
+    total := 1 + missingName
+    var text int64 = "not an int"
+    println(total)
+    if true {
+        println("missing paren"
+    }
+    println("this line is still parsed")
+    bad := anotherMissing + 1
+    println(bad)
+}

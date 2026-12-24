@@ -106,6 +106,9 @@ public sealed class Interpreter {
                 ExecBlock(b, env);
                 break;
 
+            case ErrorStmt:
+                throw new SgRuntimeError(stmt.Pos, "internal error: a statement failed to parse");
+
             case LocalVarDecl v: {
                 SgValue value;
                 if (v.Init != null) {
@@ -343,6 +346,8 @@ public sealed class Interpreter {
             case StringLit s: return SgValue.String(s.Value);
             case BoolLit b: return SgValue.Bool(b.Value);
             case NilLit: return SgValue.Nil;
+            case ErrorExpr:
+                throw new SgRuntimeError(expr.Pos, "internal error: an expression failed to parse");
             case IdentExpr id: return env.Get(id.Name, id.Pos);
             case UnaryExpr u: return EvalUnary(u, env);
             case BinaryExpr b: return EvalBinary(b, env);

@@ -85,7 +85,19 @@ public sealed class DiagnosticBag {
     public void Warning(SourcePos pos, string message) =>
         _items.Add(new Diagnostic(Severity.Warning, pos, message, CurrentContext));
 
+    /// <summary>Diagnostics ordered by position (file, line, column), then insertion order.</summary>
+    public List<Diagnostic> Sorted() {
+        var sorted = new List<Diagnostic>(_items);
+        sorted.Sort((a, b) => {
+            int byFile = string.CompareOrdinal(a.Pos.File, b.Pos.File);
+            if (byFile != 0) return byFile;
+            if (a.Pos.Line != b.Pos.Line) return a.Pos.Line.CompareTo(b.Pos.Line);
+            return a.Pos.Column.CompareTo(b.Pos.Column);
+        });
+        return sorted;
+    }
+
     public void ReportAll(TextWriter writer) {
-        foreach (var d in _items) writer.WriteLine(d.ToString());
+        foreach (var d in Sorted()) writer.WriteLine(d.ToString());
     }
 }

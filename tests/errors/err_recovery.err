@@ -1,0 +1,5 @@
+expected a parameter name, found ')'
+undefined: missingName
+cannot use value of type string as int64 in the initializer of 'text'
+expected ')', found ';'
+undefined: anotherMissing

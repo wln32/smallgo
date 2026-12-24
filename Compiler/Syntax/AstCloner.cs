@@ -107,6 +107,8 @@ public static class AstCloner {
                 return new ReturnStmt(r.Pos, r.Values.Select(Expr).ToList());
             case BreakStmt br:
                 return new BreakStmt(br.Pos);
+            case ErrorStmt err:
+                return new ErrorStmt(err.Pos);
             case ContinueStmt c:
                 return new ContinueStmt(c.Pos);
             default:
@@ -146,6 +148,8 @@ public static class AstCloner {
                     tl.Items.Select(fi => new FieldInit(fi.Pos, fi.Name, Expr(fi.Value))).ToList());
             case ComptimeExpr ce:
                 return new ComptimeExpr(ce.Pos, ce.Source);
+            case ErrorExpr err:
+                return new ErrorExpr(err.Pos);
             default:
                 throw new InvalidOperationException($"AstCloner: unhandled expression {expr.GetType().Name}");
         }

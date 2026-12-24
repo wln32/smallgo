@@ -118,6 +118,9 @@ public static class AstPrinter {
             case ContinueStmt:
                 sb.AppendLine($"{pad}continue");
                 break;
+            case ErrorStmt:
+                sb.AppendLine($"{pad}<error>");
+                break;
         }
     }
 
@@ -151,6 +154,7 @@ public static class AstPrinter {
             case MapLitExpr mapLit:
                 return $"{mapLit.Type}{{{string.Join(", ", mapLit.Entries.Select(e => $"{Raw(e.Key, types)}: {Raw(e.Value, types)}"))}}}";
             case ComptimeExpr ce: return $"comptime{ce.Source}";
+            case ErrorExpr: return "<error>";
             default: return "<?>";
         }
     }

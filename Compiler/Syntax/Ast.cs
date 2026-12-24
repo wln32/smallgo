@@ -329,6 +329,11 @@ public sealed class BreakStmt : Stmt {
     public BreakStmt(SourcePos pos) : base(pos) { }
 }
 
+/// <summary>Placeholder for a statement the parser could not read (error recovery).</summary>
+public sealed class ErrorStmt : Stmt {
+    public ErrorStmt(SourcePos pos) : base(pos) { }
+}
+
 public sealed class ContinueStmt : Stmt {
     public ContinueStmt(SourcePos pos) : base(pos) { }
 }
@@ -337,6 +342,11 @@ public sealed class ContinueStmt : Stmt {
 
 public abstract class Expr : Node {
     protected Expr(SourcePos pos) : base(pos) { }
+}
+
+/// <summary>Placeholder for an expression the parser could not read (error recovery).</summary>
+public sealed class ErrorExpr : Expr {
+    public ErrorExpr(SourcePos pos) : base(pos) { }
 }
 
 public sealed class IntLit : Expr {

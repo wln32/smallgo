@@ -48,11 +48,9 @@ public static class Driver {
             foreach (var file in parsedFiles) opts.Out.Write(AstPrinter.PrintFile(file));
         }
 
-        if (diags.HasErrors) {
-            diags.ReportAll(opts.Err);
-            return 1;
-        }
-
+        // A parse error does not stop the pipeline: the tree has error placeholders, so comptime
+        // expansion and type checking still run and report their own diagnostics. (Editors want
+        // every error in one pass; the CLI benefits too.)
         var files = parsedFiles.Select(AstCloner.File).ToList();
 
         // ---- comptime expansion (lisp engine)

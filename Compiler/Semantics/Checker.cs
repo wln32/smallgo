@@ -727,6 +727,9 @@ public sealed class Checker {
 
     private void CheckStmt(Stmt stmt) {
         switch (stmt) {
+            case ErrorStmt:
+                break;                             // error recovery placeholder: nothing to check
+
             case BlockStmt block: {
                 var saved = _scope;
                 _scope = new Scope(saved);
@@ -1065,6 +1068,7 @@ public sealed class Checker {
             case ListLitExpr lit: return CheckListLiteral(lit);
             case MapLitExpr lit: return CheckMapLiteral(lit);
             case TupleLitExpr lit: return CheckTupleLiteral(lit);
+            case ErrorExpr: return SgType.Error;   // error recovery placeholder
             case ComptimeExpr ce:
                 Error(ce.Pos, "internal error: a comptime expression survived expansion");
                 return SgType.Error;

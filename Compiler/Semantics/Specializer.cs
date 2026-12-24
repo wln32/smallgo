@@ -81,6 +81,8 @@ internal sealed class Specializer {
                 return new ForRangeStmt(fr.Pos, fr.KeyName, fr.ValueName, ExprCopy(fr.Subject), Block(fr.Body));
             case BreakStmt br:
                 return new BreakStmt(br.Pos);
+            case ErrorStmt err:
+                return new ErrorStmt(err.Pos);
             case ContinueStmt c:
                 return new ContinueStmt(c.Pos);
             default:
@@ -118,6 +120,8 @@ internal sealed class Specializer {
                     tl.Items.Select(fi => new FieldInit(fi.Pos, fi.Name, ExprCopy(fi.Value))).ToList());
             case ComptimeExpr ce:
                 return new ComptimeExpr(ce.Pos, ce.Source);
+            case ErrorExpr err:
+                return new ErrorExpr(err.Pos);
             default:
                 return expr;
         }

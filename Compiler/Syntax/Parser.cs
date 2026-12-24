@@ -21,6 +21,10 @@ public sealed class Parser {
         _diags = diags;
     }
 
+    /// <summary>
+    /// Parses a file. Errors are reported and recovered from at statement/declaration level, so a
+    /// file with mistakes still yields a partial tree (what an editor needs).
+    /// </summary>
     public static ParsedFile? Parse(string file, string source, DiagnosticBag diags) {
         var lexer = new Lexer(file, source, diags);
         var tokens = lexer.Tokenize();
@@ -29,7 +33,55 @@ public sealed class Parser {
             var program = parser.ParseProgram();
             return new ParsedFile(file, source, program);
         } catch (ParseAbort) {
+            // only reached if recovery itself ran out of room; keep the file out of the pipeline
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Skips tokens until the next plausible statement boundary: ';', '}', a statement keyword
+    /// or end of file. Always consumes at least one token so a caller cannot spin.
+    /// </summary>
+    private void SyncToStatementStart() {
+        if (!Check(TokenKind.EOF) && !Check(TokenKind.RBrace)) Advance();
+        while (!Check(TokenKind.EOF) && !Check(TokenKind.RBrace)) {
+            switch (Current.Kind) {
+                case TokenKind.Semi:
+                    Advance();
+                    return;
+                case TokenKind.Class:
+                case TokenKind.Func:
+                case TokenKind.Var:
+                case TokenKind.Const:
+                case TokenKind.If:
+                case TokenKind.For:
+                case TokenKind.Return:
+                case TokenKind.Break:
+                case TokenKind.Continue:
+                case TokenKind.Comptime:
+                case TokenKind.Public:
+                case TokenKind.Private:
+                    return;
+            }
+            Advance();
+        }
+    }
+
+    /// <summary>Skips tokens until the next top-level declaration keyword (or end of file).</summary>
+    private void SyncToDeclarationStart() {
+        if (!Check(TokenKind.EOF)) Advance();
+        while (!Check(TokenKind.EOF)) {
+            switch (Current.Kind) {
+                case TokenKind.Class:
+                case TokenKind.Func:
+                case TokenKind.Var:
+                case TokenKind.Const:
+                case TokenKind.Comptime:
+                case TokenKind.Public:
+                case TokenKind.Private:
+                    return;
+            }
+            Advance();
         }
     }
 
@@ -41,7 +93,11 @@ public sealed class Parser {
 
     private Token Peek(int n) => _i + n < _tokens.Count ? _tokens[_i + n] : _tokens[_tokens.Count - 1];
 
-    private Token Advance() => _tokens[_i++];
+    private Token Advance() {
+        var token = _tokens[_i];
+        if (_i < _tokens.Count - 1) _i++;
+        return token;
+    }
 
     private bool Check(TokenKind kind) => Current.Kind == kind;
 
@@ -194,6 +250,18 @@ public sealed class Parser {
             while (Check(TokenKind.Semi)) Advance();
             if (Check(TokenKind.EOF)) break;
             var start = Current.Pos;
+            try {
+                ParseOneDeclaration(program, start);
+            } catch (ParseAbort) {
+                // the diagnostic is already reported; skip to the next declaration and carry on
+                SyncToDeclarationStart();
+            }
+        }
+        return program;
+    }
+
+    private void ParseOneDeclaration(ProgramNode program, SourcePos start) {
+        {
             bool isPublic = ParseVisibility();
             if (Check(TokenKind.Class)) {
                 program.Decls.Add(ParseClass(start, isPublic));
@@ -214,7 +282,6 @@ public sealed class Parser {
                 Fail(Current.Pos, $"expected 'class', 'func', 'var' or 'const', found {Describe(Current)}");
             }
         }
-        return program;
     }
 
     private ClassDecl ParseClass(SourcePos start, bool isPublic) {
@@ -228,7 +295,10 @@ public sealed class Parser {
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
             if (Check(TokenKind.RBrace)) break;
-            if (Check(TokenKind.EOF)) Fail(Current.Pos, $"expected '}}' to close class '{name}', found end of file");
+            if (Check(TokenKind.EOF)) {
+                _diags.Error(Current.Pos, $"expected '}}' to close class '{name}', found end of file");
+                break;
+            }
             var fpos = Current.Pos;
             bool fieldPublic = ParseVisibility();
             var fieldNamePos = Current.Pos;
@@ -317,7 +387,10 @@ public sealed class Parser {
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
             if (Check(TokenKind.RBrace)) break;
-            if (Check(TokenKind.EOF)) Fail(Current.Pos, "expected '}' to close block, found end of file");
+            if (Check(TokenKind.EOF)) {
+                _diags.Error(Current.Pos, "expected '}' to close block, found end of file");
+                break;
+            }
             block.Stmts.Add(ParseStmt());
         }
         Expect(TokenKind.RBrace, "'}'");
@@ -325,6 +398,17 @@ public sealed class Parser {
     }
 
     private Stmt ParseStmt() {
+        var startPos = Current.Pos;
+        try {
+            return ParseStmtCore();
+        } catch (ParseAbort) {
+            // the diagnostic is already reported: skip the broken statement and keep going
+            SyncToStatementStart();
+            return new ErrorStmt(startPos);
+        }
+    }
+
+    private Stmt ParseStmtCore() {
         switch (Current.Kind) {
             case TokenKind.Var:
                 return ParseLocalDecl(isConst: false);
@@ -735,8 +819,10 @@ public sealed class Parser {
             }
 
             default:
-                Fail(token.Pos, $"expected an expression, found {Describe(token)}");
-                throw new ParseAbort();
+                // keep the statement alive: report and substitute a placeholder expression
+                _diags.Error(token.Pos, $"expected an expression, found {Describe(token)}");
+                if (!Check(TokenKind.EOF) && !Check(TokenKind.Semi) && !Check(TokenKind.RBrace)) Advance();
+                return new ErrorExpr(token.Pos);
         }
     }
 
