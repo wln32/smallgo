@@ -67,6 +67,7 @@ The extension activates on the first `.sg` file. To see what the server is doing
 | "SmallGo: smallgo.exe not found" | run `dotnet build`, or set `smallgo.path` in settings to the full path of `smallgo.exe` |
 | no squiggles, no hover | check the **SmallGo** output channel for `started: ...`; if it says `server exited with code 1`, run the same command in a terminal: `bin\Debug\net10.0\smallgo.exe lsp` |
 | extension not listed in `extensions` | VS Code caches the extension list — fully restart it (not just reload window); also confirm the folder name starts with `smallgo.smallgo-` |
+| 诊断只在"问题"面板里，编辑器里没有波浪线 | URI 拼写不一致：服务器（.NET）给的是 `file:///C:/...`，VS Code 用的是 `file:///c%3A/...`。客户端已经把每个回来的 URI 用 `fsPath` 重新构造过（`toUri()`），旧版客户端会有这个现象 |
 | after rebuilding the compiler | run the `SmallGo: Restart Language Server` command (`Ctrl+Shift+P`) |
 
 ## Notes

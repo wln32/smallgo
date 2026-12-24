@@ -176,7 +176,7 @@ function startServer(context, documentHint) {
     server = current;
 
     current.on('textDocument/publishDiagnostics', (params) => {
-        const uri = vscode.Uri.parse(params.uri);
+        const uri = toUri(params.uri);
         const items = (params.diagnostics || []).map((d) => {
             const diagnostic = new vscode.Diagnostic(
                 new vscode.Range(d.range.start.line, d.range.start.character, d.range.end.line, d.range.end.character),
@@ -207,6 +207,17 @@ function startServer(context, documentHint) {
 
 function toRange(range) {
     return new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
+}
+
+/**
+ * The server is a .NET process, so it reports URIs as `file:///C:/x/y.sg`, while VS Code keys
+ * documents and diagnostics by `file:///c%3A/x/y.sg`. Diagnostics stored under the other spelling
+ * still show up in the Problems panel but never as squiggles in the editor, so every incoming URI
+ * is rebuilt through the local path first.
+ */
+function toUri(uriString) {
+    const parsed = vscode.Uri.parse(uriString);
+    return parsed.scheme === 'file' ? vscode.Uri.file(parsed.fsPath) : parsed;
 }
 
 function activate(context) {
@@ -276,7 +287,7 @@ function activate(context) {
                     position: { line: position.line, character: position.character },
                 });
                 if (!result || !result.uri) return null;
-                return new vscode.Location(vscode.Uri.parse(result.uri), toRange(result.range));
+                return new vscode.Location(toUri(result.uri), toRange(result.range));
             },
         }));
 
