@@ -593,7 +593,10 @@ Compiler/Compilation.cs             Driver.Compile 的结果（诊断 + 两份 A
 Compiler/Lsp/JsonRpc.cs             LSP 传输层（Content-Length 帧）+ JSON 小工具
 Compiler/Lsp/LineIndex.cs           位置换算（LSP 0 基 ↔ 内部 1 基）
 Compiler/Lsp/DocumentStore.cs       工作区扫描 + 打开的缓冲区
-Compiler/Lsp/LspServer.cs           语言服务器：生命周期、文档同步、诊断、hover/定义/大纲
+Compiler/Lsp/LspServer.cs           语言服务器：生命周期、文档同步、诊断、各请求分发
+Compiler/Lsp/CompletionProvider.cs  补全（成员 / 作用域内名字 / 类型 / 关键字）
+Compiler/Lsp/ReferencesProvider.cs  引用位置、重命名编辑、新名字校验
+Compiler/Lsp/FoldingRangeProvider.cs 按文本扫 {} 与 /* */ 的折叠区间
 editors/vscode/                     零依赖的最小 VS Code 客户端 + 语法高亮
 Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
 Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
@@ -649,16 +652,20 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\smallgo.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，30 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，45 条断言
 ```
 
-**支持的能力（Stage 1）**：
+**支持的能力（Stage 1 + Stage 2）**：
 
 | 能力 | 说明 |
 |---|---|
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。一条诊断的 range 会尽量覆盖那个标识符（靠符号表的名字出现位置） |
 | **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown） |
 | **跳转定义** | F12，可跨文件跳（`uri` + range） |
+| **补全** | `p.` / `p?.` 之后只给接收者的成员（字段、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；其它位置给局部变量/参数（只列出声明在光标之前的）、全局、函数、class、内建类型名、关键字 |
+| **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
+| **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
+| **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
 | **文档大纲** | class → 字段/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |
 | **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
 
@@ -684,16 +691,23 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 - **脚本化测试**：`tests/test-lsp.ps1` 把一整段会话写进文件，用 `Content-Length` 帧喂给服务器，
   再解析 stdout 的每条消息做断言（`tests/lsp/main.sg` 是夹具）。注意这里用**文件重定向**而不是管道：
   客户端"先写完整个会话再读回复"会在服务端输出填满管道时死锁。
-
-**还没做（Stage 2/3）**：`completion`、`references`、`rename`、`foldingRange`、`semanticTokens`；
-`comptime` 失败时的降级（现在是报错并跳过那处）、`Diagnostic.Context` 结构化（`relatedInformation`）。
+- **补全分两种语境**：光标前一个字符是 `.` → 只能给成员，接收者类型来自"结束位置正好在点号上的
+  最内层节点"（靠 `Node.End`）；如果那条语句还没解析成（`x := p.` 打完点号就该出补全），退化成
+  从文本里往前扫出标识符、按名字找作用域内符号。其它位置 → 作用域内的名字 + 类型 + 关键字。
+- **引用/重命名靠符号表**：`NameOccurrence` 在检查时就把"用"链到了 `Symbol`，所以找引用只是把
+  `Symbol.Declaration + References` 翻译成 `Location[]`。两个坑：**单态化实例会用同一个源码位置
+  反复检查**（同一位置被记多次），所以位置要按 `(文件, offset)` 去重；**方法接收者类型**
+  `func (p Point) Sum()` 以前不算"使用"，Stage 2 把它补记成一个 `Point` 的引用，于是 F12/找引用/重命名
+  在接收者类型上也生效。
+- **折叠是纯文本扫描**：不依赖 AST，所以写了一半、有语法错的文件也能折叠；字符串和注释被跳过，
+  `{` 的配对就是读者心里的"块"。代价是没有区域标题，也不需要。
 
 ---
 
 ## 路线图
 
 已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
-（含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试。
+（含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）。
 
 **泛型三阶段（已全部落地）**：
 
@@ -710,6 +724,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 明确**跳过**：类型集合约束 `[T int64 | float64]`（`T: bound` + `where` + lisp 库 `define` 已覆盖其表达力，
 且我们的单态化不需要约束提供"能力"）。
+
+**LSP**：Stage 1 ✅（诊断、hover、跳转定义、文档大纲）→ Stage 2 ✅（补全、找引用、重命名、
+代码折叠）→ Stage 3 待做：`semanticTokens`（需要把符号表扩成 token 级着色）、`SignatureHelp`、
+`comptime` 失败时降级成警告、`Diagnostic.Context` 结构化成 `relatedInformation`。
 
 其它待办（按价值排序）：
 

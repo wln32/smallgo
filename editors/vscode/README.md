@@ -57,6 +57,10 @@ The extension activates on the first `.sg` file. To see what the server is doing
 | **Hover** | hover a name, e.g. `p` in `examples/hello.sg` → `p : Point` + kind + declaration line |
 | **Go to definition** | F12 on `Point` or on a method name → jumps to the declaration (works across files) |
 | **Outline** | `Ctrl+Shift+O` / the Explorer's Outline view → class with fields/methods, functions with locals |
+| **Completion** | type `p.` → only the members of `p`'s type (`x`, `y`, `Sum`); anywhere else → locals in scope, globals, functions, classes, builtin types, keywords |
+| **Find references** | `Shift+F12` on a name → every place it is used, declaration included |
+| **Rename** | `F2` on a name → renames the declaration and every use (even across files); reserved words like `class` are refused with a message |
+| **Folding** | the `{ }` blocks of classes/functions/`if`/`for` fold (`Ctrl+Shift+[`), plus multi-line `/* */` comments |
 | **Syntax highlighting** | `.sg` files get keywords/types/comments/strings |
 | **Live updating** | fix an error → the squiggle disappears on save/typing |
 
