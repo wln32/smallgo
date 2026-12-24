@@ -1,0 +1,67 @@
+// lifted operators (C# semantics): a Nullable[T] operand is unwrapped for the operation,
+// arithmetic yields Nullable[T] again (nil in -> nil out), and relational comparisons
+// yield a plain bool that is false when either side has no value.
+
+public class P {
+    public a int64
+    public b int64
+    public f float64
+    public name string
+    public ok bool
+}
+
+public func main() {
+    p := P{a: 3, b: 4, f: 1.5, name: "p", ok: true}
+    var q P
+
+    // arithmetic: Nullable + Nullable
+    println(p?.a + p?.b)
+    println(p?.a + p?.b ?? 0)
+    println(q?.a + q?.b)
+    println(q?.a + q?.b ?? -1)
+
+    // arithmetic: Nullable + plain value (either order)
+    println(p?.a + 10 ?? 0)
+    println(10 + p?.a ?? 0)
+    println(q?.a + 10 ?? -1)
+
+    // every arithmetic operator lifts
+    println(p?.a - 1 ?? 0)
+    println(p?.a * 2 ?? 0)
+    println(p?.a / 2 ?? 0)
+    println(p?.a % 2 ?? 0)
+    println(-p?.a ?? 0)
+    println(-q?.a ?? 0)
+
+    // floats lift with the same rule
+    println(p?.f + 1.5 ?? 0.0)
+    println(q?.f + 1.5 ?? 0.0)
+
+    // strings: Nullable[string] + string stays Nullable[string]
+    println(p?.name + "!" ?? "?")
+    println(q?.name + "!" ?? "?")
+
+    // relational: false (not nil) when a side has no value
+    println(p?.a < 10)
+    println(q?.a < 10)
+    println(q?.a > 10)
+    println(q?.a <= 10)
+    println(q?.a >= 10)
+    println(p?.a < q?.a)
+    println(p?.a < q?.a == false)
+
+    // the lifted result can be stored, compared and passed on
+    var sum Nullable[int64] = p?.a + p?.b
+    println(sum.HasValue)
+    println(sum.Value)
+    var empty Nullable[int64] = q?.a + q?.b
+    println(empty.HasValue)
+    println(empty ?? 0)
+    println(sum == 7)
+    println(empty == 7)
+    println(empty == nil)
+
+    // && / || / ! still need a plain bool: unwrap with ??
+    println((p?.ok ?? false) && true)
+    println(!(q?.ok ?? true))
+}

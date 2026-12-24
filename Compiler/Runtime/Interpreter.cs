@@ -301,6 +301,7 @@ public sealed class Interpreter {
 
     private SgValue EvalUnary(UnaryExpr u, Env env) {
         var operand = Eval(u.Operand, env);
+        if (operand.Kind == SgKind.Nil) return SgValue.Nil; // lifted negation of an empty Nullable
         if (u.Op == "!") return SgValue.Bool(!operand.BoolValue);
         if (operand.Kind == SgKind.Int) return SgValue.Int(unchecked(-operand.IntValue));
         return SgValue.Float(-operand.FloatValue);
@@ -323,6 +324,26 @@ public sealed class Interpreter {
 
         var l = Eval(b.Left, env);
         var r = Eval(b.Right, env);
+
+        // lifted operators: an operand without a value turns arithmetic into "no value" and a
+        // relational comparison into false (C# semantics). Non-nullable operands are never nil.
+        if (l.Kind == SgKind.Nil || r.Kind == SgKind.Nil) {
+            switch (b.Op) {
+                case "==": return SgValue.Bool(l.Kind == SgKind.Nil && r.Kind == SgKind.Nil);
+                case "!=": return SgValue.Bool(!(l.Kind == SgKind.Nil && r.Kind == SgKind.Nil));
+                case "+":
+                case "-":
+                case "*":
+                case "/":
+                case "%":
+                    return SgValue.Nil;
+                case "<":
+                case "<=":
+                case ">":
+                case ">=":
+                    return SgValue.False;
+            }
+        }
 
         switch (b.Op) {
             case "+":

@@ -4,6 +4,6 @@ public class P {
 
 public func main() {
     var p P
-    // no lifted arithmetic: unwrap with '??' first
-    println(p?.v + 1)
+    // lifting works on the underlying type, so int64 + float64 is still an error
+    println(p?.v + 1.5)
 }

@@ -865,6 +865,12 @@ public sealed class Checker {
             Pin(u.Operand, SgType.Bool, u.Operand.Pos, "the operand of '!'");
             return SgType.Bool;
         }
+        // lifted negation: -Nullable[int64] is Nullable[int64]
+        if (t.IsNullableType) {
+            if (t.Underlying!.IsNumeric) return Set(u, t);
+            Error(u.Pos, $"invalid operation: -{t.Display}");
+            return SgType.Error;
+        }
         if (t.IsNumeric) return t;
         Error(u.Pos, $"invalid operation: -{t.Display}");
         return SgType.Error;
@@ -908,6 +914,12 @@ public sealed class Checker {
             return _diags.ErrorCount > before ? SgType.Error : Set(b, SgType.Bool);
         }
 
+        // C# style lifted operators: a Nullable[T] operand is unwrapped for the operation and the
+        // result of an arithmetic operator is Nullable[T] again (nil in -> nil out)
+        bool lifted = lt.IsNullableType || rt.IsNullableType;
+        var ltOp = lt.IsNullableType ? lt.Underlying! : lt;
+        var rtOp = rt.IsNullableType ? rt.Underlying! : rt;
+
         switch (b.Op) {
             case "&&":
             case "||":
@@ -916,12 +928,13 @@ public sealed class Checker {
                 return SgType.Bool;
 
             case "+":
-                if (lt.Kind == TypeKind.String || rt.Kind == TypeKind.String) {
-                    if (lt.Kind != TypeKind.String || rt.Kind != TypeKind.String) {
+                if (ltOp.Kind == TypeKind.String || rtOp.Kind == TypeKind.String) {
+                    if (ltOp.Kind != TypeKind.String || rtOp.Kind != TypeKind.String) {
                         Error(b.Pos, $"invalid operation: {lt.Display} + {rt.Display}");
                         return SgType.Error;
                     }
-                    return SgType.String;
+                    // Nullable[string] + string stays Nullable[string]
+                    return Set(b, lifted ? SgType.NullableOf(SgType.String) : SgType.String);
                 }
                 goto case "-";
 
@@ -929,7 +942,7 @@ public sealed class Checker {
             case "*":
             case "/":
             case "%": {
-                if (!UnifyNumeric(lt, rt, out var result, out var pl, out var pr)) {
+                if (!UnifyNumeric(ltOp, rtOp, out var result, out var pl, out var pr)) {
                     Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
                     return SgType.Error;
                 }
@@ -937,29 +950,31 @@ public sealed class Checker {
                     Error(b.Pos, "operator % requires int64 operands");
                     return SgType.Error;
                 }
-                Pin(b.Left, pl, b.Left.Pos, $"the left operand of '{b.Op}'");
-                Pin(b.Right, pr, b.Right.Pos, $"the right operand of '{b.Op}'");
-                return result;
+                if (!lt.IsNullableType) Pin(b.Left, pl, b.Left.Pos, $"the left operand of '{b.Op}'");
+                if (!rt.IsNullableType) Pin(b.Right, pr, b.Right.Pos, $"the right operand of '{b.Op}'");
+                // a lifted operation yields Nullable[T] again: nil in, nil out
+                return Set(b, lifted ? SgType.NullableOf(result) : result);
             }
 
             case "<":
             case "<=":
             case ">":
             case ">=": {
-                if (lt.Kind == TypeKind.String || rt.Kind == TypeKind.String) {
-                    if (lt.Kind != TypeKind.String || rt.Kind != TypeKind.String) {
+                if (ltOp.Kind == TypeKind.String || rtOp.Kind == TypeKind.String) {
+                    if (ltOp.Kind != TypeKind.String || rtOp.Kind != TypeKind.String) {
                         Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
                         return SgType.Error;
                     }
-                    return SgType.Bool;
+                    return Set(b, SgType.Bool);
                 }
-                if (!UnifyNumeric(lt, rt, out _, out var pl2, out var pr2)) {
+                if (!UnifyNumeric(ltOp, rtOp, out _, out var pl2, out var pr2)) {
                     Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
                     return SgType.Error;
                 }
-                Pin(b.Left, pl2, b.Left.Pos, $"the left operand of '{b.Op}'");
-                Pin(b.Right, pr2, b.Right.Pos, $"the right operand of '{b.Op}'");
-                return SgType.Bool;
+                if (!lt.IsNullableType) Pin(b.Left, pl2, b.Left.Pos, $"the left operand of '{b.Op}'");
+                if (!rt.IsNullableType) Pin(b.Right, pr2, b.Right.Pos, $"the right operand of '{b.Op}'");
+                // C# lifted relational operators return a plain bool, false when a side has no value
+                return Set(b, SgType.Bool);
             }
 
             case "==":

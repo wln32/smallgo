@@ -1,1 +1,1 @@
-invalid operation: Nullable[int64] + untyped int
+invalid operation: Nullable[int64] + untyped float
