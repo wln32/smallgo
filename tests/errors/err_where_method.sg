@@ -1,4 +1,4 @@
-public class Named[T] where T comptime (has-method T "Name") {
+public class Named[T] where (has-method T "Name") {
     public item T
 }
 

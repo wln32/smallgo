@@ -1,21 +1,10 @@
-// 'where comptime (...)' constraints: a gate evaluated per instantiation, with every type
-// parameter bound to its concrete type name in the lisp environment.
+// constraints: inline 'T: bound' (a lisp procedure called with the concrete type argument)
+// and 'where (...)' (one lisp form, sees every type parameter). Both are ANDed.
 
 comptime (begin
-    (define (numeric? t) (or (= t "int64") (= t "float64"))))
-
-public class Box[T] where comptime (numeric? T) {
-    public value T
-}
-
-public func (b Box[T]) Twice() T {
-    return b.value + b.value
-}
-
-// a capability constraint: T must have a Name method
-public class Named[T] where comptime (has-method T "Name") {
-    public item T
-}
+    (define (numeric? t) (or (= t "int64") (= t "float64")))
+    (define (item? t) (= t "Item"))
+    (define (named? t) (and (= (type-kind t) "class") (has-method t "Name"))))
 
 public class Item {
     public name string
@@ -29,27 +18,41 @@ public class Plain {
     public n int64
 }
 
-// a clause attached to one type parameter; clauses are ANDed together
-public func Show[T, U](a T, b U) string where T comptime (numeric? T), U comptime (= U "Item") {
-    return str(a) + "/" + str(b) + comptime (string-append " " T "," U)
-}
-
-public func Add[T](a T, b T) T where comptime (numeric? T) {
+// inline bounds: the short form
+public func Add[T: numeric?](a T, b T) T {
     return a + b
 }
 
+public func Show[T: numeric?, U: item?](a T, b U) string {
+    return str(a) + "/" + b.Name()
+}
+
+// 'where (...)': one lisp form for anything complex, sees every type parameter
+public func Pair[T, U](a T, b U) string where (and (numeric? T) (= U "Item")) {
+    return str(a) + ":" + b.Name()
+}
+
+// both at once
+public func Tag[T: numeric?](v T) string where (= T "int64") {
+    return comptime (string-append "tagged " T)
+}
+
+// constraints on classes, and a capability constraint
+public class Box[T: numeric?] {
+    public value T
+}
+
+public class Named[T: named?] where (has-method T "Name") {
+    public item T
+}
+
 public func main() {
-    b := Box[int64]{value: 5}
-    println(b.Twice())
-    f := Box[float64]{value: 1.5}
-    println(f.Twice())
-
-    n := Named[Item]{item: Item{name: "x"}}
-    println(n.item.Name())
-
     println(Add[int64](2, 3))
-    println(Show[int64, Item](7, Item{name: "it"}))
-
-    // the constraint only gates instantiation; it gives no capabilities inside the body
+    println(Add[float64](1.5, 2.25))
+    println(Show[int64, Item](7, Item{name: "seven"}))
+    println(Pair[int64, Item](9, Item{name: "nine"}))
+    println(Tag[int64](1))
+    println(Box[int64]{value: 42}.value)
+    println(Named[Item]{item: Item{name: "n"}}.item.Name())
     println(comptime (string-join (type-params "Box") ","))
 }

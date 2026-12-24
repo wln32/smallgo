@@ -1,1 +1,1 @@
-type argument 'string' for 'T' does not satisfy 'where comptime(or (= T "int64") (= T "float64"))' of 'Box'
+type argument 'string' for 'T' does not satisfy 'T: numeric?' of 'Box'

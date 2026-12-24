@@ -1,4 +1,6 @@
-public class Box[T] where comptime (or (= T "int64") (= T "float64")) {
+comptime (define (numeric? t) (or (= t "int64") (= t "float64")))
+
+public class Box[T: numeric?] {
     public value T
 }
 

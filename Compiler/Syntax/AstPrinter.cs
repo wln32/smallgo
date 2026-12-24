@@ -15,10 +15,12 @@ public static class AstPrinter {
     private static string Indent(int depth) => new string(' ', depth * 2);
 
     private static string TypeParamText(List<TypeParamDecl> typeParams) =>
-        typeParams.Count == 0 ? "" : $"[{string.Join(", ", typeParams.Select(p => p.Name))}]";
+        typeParams.Count == 0
+            ? ""
+            : $"[{string.Join(", ", typeParams.Select(p => p.Bound == null ? p.Name : $"{p.Name}: {p.Bound}"))}]";
 
-    private static string WhereText(List<WhereClause> clauses) =>
-        clauses.Count == 0 ? "" : $" where {string.Join(", ", clauses.Select(c => c.ToString()))}";
+    private static string WhereText(ComptimeExpr? where) =>
+        where == null ? "" : $" where{where.Source}";
 
     private static string TypeOf(Node node, Dictionary<Node, SgType>? types) =>
         types != null && types.TryGetValue(node, out var t) ? $" : {t.Display}" : "";

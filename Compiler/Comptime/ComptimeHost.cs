@@ -116,6 +116,20 @@ public sealed class ComptimeHost : IComptimeHost {
     public int? FunctionParamCount(string function) =>
         _functions.TryGetValue(function, out var fn) ? fn.Params.Count : null;
 
+    public string? TypeKind(string typeName) {
+        switch (typeName) {
+            case "int64":
+            case "float64":
+            case "bool":
+            case "string":
+                return typeName;
+        }
+        int bracket = typeName.IndexOf('[');
+        string head = bracket < 0 ? typeName : typeName.Substring(0, bracket);
+        if (head is "List" or "Map") return head;
+        return _classes.ContainsKey(typeName) ? "class" : null;
+    }
+
     public void RemoveClass(string className) {
         _classes.Remove(className);
         _methods.Remove(className);

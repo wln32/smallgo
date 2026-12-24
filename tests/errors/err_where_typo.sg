@@ -1,5 +1,5 @@
-// a typo in the constraint is caught when the declaration is read, before any instantiation
-public class Box[T] where comptime (numric? T) {
+// a typo inside the 'where' form is caught when the declaration is read, before instantiation
+public class Box[T] where (numric? T) {
     public value T
 }
 

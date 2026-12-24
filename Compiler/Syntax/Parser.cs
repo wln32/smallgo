@@ -96,7 +96,7 @@ public sealed class Parser {
         return new TypeRef(nameToken.Pos, nameToken.Text, args);
     }
 
-    /// <summary>Parses <c>[T, U]</c> after a class or function name.</summary>
+    /// <summary>Parses <c>[T, U: bound, V: other?]</c> after a class or function name.</summary>
     private List<TypeParamDecl> ParseTypeParamList() {
         var typeParams = new List<TypeParamDecl>();
         if (!Accept(TokenKind.LBracket)) return typeParams;
@@ -106,7 +106,15 @@ public sealed class Parser {
                 if (!Check(TokenKind.Identifier)) {
                     Fail(Current.Pos, $"expected a type parameter name, found {Describe(Current)}");
                 }
-                typeParams.Add(new TypeParamDecl(pos, Advance().Text));
+                string name = Advance().Text;
+                string? bound = null;
+                if (Accept(TokenKind.Colon)) {
+                    if (!Check(TokenKind.Identifier)) {
+                        Fail(Current.Pos, $"expected the name of a lisp constraint after '{name}:', found {Describe(Current)}");
+                    }
+                    bound = Advance().Text;
+                }
+                typeParams.Add(new TypeParamDecl(pos, name, bound));
                 if (!Accept(TokenKind.Comma)) break;
             }
         }
@@ -114,35 +122,18 @@ public sealed class Parser {
         return typeParams;
     }
 
-    /// <summary>Parses an optional <c>where</c> tail: <c>where comptime (...), T comptime (...)</c>.</summary>
-    private List<WhereClause> ParseWhereTail(List<TypeParamDecl> typeParams) {
-        var clauses = new List<WhereClause>();
-        if (!Accept(TokenKind.Where)) return clauses;
-        while (true) {
-            var pos = Current.Pos;
-            string? paramName = null;
-            if (Check(TokenKind.Identifier)) {
-                string candidate = Current.Text;
-                if (Peek(1).Kind == TokenKind.Comptime) {
-                    if (!typeParams.Any(p => p.Name == candidate)) {
-                        Fail(pos, $"'{candidate}' is not a type parameter of this declaration");
-                    }
-                    Advance();
-                    paramName = candidate;
-                }
-            }
-            if (!Check(TokenKind.Comptime)) {
-                Fail(Current.Pos, $"expected 'comptime (...)' in the where clause, found {Describe(Current)}");
-            }
-            Advance();
-            if (!Check(TokenKind.LispForm)) {
-                Fail(Current.Pos, "expected a lisp form after 'comptime' in the where clause");
-            }
-            var form = Advance();
-            clauses.Add(new WhereClause(pos, paramName, new ComptimeExpr(form.Pos, form.Text)));
-            if (!Accept(TokenKind.Comma)) break;
+    /// <summary>
+    /// Parses an optional <c>where (...)</c> tail. The condition is a single lisp form that sees
+    /// every type parameter bound to its concrete type name.
+    /// </summary>
+    private ComptimeExpr? ParseWhereTail() {
+        if (!Accept(TokenKind.Where)) return null;
+        if (!Check(TokenKind.LispForm)) {
+            Fail(Current.Pos,
+                $"'where' must be followed by a lisp form, e.g. where (numeric? T), found {Describe(Current)}");
         }
-        return clauses;
+        var form = Advance();
+        return new ComptimeExpr(form.Pos, form.Text);
     }
 
     private bool ParseVisibility() {
@@ -187,7 +178,7 @@ public sealed class Parser {
         string name = ExpectIdent("a class name");
         var decl = new ClassDecl(start, name, isPublic, _file);
         decl.TypeParams = ParseTypeParamList();
-        decl.Where = ParseWhereTail(decl.TypeParams);
+        decl.Where = ParseWhereTail();
         Expect(TokenKind.LBrace, "'{'");
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
@@ -228,7 +219,7 @@ public sealed class Parser {
         if (!Check(TokenKind.LBrace) && !Check(TokenKind.Semi) && !Check(TokenKind.EOF) && !Check(TokenKind.Where)) {
             returnType = ParseTypeRef("or '{' to start the function body");
         }
-        var where = ParseWhereTail(typeParams);
+        var where = ParseWhereTail();
         var body = ParseBlock();
         var decl = new FuncDecl(start, name, isPublic, _file, receiver, parameters, returnType, body);
         decl.TypeParams = typeParams;

@@ -54,7 +54,12 @@ public sealed class Lexer {
 
     private static bool IsIdentStart(char c) => c == '_' || char.IsLetter(c);
 
-    private static bool IsIdentPart(char c) => c == '_' || char.IsLetterOrDigit(c);
+    /// <summary>
+    /// Identifier characters. '?' is allowed so that lisp predicate names (<c>numeric?</c>,
+    /// <c>hashable?</c>) can be written as SmallGo constraint names; SmallGo has no operator
+    /// that uses '?'.
+    /// </summary>
+    private static bool IsIdentPart(char c) => c == '_' || c == '?' || char.IsLetterOrDigit(c);
 
     private static bool EndsStatement(TokenKind kind) {
         switch (kind) {
@@ -284,7 +289,8 @@ public sealed class Lexer {
         while (_pos < _src.Length && IsIdentPart(_src[_pos])) Advance();
         string name = _src.Substring(s, _pos - s);
         var kind = KeywordKind(name);
-        if (kind == TokenKind.Comptime) _pendingLispForm = true;
+        // both 'comptime' and 'where' are followed by a balanced lisp form
+        if (kind == TokenKind.Comptime || kind == TokenKind.Where) _pendingLispForm = true;
         _prevKind = kind;
         return new Token(kind, name, start);
     }
@@ -304,7 +310,8 @@ public sealed class Lexer {
             case "nil": return TokenKind.Nil;
             case "true": return TokenKind.True;
             case "false": return TokenKind.False;
-            case "comptime": return TokenKind.Comptime;
+            case "comptime":
+                return TokenKind.Comptime;
             case "public": return TokenKind.Public;
             case "private": return TokenKind.Private;
             case "where": return TokenKind.Where;

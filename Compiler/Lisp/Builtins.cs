@@ -88,8 +88,9 @@ public static class Builtins {
         Add(g, "expt", 2, 2, (e, a) => new LFloat(Math.Pow(LValOps.ToDouble(a[0]), LValOps.ToDouble(a[1]))));
 
         // ---- comparison
-        Add(g, "=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) == 0)));
-        Add(g, "!=", 2, 2, (e, a) => LBool.Of(NumericCompare(a[0], a[1]) != 0));
+        // '=' is general equality (numbers, strings, symbols, booleans, lists), not just numeric
+        Add(g, "=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => LValOps.Equal(x, y))));
+        Add(g, "!=", 2, 2, (e, a) => LBool.Of(!LValOps.Equal(a[0], a[1])));
         Add(g, "<", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) < 0)));
         Add(g, "<=", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) <= 0)));
         Add(g, ">", 1, -1, (e, a) => LBool.Of(ChainCompare(a, (x, y) => NumericCompare(x, y) > 0)));

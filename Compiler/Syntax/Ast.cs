@@ -37,34 +37,19 @@ public sealed class TypeRef : Node {
 
 // ---------------------------------------------------------------- classes
 
-/// <summary>A type parameter declaration: <c>T</c> in <c>class Box[T]</c>.</summary>
+/// <summary>
+/// A type parameter: <c>T</c> in <c>class Box[T]</c>. <see cref="Bound"/> is the optional inline
+/// constraint <c>T: numeric?</c> — the name of a lisp procedure that is called with the concrete
+/// type argument and must return <c>#t</c>.
+/// </summary>
 public sealed class TypeParamDecl : Node {
     public string Name { get; }
+    public string? Bound { get; }
 
-    public TypeParamDecl(SourcePos pos, string name) : base(pos) {
+    public TypeParamDecl(SourcePos pos, string name, string? bound = null) : base(pos) {
         Name = name;
+        Bound = bound;
     }
-}
-
-/// <summary>
-/// A <c>where</c> clause. <c>class Box[T] where comptime (...) { }</c> has one clause with
-/// <see cref="TypeParamName"/> unset (global); <c>where T comptime (...)</c> attaches the
-/// condition to a single type parameter. Clauses are ANDed together.
-/// </summary>
-public sealed class WhereClause : Node {
-    /// <summary>Type parameter the clause is attached to, or null for a global condition.</summary>
-    public string? TypeParamName { get; }
-    public ComptimeExpr Condition { get; }
-
-    public WhereClause(SourcePos pos, string? typeParamName, ComptimeExpr condition) : base(pos) {
-        TypeParamName = typeParamName;
-        Condition = condition;
-    }
-
-    public override string ToString() =>
-        TypeParamName == null ? $"comptime{Source}" : $"{TypeParamName} comptime{Source}";
-
-    public string Source => Condition.Source;
 }
 
 public sealed class ClassDecl : Decl {
@@ -73,7 +58,9 @@ public sealed class ClassDecl : Decl {
     public string File { get; }
     public List<FieldDecl> Fields { get; } = new();
     public List<TypeParamDecl> TypeParams { get; set; } = new();
-    public List<WhereClause> Where { get; set; } = new();
+
+    /// <summary>Optional <c>where (...)</c> condition: one lisp form, ANDed with the inline bounds.</summary>
+    public ComptimeExpr? Where { get; set; }
 
     public ClassDecl(SourcePos pos, string name, bool isPublic, string file) : base(pos) {
         Name = name;
@@ -124,7 +111,9 @@ public sealed class FuncDecl : Decl {
     public BlockStmt Body { get; }
 
     public List<TypeParamDecl> TypeParams { get; set; } = new();
-    public List<WhereClause> Where { get; set; } = new();
+
+    /// <summary>Optional <c>where (...)</c> condition: one lisp form, ANDed with the inline bounds.</summary>
+    public ComptimeExpr? Where { get; set; }
 
     public FuncDecl(SourcePos pos, string name, bool isPublic, string file, Param? receiver,
         List<Param> parameters, TypeRef? returnType, BlockStmt body) : base(pos) {

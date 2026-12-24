@@ -1,4 +1,6 @@
-func Add[T](a T, b T) T where comptime (or (= T "int64") (= T "float64")) {
+comptime (define (numeric? t) (or (= t "int64") (= t "float64")))
+
+func Add[T: numeric?](a T, b T) T {
     return a + b
 }
 

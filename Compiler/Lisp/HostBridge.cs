@@ -27,6 +27,12 @@ public interface IComptimeHost {
     int? FunctionParamCount(string function);
 
     /// <summary>
+    /// Classifies a type name: "int64" | "float64" | "bool" | "string" | "class" | "List" | "Map",
+    /// or null when the name is not a type. Used by constraint predicates.
+    /// </summary>
+    string? TypeKind(string typeName);
+
+    /// <summary>
     /// Removes a declaration from the reflection view. Used when a <c>where</c> clause drops a
     /// declaration at compile time, so that later comptime forms no longer see it.
     /// </summary>
@@ -41,6 +47,10 @@ public static class HostBuiltins {
     public static void Install(LispEvaluator ev, IComptimeHost host) {
         var g = ev.Global;
 
+        Define(g, "type-kind", 1, 1, (e, a) => {
+            var kind = host.TypeKind(Str(a[0], "type-kind"));
+            return kind == null ? LBool.False : new LString(kind);
+        });
         Define(g, "classes", 0, 0, (e, a) => LValOps.ListFrom(host.ClassNames.ToArray()));
         Define(g, "class?", 1, 1, (e, a) => LBool.Of(host.HasClass(Str(a[0], "class?"))));
         Define(g, "type-params", 1, 1, (e, a) => {

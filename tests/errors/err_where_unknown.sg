@@ -1,0 +1,9 @@
+// a constraint name that is not a lisp procedure is reported where the declaration is written
+public class Named[T: hasName] {
+    public item T
+}
+
+public func main() {
+    n := Named[int64]{item: 1}
+    println(n.item)
+}

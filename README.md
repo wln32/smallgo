@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 48 个用例
+.\tests\run-tests.ps1                      # 50 个用例
 ```
 
 CLI：
@@ -248,41 +248,49 @@ First[int64](List[int64]{1, 2}, 0)    // 调用泛型函数必须显式写 [int6
 - 反射停在声明级：`(classes)` 列的是 `Box` 而不是 `Box[int64]`，`(type-params "Box")` 给 `("T")`，
   `(class? "Box[int64]")` 是 `#f`（实例只在类型检查期间存在）。
 
-### `where` 约束与声明级条件编译
+### 约束：内联 `T: bound` 与 `where (...)`
 
-`where` 的条件是**一段 lisp**，在每个类型参数都绑定成具体类型名（`T = "int64"`）的环境里求值；
-结果必须是 `#t`/`#f`，为假则这个实例**根本不存在**（不复制 AST、不检查函数体、报错点在使用处）：
-
-```go
-class Box[T] where comptime (or (= T "int64") (= T "float64")) { ... }   // 挂在声明上
-func Show[T, U](a T, b U) string where T comptime (numeric? T), U comptime (= U "Item") { ... }
-//   ↑ 子句可以挂在单个类型参数上，多个子句是 AND 关系
-```
-
-谓词就是普通 lisp，所以能力类约束也能写：
-
-```lisp
-(define (numeric? t) (or (= t "int64") (= t "float64")))
-(define (hashable? t) (or (= t "int64") (= t "string") (= t "bool")))
-```
+两种写法并存（Rust 的两段式），语义完全一样：
 
 ```go
-func Names[T](xs List[T]) List[string] where comptime (has-method T "Name")
+func Add[T: numeric?](a T, b T) T { ... }                              // 短形式：内联约束
+func Show[T: numeric?, U: item?](a T, b U) string { ... }              // 每个类型参数一个
+func Pair[T, U](a T, b U) string where (and (numeric? T) (= U "Item")) { ... }  // 复杂条件
+class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种可以同时用
 ```
 
-- 失败时的诊断：`type argument 'Plain' for 'T' does not satisfy 'where T comptime(has-method T "Name")' of 'Named' (evaluated with T = "Plain")`
-- **声明期试跑**：展开声明时会把类型参数绑成占位符 `"<T>"` 跑一遍谓词，忽略布尔结果，只用来抓
-  lisp 层的错误（比如把 `numeric?` 写成 `numric?`）。
-- `where` 是**校验**，不是**能力**：它不给函数体任何额外能力（单态化本来就按实例检查）。
+- **`T: bound`**：`bound` 是一个 **lisp 过程的**名字，编译器用该类型参数的具体类型名调它一次，结果必须是 `#t`。
+  所以 `numeric?` / `hashable?` 这类谓词在 SmallGo 里可以原样写（`?` 是合法标识符字符）。
+- **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
+  复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
+- 两者是 AND 关系；`where` 写在 `[T]` 与 `{` 之间（class）或返回类型之后（func）。
+- 失败时在**使用处**报错，实例根本不会生成：
+  ```
+  type argument 'string' for 'T' does not satisfy 'T: numeric?' of 'Box'
+  the type arguments do not satisfy 'where(has-method T "Name")' of 'Named' (evaluated with T = "Plain")
+  ```
+- **声明期试跑**：读声明时就把 `T` 绑成占位符 `"<T>"` 跑一遍，忽略布尔结果，只抓 lisp 层错误
+  （过程名写错 → `unknown constraint 'hasName': no lisp procedure with that name`；表达式写错 → unbound symbol）。
+- 约束是**门禁**，不是**能力**：它不给函数体任何额外能力（单态化本来就按实例检查）。
+- 谓词是普通 lisp，建议放在 prelude 里 `define`：
+
+  ```lisp
+  (define (numeric? t) (or (= t "int64") (= t "float64")))
+  (define (hashable? t) (or (= t "int64") (= t "string") (= t "bool")))
+  (define (class? t) (= (type-kind t) "class"))     ; (type-kind "...") → "int64"|"class"|"List"|"Map"|...
+  (define (named? t) (and (= (type-kind t) "class") (has-method t "Name")))
+  ```
 
 **非泛型声明上的 `where` = 声明级条件编译**：条件为假时该声明被**整段丢掉**（不注册、不检查），
 并且会从反射视图里移除，所以后面的 `if comptime (class? "X")` 与真实编译结果一致：
 
 ```go
-class Feature where comptime (class? "Box") { ... }   // Box 存在则保留
-class Missing where comptime (class? "Nope") { ... }  // 被丢掉（连带里面的错误也不会报）
+class Feature where (class? "Box") { ... }     // Box 存在则保留
+public const Level = comptime (* 2 3)
+class HighLevel where (> Level 5) { ... }      // 也可以用 SmallGo 常量决定
+class Missing where (class? "Nope") { ... }    // 被丢掉（连带里面的错误也不会报）
 
-if comptime (class? "Missing") {        // false —— 这段不会被编译
+if comptime (class? "Missing") {               // false —— 这段不会被编译
     m := Missing{}
 }
 ```
@@ -497,10 +505,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 现覆盖：算术/溢出/整除/字符串比较、类与引用语义/零值/nil、`List[T]`/`Map[K,V]`（字面量、下标、
 `len/append/has/delete/keys/values`、引用语义与 nil 行为）、泛型（泛型类/方法/函数单态化、
-递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`where comptime` 约束与声明级条件编译、
+递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`T: bound` / `where (...)` 约束与声明级条件编译、
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
-编译期反射、untyped 常量、多文件与可见性，以及 27 个错误/诊断用例。
+编译期反射、untyped 常量、多文件与可见性，以及 30 个错误/诊断用例。
 
 ---
 
@@ -518,10 +526,11 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
   检查（C++ 模板式），错误带 `in instantiation Box[Point].Sum` 上下文。
 - **Phase C ✅**：实例化时**重跑 comptime**，把类型实参绑进 lisp 子环境（`T` = `"int64"`），
   于是 `if comptime (= T "int64") { ... }` 按类型特化。
-- **W ✅**：`where comptime (...)` 约束（挂在声明上或单个类型参数上，全部 AND）+ 非泛型声明上的
-  `where` = 声明级条件编译（声明被整段丢弃并从反射视图移除）。
+- **W ✅**：约束——内联 `T: numeric?`（Rust 的 `T: Bound`，值就是 lisp 过程名）+ `where (...)`（一个
+  lisp 形式，看得见全部类型参数），两者 AND；非泛型声明上的 `where` = 声明级条件编译
+  （声明被整段丢弃并从反射视图移除）。
 
-明确**跳过**：类型集合约束 `[T int64 | float64]`（`where comptime` + lisp 库 `define` 已覆盖其表达力，
+明确**跳过**：类型集合约束 `[T int64 | float64]`（`T: bound` + `where` + lisp 库 `define` 已覆盖其表达力，
 且我们的单态化不需要约束提供"能力"）。
 
 其它待办（按价值排序）：

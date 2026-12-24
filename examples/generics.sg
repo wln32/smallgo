@@ -5,13 +5,13 @@ comptime (begin
     (define (hashable? t) (or (= t "int64") (= t "string") (= t "bool"))))
 
 // A generic container. The constraint is a gate checked per instantiation.
-public class Box[T] where comptime (class? T) {
+public class Box[T] where (class? T) {
     public value T
     public label string
 }
 
 // 'numeric? T' allows int64 and float64 only; the body uses '+' which needs it
-public class Number[T] where comptime (numeric? T) {
+public class Number[T] where (numeric? T) {
     public value T
 }
 
@@ -20,7 +20,7 @@ public func (n Number[T]) Doubled() T {
 }
 
 // a capability constraint: T must have a Name method
-public class Named[T] where T comptime (has-method T "Name") {
+public class Named[T] where (has-method T "Name") {
     public item T
 }
 
@@ -49,7 +49,7 @@ public func First[T](xs List[T], fallback T) T {
 }
 
 // declaration-level conditional compilation: dropped if the class is not declared
-public class DebugInfo where comptime (class? "NoSuchClass") {
+public class DebugInfo where (class? "NoSuchClass") {
     public trace string
 }
 

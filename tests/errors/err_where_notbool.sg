@@ -1,4 +1,4 @@
-public class Box[T] where comptime (+ 1 2) {
+public class Box[T] where (+ 1 2) {
     public value T
 }
 

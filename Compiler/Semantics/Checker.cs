@@ -194,37 +194,32 @@ public sealed class Checker {
     }
 
     /// <summary>
-    /// Evaluates the <c>where</c> clauses of a generic declaration for one instantiation. Each
-    /// clause sees every type parameter bound to its concrete type name, so conditions such as
-    /// <c>(class? T)</c>, <c>(has-method T "Name")</c> or <c>(or (= K "string") ...)</c> work.
+    /// Evaluates the constraints of a generic declaration for one instantiation:
+    /// the inline bounds <c>T: numeric?</c> (each a lisp procedure called with the concrete type
+    /// argument) and the single <c>where (...)</c> form, which sees every type parameter bound to
+    /// its concrete type name. All of them must hold.
     /// </summary>
-    private bool WhereSatisfied(List<WhereClause> clauses, List<TypeParamDecl> typeParams,
-        List<SgType> argTypes, string declaredName, SourcePos usePos) {
-        if (clauses.Count == 0) return true;
+    private bool ConstraintsSatisfied(List<TypeParamDecl> typeParams, List<SgType> argTypes,
+        ComptimeExpr? where, string declaredName, SourcePos usePos) {
         if (_expander == null) return true; // no lisp engine available: nothing to check with
 
         var values = TypeParamValues(typeParams, argTypes);
         string bindings = string.Join(", ", values.Select(kv => $"{kv.Key} = \"{kv.Value}\""));
 
-        foreach (var clause in clauses) {
-            if (_expander.EvalWhereCondition(clause, values, usePos)) continue;
-
-            // find the argument the clause is attached to, for a precise message
-            string subject = "type arguments";
-            if (clause.TypeParamName != null) {
-                for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
-                    if (typeParams[i].Name == clause.TypeParamName) {
-                        subject = $"type argument '{argTypes[i].Display}' for '{clause.TypeParamName}'";
-                        break;
-                    }
-                }
-            } else if (typeParams.Count == 1 && argTypes.Count == 1) {
-                subject = $"type argument '{argTypes[0].Display}' for '{typeParams[0].Name}'";
-            }
-            Error(usePos, $"{subject} does not satisfy 'where {clause}' of '{declaredName}' (evaluated with {bindings})");
+        // inline bounds first: they are the cheap, most common case
+        for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
+            string? bound = typeParams[i].Bound;
+            if (bound == null) continue;
+            if (_expander.EvalTypeParamBound(bound, argTypes[i].Display, usePos)) continue;
+            Error(usePos,
+                $"type argument '{argTypes[i].Display}' for '{typeParams[i].Name}' does not satisfy '{typeParams[i].Name}: {bound}' of '{declaredName}'");
             return false;
         }
-        return true;
+
+        if (where == null) return true;
+        if (_expander.EvalCondition(where, values, usePos)) return true;
+        Error(usePos, $"the type arguments do not satisfy 'where{where.Source}' of '{declaredName}' (evaluated with {bindings})");
+        return false;
     }
 
     // ------------------------------------------------------------ instantiation
@@ -239,7 +234,7 @@ public sealed class Checker {
         if (_result.Classes.ContainsKey(instanceName)) return instanceName;
 
         // the constraint is a gate: if it fails, this instantiation does not exist at all
-        if (!WhereSatisfied(generic.Where, generic.TypeParams, argTypes, generic.Name, usePos)) return null;
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, generic.Name, usePos)) return null;
 
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
@@ -296,7 +291,7 @@ public sealed class Checker {
         string instanceName = InstanceName(generic.Name, argTypes);
         if (_result.Functions.TryGetValue(instanceName, out var existing)) return existing;
 
-        if (!WhereSatisfied(generic.Where, generic.TypeParams, argTypes, generic.Name, usePos)) return null;
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, generic.Name, usePos)) return null;
 
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
@@ -398,7 +393,7 @@ public sealed class Checker {
                 // a method whose receiver is a generic class: kept with the template, specialized
                 // for every instantiation of that class
                 if (fn.Receiver != null && _genericClasses.ContainsKey(fn.Receiver.Type.Name)) {
-                    if (fn.Where.Count > 0) {
+                    if (fn.Where != null) {
                         Error(fn.Pos, "a method cannot have its own 'where' clause; put it on the class");
                         continue;
                     }

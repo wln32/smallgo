@@ -10,13 +10,13 @@ comptime (begin
     (define (has-box? _) (class? "Box")))
 
 // kept: Box exists
-public class Feature where comptime (has-box? 0) {
+public class Feature where (has-box? 0) {
     public on bool
 }
 
 // dropped: 'Nope' was never declared. If this class were compiled, the field below
 // would be an error, and any use of Missing would be one too.
-public class Missing where comptime (class? "Nope") {
+public class Missing where (class? "Nope") {
     public broken NoSuchType
 }
 
@@ -24,11 +24,11 @@ public class Missing where comptime (class? "Nope") {
 public const Level = comptime (* 2 3)
 public const Enabled = comptime (> Level 5)
 
-public class HighLevel where comptime (> Level 5) {
+public class HighLevel where (> Level 5) {
     public tag string
 }
 
-public class LowLevel where comptime (< Level 5) {
+public class LowLevel where (< Level 5) {
     public tag string
 }
 

@@ -70,16 +70,19 @@ public sealed class ComptimeExpander {
                 break;
 
             case ClassDecl cls:
-                // generic 'where' clauses are decided per instantiation; at declaration level
-                // we only sanity check the lisp expressions
-                if (cls.Where.Count > 0) DryRunWhere(cls.Where, cls.TypeParams);
+                // generic constraints are decided per instantiation; at declaration level we
+                // only sanity check the lisp expressions
+                if (cls.IsGeneric) DryRunConstraints(cls.TypeParams, cls.Where);
                 break;
 
             case FuncDecl fn:
                 // generic bodies are expanded later, once per instantiation, with the type
                 // parameters bound in the lisp environment
-                if (fn.Where.Count > 0) DryRunWhere(fn.Where, fn.TypeParams);
-                if (IsGenericBody(fn)) break;
+                if (IsGenericBody(fn)) {
+                    DryRunConstraints(fn.TypeParams, fn.Where);
+                    break;
+                }
+                if (fn.Where != null) DryRunConstraints(fn.TypeParams, fn.Where);
                 fn.Body.Stmts = ExpandStmts(fn.Body.Stmts);
                 break;
         }
@@ -115,39 +118,35 @@ public sealed class ComptimeExpander {
     /// known.
     /// </summary>
     private bool DeclarationEnabled(Decl decl) {
-        List<WhereClause>? clauses = null;
+        ComptimeExpr? condition = null;
         switch (decl) {
             case ClassDecl cls when !cls.IsGeneric:
-                clauses = cls.Where;
+                condition = cls.Where;
                 break;
             case FuncDecl fn when !IsGenericBody(fn):
-                clauses = fn.Where;
+                condition = fn.Where;
                 break;
         }
-        if (clauses == null || clauses.Count == 0) return true;
-
-        foreach (var clause in clauses) {
-            if (!EvalWhereCondition(clause, EmptyTypeParams, clause.Pos)) return false;
-        }
-        return true;
+        if (condition == null) return true;
+        return EvalCondition(condition, EmptyTypeParams, condition.Pos);
     }
 
     /// <summary>
-    /// Evaluates a <c>where</c> clause with the type parameters bound to their concrete type
-    /// names. Diagnostics (lisp errors, non-boolean results) are reported at
+    /// Evaluates a <c>where (...)</c> condition with the type parameters bound to their concrete
+    /// type names. Diagnostics (lisp errors, non-boolean results) are reported at
     /// <paramref name="reportPos"/>, so a failed constraint points at the use site.
     /// </summary>
-    public bool EvalWhereCondition(WhereClause clause, IReadOnlyDictionary<string, string> typeParamValues, SourcePos reportPos) {
+    public bool EvalCondition(ComptimeExpr condition, IReadOnlyDictionary<string, string> typeParamValues, SourcePos reportPos) {
         var child = new LispEnv(_ev.Global);
         foreach (var kv in typeParamValues) child.Define(kv.Key, new LString(kv.Value));
 
         var savedEnv = _currentEnv;
         _currentEnv = child;
         try {
-            var value = EvalLisp(clause.Condition.Source, reportPos);
+            var value = EvalLisp(condition.Source, reportPos);
             if (value == null) return false;
             if (value is LBool b) return b.Value;
-            _diags.Error(reportPos, $"the 'where' condition '{clause}' must evaluate to #t or #f, got {value.Print(true)}");
+            _diags.Error(reportPos, $"a 'where' condition must evaluate to #t or #f, got {value.Print(true)}");
             return false;
         } finally {
             _currentEnv = savedEnv;
@@ -155,12 +154,50 @@ public sealed class ComptimeExpander {
     }
 
     /// <summary>
-    /// Declaration-time sanity check for generic constraints: evaluates the lisp expression with
-    /// placeholder type parameters and ignores the boolean result, so a typo in the expression is
-    /// reported where the declaration is written rather than at the first instantiation.
+    /// Evaluates an inline constraint <c>T: bound</c>: the lisp procedure <paramref name="boundName"/>
+    /// is called with the concrete type argument and must return <c>#t</c>.
     /// </summary>
-    private void DryRunWhere(List<WhereClause> clauses, List<TypeParamDecl> typeParams) {
+    public bool EvalTypeParamBound(string boundName, string typeArgument, SourcePos reportPos) {
+        var procedure = _ev.Global.Lookup(boundName);
+        if (procedure == null) {
+            _diags.Error(reportPos, $"unknown constraint '{boundName}': no lisp procedure with that name (define it with (define ({boundName} t) ...))");
+            return false;
+        }
+        if (procedure is not (LClosure or LBuiltin)) {
+            _diags.Error(reportPos, $"constraint '{boundName}' is not a procedure");
+            return false;
+        }
+        try {
+            _ev.ResetSteps();
+            var value = _ev.Apply(procedure, new LVal[] { new LString(typeArgument) });
+            if (value is LBool b) return b.Value;
+            _diags.Error(reportPos, $"constraint '{boundName}' must return #t or #f, got {value.Print(true)}");
+            return false;
+        } catch (LispException ex) {
+            _diags.Error(reportPos, $"constraint '{boundName}' failed: {ex.Message}");
+            return false;
+        } finally {
+            _ev.ResetSteps();
+        }
+    }
+
+    /// <summary>
+    /// Declaration-time sanity check for generic constraints: evaluates the inline bounds and the
+    /// <c>where</c> form with placeholder type parameters and ignores the boolean results, so a
+    /// typo (an unknown procedure, a broken lisp expression) is reported where the declaration is
+    /// written rather than at the first instantiation.
+    /// </summary>
+    private void DryRunConstraints(List<TypeParamDecl> typeParams, ComptimeExpr? where) {
         if (typeParams.Count == 0) return;
+
+        foreach (var p in typeParams) {
+            if (p.Bound == null) continue;
+            // a false result is expected with a placeholder argument; only real errors (unknown
+            // procedure, non-boolean return, lisp error) produce a diagnostic here
+            EvalTypeParamBound(p.Bound, $"<{p.Name}>", p.Pos);
+        }
+        if (where == null) return;
+
         var placeholders = new Dictionary<string, string>();
         foreach (var p in typeParams) placeholders[p.Name] = $"<{p.Name}>";
 
@@ -170,7 +207,8 @@ public sealed class ComptimeExpander {
         var savedEnv = _currentEnv;
         _currentEnv = child;
         try {
-            foreach (var clause in clauses) EvalLisp(clause.Condition.Source, clause.Pos);
+            // the boolean result is irrelevant: only lisp level errors are reported
+            EvalLisp(where.Source, where.Pos);
         } finally {
             _currentEnv = savedEnv;
         }

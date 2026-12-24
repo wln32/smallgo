@@ -1,0 +1,13 @@
+comptime (define (numeric? t) (or (= t "int64") (= t "float64")))
+
+func Add[T, U](a T, b U) string where (and (numeric? T) (= U "Item")) {
+    return str(a) + str(b)
+}
+
+public class Item {
+    public name string
+}
+
+public func main() {
+    println(Add[string, Item]("a", Item{name: "x"}))
+}
