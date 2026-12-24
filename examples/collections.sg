@@ -1,0 +1,83 @@
+// SmallGo example: built-in List[T] and Map[K, V].
+// Both are reference types: assigning copies the reference, the zero value is nil,
+// and == compares identity (or against nil).
+
+public class Task {
+    public title string
+    public done bool
+}
+
+public func (t Task) Label() string {
+    if t.done {
+        return "[x] " + t.title
+    }
+    return "[ ] " + t.title
+}
+
+func countDone(tasks List[Task]) int64 {
+    var n int64 = 0
+    for i := 0; i < len(tasks); i++ {
+        if tasks[i].done {
+            n++
+        }
+    }
+    return n
+}
+
+func totalHours(hours Map[string, int64]) int64 {
+    var total int64 = 0
+    ks := keys(hours)
+    for i := 0; i < len(ks); i++ {
+        total += hours[ks[i]]
+    }
+    return total
+}
+
+const TaskCount = comptime (* 2 2)
+
+public func main() {
+    tasks := List[Task]{
+        Task{title: "write the lexer"},
+        Task{title: "write the parser", done: true},
+    }
+    tasks = append(tasks, Task{title: "comptime"})
+
+    for i := 0; i < len(tasks); i++ {
+        println(tasks[i].Label())
+    }
+    println(countDone(tasks) + TaskCount)
+
+    // reference semantics: 'alias' sees the change made through 'tasks'
+    alias := tasks
+    tasks[0].done = true
+    println(alias[0].Label())
+    println(alias == tasks)
+
+    // map: keys are returned in a deterministic order (int64 ascending, string by byte order)
+    hours := Map[string, int64]{"lexer": 3, "parser": 5, "comptime": 8}
+    println(hours)
+    println(keys(hours))
+    println(totalHours(hours))
+    println(has(hours, "parser"))
+    println(hours["missing"])
+    delete(hours, "lexer")
+    println(keys(hours))
+    println(len(hours))
+
+    // containers hold containers
+    byTag := Map[string, List[string]]{
+        "done": List[string]{},
+        "todo": List[string]{},
+    }
+    byTag["todo"] = append(byTag["todo"], "review")
+    println(byTag)
+
+    // a nil container is usable for reading and len(), not for writing
+    var empty List[string]
+    var noMap Map[string, int64]
+    println(len(empty))
+    println(has(noMap, "x"))
+    println(noMap["x"])
+    empty = append(empty, "first")
+    println(empty)
+}

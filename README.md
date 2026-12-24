@@ -1,7 +1,7 @@
 # SmallGo — 带编译期 Lisp 求值的 Go 子集编译器
 
-SmallGo 是一门 Go 风格的极小子集语言，只有 4 个标量类型（`int64`、`float64`、`bool`、`string`）加 `class`，
-并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
+SmallGo 是一门 Go 风格的极小子集语言：4 个标量类型（`int64`、`float64`、`bool`、`string`）、`class`，
+以及两个内置泛型容器 `List[T]` / `Map[K, V]`；并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
 
 亮点是 `if comptime (...)`：条件在编译期求值，**未被选中的分支会在类型检查之前被整段删除**，
 所以那段代码根本不需要合法、不需要类型正确、甚至可以引用不存在的类。
@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 31 个用例
+.\tests\run-tests.ps1                      # 38 个用例
 ```
 
 CLI：
@@ -66,7 +66,8 @@ smallgo types examples\config.sg      # 可以看到被删除的分支已经不�
   因此 `} else` 必须写在同一行（写成两行会给出明确报错）。
 - 注释 `//`、`/* */`。
 - 字面量：`123`、`0x1F`、`0b1010`、`0o17`、`1_000`、`1.5`、`1e9`、`"转义"`、`` `原始串` ``。
-- **没有** `[]`（切片/数组）、`&`/`|`/`^`/`<<` 等位运算——遇到会直接报错说明不支持。
+- **没有** `&`/`|`/`^`/`<<` 等位运算——遇到会直接报错说明不支持。
+- `[` `]` 只有两种用途：类型参数（`List[int64]`）和下标（`xs[0]`）。同理 `]` 是自动分号的终止符。
 
 ### 类型
 
@@ -77,6 +78,8 @@ smallgo types examples\config.sg      # 可以看到被删除的分支已经不�
 | `bool` | `false` | `&& || !`，短路求值 |
 | `string` | `""` | 不可变，`+` 拼接，`== != < <= > >=` 按字典序（ordinal） |
 | `class` | `nil` | **引用语义**，变量只持有引用 |
+| `List[T]` | `nil` | 内置泛型列表，**引用语义**（见下节） |
+| `Map[K, V]` | `nil` | 内置泛型映射，**引用语义**；`K` 只能是 `int64` / `string` / `bool` |
 
 - 没有隐式数值转换，`int64 + float64` 报错；转换必须显式：`int64(x)`、`float64(x)`（float→int 截断）。
 - `string(x)` 只在 `x` 已是 string 时可用；要把任意标量变字符串用内建 `str(x)`。
@@ -151,20 +154,66 @@ println(d.value)            // 运行时错误: nil pointer dereference: cannot 
 
 方法接收者永远是引用（没有"值接收者 vs 指针接收者"这层复杂度）。
 
+### 容器：`List[T]` 与 `Map[K, V]`
+
+内置泛型容器，**引用语义**（和 class 一样只持有引用），零值是 `nil`，`==`/`!=` 只能和同类或 `nil` 比较：
+
+```go
+xs := List[int64]{1, 2, 3}                 // 字面量
+ys := xs                                   // 同一个列表
+xs = append(xs, 4)                         // 就地追加并返回它
+ys[0] = 100                                // 通过 ys 也能看到
+println(len(xs), xs[2])                    // len / 下标
+
+m := Map[string, int64]{"a": 1, "b": 2}    // 字面量（键值对）
+m["c"] = 3                                 // 写
+println(m["a"], has(m, "zzz"))             // 读；缺键读成零值，has 判存在
+delete(m, "b")
+println(keys(m), values(m))                // keys 有序：int64 升序 / bool / string 按字节序
+```
+
+| 内建函数 | 说明 |
+|---|---|
+| `len(s \| xs \| m)` | 字符串字节数 / 列表长度 / 映射大小；`nil` 计数为 0 |
+| `append(xs, v)` | 追加元素，**就地修改并返回同一个列表**；`xs` 为 `nil` 时新建一个返回 |
+| `has(m, k)` | 键是否存在（`nil` 视为不存在） |
+| `delete(m, k)` | 删除键（不存在也无所谓，`nil` 上是空操作） |
+| `keys(m)` / `values(m)` | 返回 `List[K]` / `List[V]`，按上表顺序排列（确定性输出） |
+
+语义细节：
+
+- `xs[i]` 越界 → 运行时错误 `index out of range [i] with length n`，带源码位置。
+- `m[k]` 缺键 → 返回 `V` 的零值（和 Go 一致）；`has(m, k)` 用来区分"没有"和"零值"。
+- 对 `nil` 映射**读**是安全的（返回零值），**写**报错 `assignment to entry in a nil map`。
+- 对 `nil` 列表按下标读/写会报 `index out of range`，`len`/`has`/`keys`/`delete` 都安全。
+- 可以用 `keys(m)` + 下标遍历映射（还没有 `range`）：
+
+  ```go
+  ks := keys(m)
+  for i := 0; i < len(ks); i++ { println(ks[i], m[ks[i]]) }
+  ```
+
+- 容器可以嵌套、可以做参数/返回值/类字段：`List[List[int64]]`、`Map[string, List[Point]]`。
+- **`[` 的消歧规则**：类型位置（字段/参数/返回/`var`/嵌套类型参数）里的 `Ident[...]` 一定是类型实参；
+  表达式位置里的 `[` 默认是下标，只有「`Ident[...]` 后面紧跟 `{`」时才按容器字面量解析
+  （即 `List[int64]{1}` 是字面量，`xs[0]{` 不会出现；`if`/`for` 头部里同样要求加括号）。
+
 ### 内建函数
 
 | 名称 | 说明 |
 |---|---|
 | `print(v...)` | 拼接输出，无分隔无换行 |
 | `println(v...)` | 空格分隔 + 换行 |
-| `len(s)` | 字符串字节长度 → `int64` |
-| `str(v)` | 任意标量 → `string` |
+| `len(s \| xs \| m)` | 见上节 |
+| `append(xs, v)` `has(m, k)` `delete(m, k)` `keys(m)` `values(m)` | 见上节 |
+| `str(v)` | 任意值 → `string` |
 | `int64(x)` `float64(x)` `string(x)` `bool(x)` | 类型转换 |
 
 ### v1 明确不做
 
-切片/数组/map、interface、泛型、goroutine/channel、`defer`/`panic`/`recover`、`switch`、`goto`、
-多返回值、闭包/函数值、可变参数、包与 import、继承/嵌入、`range`、方法值、`type` 别名。
+自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
+`defer`/`panic`/`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
+继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）。
 
 ---
 
@@ -355,21 +404,32 @@ tests/errors/<name>.files    同上，用于多文件错误用例
 tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 ```
 
-现覆盖：算术/溢出/整除/字符串比较、类与引用语义/零值/nil、循环控制流、递归与相互递归、
+现覆盖：算术/溢出/整除/字符串比较、类与引用语义/零值/nil、`List[T]`/`Map[K,V]`（字面量、下标、
+`len/append/has/delete/keys/values`、引用语义与 nil 行为）、循环控制流、递归与相互递归、
 lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、语句位置 comptime）、
 comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、编译期反射、
-untyped 常量、多文件与可见性，以及 17 个错误/诊断用例。
+untyped 常量、多文件与可见性，以及 22 个错误/诊断用例。
 
 ---
 
 ## 路线图
 
-已经跑通：v1 语言子集 + Lisp 引擎 + comptime + 编译期反射 + 解释器 + CLI + 测试。
+已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + Lisp 引擎 + comptime + 编译期反射 + 解释器 + CLI + 测试。
 
-下一步（按价值排序）：
+**泛型三阶段**（已定方案）：
 
-1. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
-2. 字节码 VM 替换解释器（保持同一份 AST，测试用例为验收基准）。
-3. 语言扩展：`switch`、切片/map、多返回值、函数值（`lambda` 已经是 lisp 侧的既有能力）。
-4. comptime 侧：`(read-file ...)`（默认关闭）、`(go-expr ...)` 之类的代码模板内建。
+- **Phase A ✅ 已完成**：内置 `List[T]` / `Map[K, V]`——类型实参、字面量、下标、内建函数、
+  引用语义与 nil；解释器里它们是两种 `SgKind`。这一阶段**完全不碰 comptime**。
+- **Phase B**：自定义泛型 `class Box[T]` / 泛型函数，**单态化**（按实例复制未展开的 AST → 起名
+  `Box[int64]` → 检查一份副本）。没有 interface/约束，所以泛型体只能按实例检查（C++ 模板式），
+  泛型体内的 `comptime` 在 Phase B 里**禁止**（否则会被一次性决断并共享给所有实例，静默出错）。
+- **Phase C**：实例化时**重跑一遍 comptime**，把类型实参绑进 lisp 环境（`T` = `"int64"`），
+  于是 `if comptime (= T "int64") { ... }` 可用——这是"按类型特化"的关键一步。
+
+其它待办（按价值排序）：
+
+1. `for range xs { }` / `for k, v := range m { }`：目前用 `len` + 下标、或 `keys(m)` + 下标遍历。
+2. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
+3. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
+4. 语言扩展：`switch`、多返回值、函数值/闭包、可变参数。
 5. 增量编译 / 缓存编译期结果。
