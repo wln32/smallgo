@@ -1,0 +1,79 @@
+// SmallGo example: generics, monomorphization, comptime specialization and constraints.
+
+comptime (begin
+    (define (numeric? t) (or (= t "int64") (= t "float64")))
+    (define (hashable? t) (or (= t "int64") (= t "string") (= t "bool"))))
+
+// A generic container. The constraint is a gate checked per instantiation.
+public class Box[T] where comptime (class? T) {
+    public value T
+    public label string
+}
+
+// 'numeric? T' allows int64 and float64 only; the body uses '+' which needs it
+public class Number[T] where comptime (numeric? T) {
+    public value T
+}
+
+public func (n Number[T]) Doubled() T {
+    return n.value + n.value
+}
+
+// a capability constraint: T must have a Name method
+public class Named[T] where T comptime (has-method T "Name") {
+    public item T
+}
+
+// comptime is re-run for every instantiation with T bound, so 'if comptime' specializes
+public func (b Box[T]) Describe() string {
+    if comptime (class? T) {
+        return b.label + " -> " + (b.value).Name()
+    }
+    return b.label + " -> " + comptime (string-append "?" T)
+}
+
+public class Item {
+    public title string
+}
+
+public func (i Item) Name() string {
+    return i.title
+}
+
+// a generic function with explicit type arguments at the call site
+public func First[T](xs List[T], fallback T) T {
+    if len(xs) > 0 {
+        return xs[0]
+    }
+    return fallback
+}
+
+// declaration-level conditional compilation: dropped if the class is not declared
+public class DebugInfo where comptime (class? "NoSuchClass") {
+    public trace string
+}
+
+public func main() {
+    n := Number[int64]{value: 21}
+    println(n.Doubled())
+    f := Number[float64]{value: 1.25}
+    println(f.Doubled())
+
+    b := Box[Item]{value: Item{title: "hello"}, label: "box"}
+    println(b.Describe())
+
+    named := Named[Item]{item: Item{title: "named"}}
+    println(named.item.Name())
+
+    println(First[int64](List[int64]{4, 5}, 0))
+    println(First[string](List[string]{}, "none"))
+
+    println(comptime (string-join (type-params "Box") ","))
+    println(comptime (class? "DebugInfo"))
+    if comptime (class? "DebugInfo") {
+        d := DebugInfo{trace: "never compiled"}
+        println(d.trace)
+    } else {
+        println("DebugInfo was compiled out")
+    }
+}

@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 38 个用例
+.\tests\run-tests.ps1                      # 48 个用例
 ```
 
 CLI：
@@ -213,7 +213,81 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
 
 自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
 `defer`/`panic`/`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
-继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）。
+继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）、
+类型参数的自动推断（泛型调用必须显式写类型实参）、类型集合约束（`[T int64 | float64]`）。
+
+### 泛型（单态化）
+
+```go
+class Box[T] {                        // 泛型类
+    public value T
+}
+
+func (b Box[T]) Get() T { ... }       // 方法：接收者写 Box[T]，类型参数来自类
+func (b Box[T]) Set(v T) { ... }
+
+func First[T](xs List[T], fallback T) T { ... }    // 泛型函数
+
+a := Box[int64]{value: 1}             // 构造时必须写类型实参
+b := Box[string]{value: "hi"}
+First[int64](List[int64]{1, 2}, 0)    // 调用泛型函数必须显式写 [int64]
+```
+
+- **单态化**：每个 `Box[int64]` 是一份独立的代码（复制 AST → 替换类型参数 → 单独类型检查）。
+  所以 `Box[int64]` 和 `Box[string]` 各有各的方法、各有一份类型表，解释器不需要动态分派。
+- **不需要 interface / 约束来保证合法性**：因为按实例检查，`a + b` 能不能用由那个具体实例决定。
+  没有约束时，错误出现在构造函数体里，并带上实例上下文：
+
+  ```
+  stack.sg:8:20: error: invalid operation: Point + Point
+    in instantiation Box[Point].Sum
+  ```
+- **实例上限 200**，超过就报错（防止组合爆炸）。
+- 递归泛型可用：`class Node[T] { public next Node[T] }`（实例化前先登记实例名，所以不会死循环）。
+- 泛型声明**没人实例化就不会被检查**（C++ 模板的既有行为）：模板里的错误只有在用它的时候才报。
+- 反射停在声明级：`(classes)` 列的是 `Box` 而不是 `Box[int64]`，`(type-params "Box")` 给 `("T")`，
+  `(class? "Box[int64]")` 是 `#f`（实例只在类型检查期间存在）。
+
+### `where` 约束与声明级条件编译
+
+`where` 的条件是**一段 lisp**，在每个类型参数都绑定成具体类型名（`T = "int64"`）的环境里求值；
+结果必须是 `#t`/`#f`，为假则这个实例**根本不存在**（不复制 AST、不检查函数体、报错点在使用处）：
+
+```go
+class Box[T] where comptime (or (= T "int64") (= T "float64")) { ... }   // 挂在声明上
+func Show[T, U](a T, b U) string where T comptime (numeric? T), U comptime (= U "Item") { ... }
+//   ↑ 子句可以挂在单个类型参数上，多个子句是 AND 关系
+```
+
+谓词就是普通 lisp，所以能力类约束也能写：
+
+```lisp
+(define (numeric? t) (or (= t "int64") (= t "float64")))
+(define (hashable? t) (or (= t "int64") (= t "string") (= t "bool")))
+```
+
+```go
+func Names[T](xs List[T]) List[string] where comptime (has-method T "Name")
+```
+
+- 失败时的诊断：`type argument 'Plain' for 'T' does not satisfy 'where T comptime(has-method T "Name")' of 'Named' (evaluated with T = "Plain")`
+- **声明期试跑**：展开声明时会把类型参数绑成占位符 `"<T>"` 跑一遍谓词，忽略布尔结果，只用来抓
+  lisp 层的错误（比如把 `numeric?` 写成 `numric?`）。
+- `where` 是**校验**，不是**能力**：它不给函数体任何额外能力（单态化本来就按实例检查）。
+
+**非泛型声明上的 `where` = 声明级条件编译**：条件为假时该声明被**整段丢掉**（不注册、不检查），
+并且会从反射视图里移除，所以后面的 `if comptime (class? "X")` 与真实编译结果一致：
+
+```go
+class Feature where comptime (class? "Box") { ... }   // Box 存在则保留
+class Missing where comptime (class? "Nope") { ... }  // 被丢掉（连带里面的错误也不会报）
+
+if comptime (class? "Missing") {        // false —— 这段不会被编译
+    m := Missing{}
+}
+```
+
+> 注意：丢掉一个类不会自动丢掉它的方法（方法也是顶层声明），需要一起加 `where` 或一起不用。
 
 ---
 
@@ -254,6 +328,21 @@ if comptime (cond ((= N 5) #t) (else #f)) {
   要传出去就先 `string-join` / `format` 压成字符串。
 - `if comptime` 的条件必须是 `#t` 或 `#f`；展开器把整个 `if` 替换成被选中的分支（`else if` 链逐个处理），
   未选中的分支在类型检查前就消失了。
+- **泛型体里的 `comptime` 会按实例重跑一遍**，此时类型参数已绑成类型名字符串，
+  所以 `if comptime (= T "int64") { ... }` 能按具体类型特化（等价于 C++ 的 `if constexpr`）：
+
+  ```go
+  func (b Box[T]) Twice() T {
+      if comptime (= T "int64") {
+          return b.value + b.value      // int 路径
+      } else if comptime (= T "string") {
+          return b.value + b.value      // string 路径
+      }
+      return b.value                    // 其它 T：上面的 '+" 分支根本没被编译
+  }
+  ```
+
+  `T` 只在 `comptime (...)` 里面可见（它是类型，不是值）：写 `println(T)` 是 `undefined: T`。
 - `comptime (...) && runtimeCond` 这种混用是合法的：它退化成普通 `if`（不再裁剪分支）。
 - 语句位置的 `comptime` 不受"必须产出标量"的限制（值被丢弃），所以 `(define ...)`、`(print ...)` 都能写。
 - `for comptime`（编译期展开循环）v1 未做。
@@ -313,6 +402,7 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 |---|---|
 | `(classes)` | 类名列表 |
 | `(class? "Point")` | 类是否存在 |
+| `(type-params "Box")` | 泛型类的类型参数名列表（非泛型返回 `()`） |
 | `(fields "Point")` | 字段名列表 |
 | `(methods "Point")` | 方法名列表 |
 | `(field-type "Point" "x")` | 字段类型名，或 `#f` |
@@ -367,7 +457,8 @@ Compiler/Comptime/ComptimeHost.cs   程序声明快照（给反射用）
 Compiler/Comptime/ComptimeExpander.cs  comptime 求值 / 分支裁剪 / const 注入
 Compiler/Semantics/Types.cs         SgType
 Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
-Compiler/Semantics/Checker.cs       类型检查
+Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）
+Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
 Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
 Compiler/Runtime/Interpreter.cs     解释器
 examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
@@ -405,31 +496,39 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 ```
 
 现覆盖：算术/溢出/整除/字符串比较、类与引用语义/零值/nil、`List[T]`/`Map[K,V]`（字面量、下标、
-`len/append/has/delete/keys/values`、引用语义与 nil 行为）、循环控制流、递归与相互递归、
-lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、语句位置 comptime）、
-comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、编译期反射、
-untyped 常量、多文件与可见性，以及 22 个错误/诊断用例。
+`len/append/has/delete/keys/values`、引用语义与 nil 行为）、泛型（泛型类/方法/函数单态化、
+递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`where comptime` 约束与声明级条件编译、
+循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
+语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
+编译期反射、untyped 常量、多文件与可见性，以及 27 个错误/诊断用例。
 
 ---
 
 ## 路线图
 
-已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + Lisp 引擎 + comptime + 编译期反射 + 解释器 + CLI + 测试。
+已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
+（含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试。
 
-**泛型三阶段**（已定方案）：
+**泛型三阶段（已全部落地）**：
 
-- **Phase A ✅ 已完成**：内置 `List[T]` / `Map[K, V]`——类型实参、字面量、下标、内建函数、
+- **Phase A ✅**：内置 `List[T]` / `Map[K, V]`——类型实参、字面量、下标、内建函数、
   引用语义与 nil；解释器里它们是两种 `SgKind`。这一阶段**完全不碰 comptime**。
-- **Phase B**：自定义泛型 `class Box[T]` / 泛型函数，**单态化**（按实例复制未展开的 AST → 起名
-  `Box[int64]` → 检查一份副本）。没有 interface/约束，所以泛型体只能按实例检查（C++ 模板式），
-  泛型体内的 `comptime` 在 Phase B 里**禁止**（否则会被一次性决断并共享给所有实例，静默出错）。
-- **Phase C**：实例化时**重跑一遍 comptime**，把类型实参绑进 lisp 环境（`T` = `"int64"`），
-  于是 `if comptime (= T "int64") { ... }` 可用——这是"按类型特化"的关键一步。
+- **Phase B ✅**：自定义泛型 `class Box[T]` / 泛型函数，**单态化**（按实例深拷贝未展开的 AST →
+  起名 `Box[int64]` → 独立类型检查 → 实例上限 200）。没有 interface/约束，所以泛型体只能按实例
+  检查（C++ 模板式），错误带 `in instantiation Box[Point].Sum` 上下文。
+- **Phase C ✅**：实例化时**重跑 comptime**，把类型实参绑进 lisp 子环境（`T` = `"int64"`），
+  于是 `if comptime (= T "int64") { ... }` 按类型特化。
+- **W ✅**：`where comptime (...)` 约束（挂在声明上或单个类型参数上，全部 AND）+ 非泛型声明上的
+  `where` = 声明级条件编译（声明被整段丢弃并从反射视图移除）。
+
+明确**跳过**：类型集合约束 `[T int64 | float64]`（`where comptime` + lisp 库 `define` 已覆盖其表达力，
+且我们的单态化不需要约束提供"能力"）。
 
 其它待办（按价值排序）：
 
 1. `for range xs { }` / `for k, v := range m { }`：目前用 `len` + 下标、或 `keys(m)` + 下标遍历。
 2. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
 3. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
-4. 语言扩展：`switch`、多返回值、函数值/闭包、可变参数。
-5. 增量编译 / 缓存编译期结果。
+4. 语言扩展：`switch`、多返回值、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
+5. `where` 也支持 `var`/`const`；声明级 `where` 连带丢弃同类的全部方法。
+6. 增量编译 / 缓存编译期结果（实例化缓存 key 已经是 `Box[int64]`，可以持久化）。
