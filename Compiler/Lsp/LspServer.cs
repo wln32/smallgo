@@ -19,6 +19,12 @@ public sealed class LspServer {
     private bool _shutdownRequested;
     private bool _exitRequested;
 
+    /// <summary>The document being worked on: its folder defines the program.</summary>
+    private string? _activePath;
+
+    /// <summary>Files we published diagnostics for, so files leaving the program get cleared.</summary>
+    private readonly HashSet<string> _published = new(StringComparer.OrdinalIgnoreCase);
+
     public LspServer(JsonRpcConnection connection, TextWriter log) {
         _connection = connection;
         _log = log;
@@ -108,6 +114,9 @@ public sealed class LspServer {
             rootPath = folderUri == null ? null : LspJson.ToPath(folderUri);
         }
         _documents.SetWorkspace(rootPath);
+        var settings = LspJson.Obj(parameters, "initializationOptions");
+        string? scope = LspJson.Str(settings, "scope");
+        if (scope != null) _documents.Scope = scope;
 
         var capabilities = new JsonObject {
             // 1 = full sync: SmallGo compiles the whole program on every change
@@ -135,6 +144,7 @@ public sealed class LspServer {
         if (path == null) return;
 
         _documents.Open(path, text ?? "");
+        _activePath = path;
         Recompile();
     }
 
@@ -148,6 +158,7 @@ public sealed class LspServer {
         // textDocumentSync = 1 (full): the last change carries the whole buffer
         string text = LspJson.Str(changes[changes.Count - 1], "text") ?? "";
         _documents.Change(path, text);
+        _activePath = path;
         Recompile();
     }
 
@@ -158,18 +169,14 @@ public sealed class LspServer {
         if (path == null) return;
 
         _documents.Close(path);
-        // the buffer is gone; drop its diagnostics so nothing stale stays on screen
-        _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
-            ["uri"] = LspJson.ToUri(path),
-            ["diagnostics"] = new JsonArray(),
-        });
+        if (_activePath == Path.GetFullPath(path)) _activePath = _documents.OpenPaths.FirstOrDefault();
         Recompile();
     }
 
     /// <summary>Recompiles the whole program and publishes diagnostics for every known file.</summary>
     private void Recompile() {
         try {
-            _compilation = Driver.Compile(_documents.Snapshot(), _options);
+            _compilation = Driver.Compile(_documents.Snapshot(_activePath), _options);
         } catch (Exception ex) {
             // a compiler bug must not take the server down
             Log($"compile failed: {ex}");
@@ -194,9 +201,8 @@ public sealed class LspServer {
             list.Add(diagnostic);
         }
 
-        // every known file gets a publish, so an empty array clears stale squiggles
-        var paths = new HashSet<string>(_documents.WorkspacePaths, StringComparer.OrdinalIgnoreCase);
-        foreach (var path in _documents.OpenPaths) paths.Add(path);
+        // every file of the program gets a publish, so an empty array clears stale squiggles
+        var paths = new HashSet<string>(_documents.ProgramPaths(_activePath), StringComparer.OrdinalIgnoreCase);
         foreach (var path in byFile.Keys) paths.Add(path);
 
         foreach (var path in paths) {
@@ -204,11 +210,23 @@ public sealed class LspServer {
             if (byFile.TryGetValue(path, out var diagnostics)) {
                 foreach (var diagnostic in diagnostics) items.Add(ToLspDiagnostic(diagnostic));
             }
-            _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
-                ["uri"] = LspJson.ToUri(path),
-                ["diagnostics"] = items,
-            });
+            Publish(path, items);
+            _published.Add(path);
         }
+
+        // files that dropped out of the program (folder changed, document closed) are cleared
+        foreach (var path in _published.ToList()) {
+            if (paths.Contains(path)) continue;
+            Publish(path, new JsonArray());
+            _published.Remove(path);
+        }
+    }
+
+    private void Publish(string path, JsonArray items) {
+        _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
+            ["uri"] = LspJson.ToUri(path),
+            ["diagnostics"] = items,
+        });
     }
 
     private JsonObject ToLspDiagnostic(Diagnostic diagnostic) {

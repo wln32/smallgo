@@ -1,126 +1,148 @@
-// Minimal VS Code client for `smallgo lsp`: starts the server over stdio and connects the
-// standard LSP features. Adjust SMALLGO_EXE if the compiler lives somewhere else.
+// Minimal VS Code client for `smallgo lsp`.
+// No npm dependencies: JSON-RPC over stdio is hand rolled, so installing the extension is just
+// "copy this folder into ~/.vscode/extensions/smallgo.smallgo-0.1.0".
 const vscode = require('vscode');
 const path = require('path');
+const fs = require('fs');
 const cp = require('child_process');
 
-let client = null;
-let outputChannel = null;
+const SERVER_ARGS = ['lsp'];
+const EXE_NAME = process.platform === 'win32' ? 'smallgo.exe' : 'smallgo';
 
-class SmallGoClient {
-    constructor(serverPath, workspaceRoot) {
-        this.serverPath = serverPath;
-        this.workspaceRoot = workspaceRoot;
-    }
+let outputChannel = null;
+let diagnostics = null;
+let server = null;
+let registered = false;
+
+function log(message) {
+    if (outputChannel) outputChannel.appendLine(message);
 }
 
-/** Connects to `smallgo lsp`. A hand-rolled client keeps this extension dependency free. */
-function startClient(serverPath, workspaceRoot) {
-    const proc = cp.spawn(serverPath, ['lsp'], { cwd: workspaceRoot });
-    let buffer = Buffer.alloc(0);
-    const pending = new Map();
-    const handlers = new Map();
-    let nextId = 1;
+/** Finds smallgo.exe: the setting wins, then the usual build output folders of the workspace. */
+function resolveServerPath(workspaceRoot) {
+    const configured = vscode.workspace.getConfiguration('smallgo').get('path');
+    if (configured) return configured;
 
-    proc.stdout.on('data', (chunk) => {
-        buffer = Buffer.concat([buffer, chunk]);
-        for (;;) {
-            const headerEnd = buffer.indexOf('\r\n\r\n');
-            if (headerEnd < 0) return;
-            const header = buffer.slice(0, headerEnd).toString('ascii');
-            const match = /Content-Length:\s*(\d+)/i.exec(header);
-            if (!match) return;
-            const length = parseInt(match[1], 10);
-            const bodyStart = headerEnd + 4;
-            if (buffer.length < bodyStart + length) return;
-            const body = buffer.slice(bodyStart, bodyStart + length).toString('utf8');
-            buffer = buffer.slice(bodyStart + length);
-            try {
-                handleMessage(JSON.parse(body));
-            } catch (err) {
-                outputChannel.appendLine(`bad message: ${err}`);
+    const candidates = [];
+    if (workspaceRoot) {
+        candidates.push(path.join(workspaceRoot, 'bin', 'Debug', 'net10.0', EXE_NAME));
+        candidates.push(path.join(workspaceRoot, 'bin', 'Release', 'net10.0', EXE_NAME));
+        const bin = path.join(workspaceRoot, 'bin');
+        if (fs.existsSync(bin)) {
+            for (const config of fs.readdirSync(bin)) {
+                const tfm = path.join(bin, config);
+                if (!fs.statSync(tfm).isDirectory()) continue;
+                for (const version of fs.readdirSync(tfm)) {
+                    candidates.push(path.join(tfm, version, EXE_NAME));
+                }
             }
         }
-    });
-
-    proc.stderr.on('data', (chunk) => outputChannel.appendLine(`[server] ${chunk}`));
-
-    function send(message) {
-        const body = Buffer.from(JSON.stringify(message), 'utf8');
-        proc.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
-        proc.stdin.write(body);
     }
-
-    function notify(method, params) {
-        send({ jsonrpc: '2.0', method, params });
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
     }
+    return null;
+}
 
-    function request(method, params) {
-        const id = nextId++;
-        return new Promise((resolve) => {
-            pending.set(id, resolve);
-            send({ jsonrpc: '2.0', id, method, params });
+/** One running `smallgo lsp` process with a tiny JSON-RPC client on top of stdio. */
+class Server {
+    constructor(serverPath, rootPath) {
+        this.pending = new Map();
+        this.handlers = new Map();
+        this.nextId = 1;
+        this.notifications = [];
+        this.exited = false;
+
+        this.process = cp.spawn(serverPath, SERVER_ARGS, { cwd: rootPath || undefined });
+        log(`started: ${serverPath} ${SERVER_ARGS.join(' ')}`);
+
+        let buffer = Buffer.alloc(0);
+        this.process.stdout.on('data', (chunk) => {
+            buffer = Buffer.concat([buffer, chunk]);
+            for (;;) {
+                const headerEnd = buffer.indexOf('\r\n\r\n');
+                if (headerEnd < 0) return;
+                const header = buffer.slice(0, headerEnd).toString('ascii');
+                const match = /Content-Length:\s*(\d+)/i.exec(header);
+                if (!match) return;
+                const length = parseInt(match[1], 10);
+                const bodyStart = headerEnd + 4;
+                if (buffer.length < bodyStart + length) return;
+                const body = buffer.slice(bodyStart, bodyStart + length).toString('utf8');
+                buffer = buffer.slice(bodyStart + length);
+                try {
+                    this.dispatch(JSON.parse(body));
+                } catch (err) {
+                    log(`bad message from server: ${err}`);
+                }
+            }
+        });
+
+        this.process.stderr.on('data', (chunk) => log(`[server] ${chunk}`.trimEnd()));
+        this.process.on('error', (err) => log(`server error: ${err.message}`));
+        this.process.on('exit', (code) => {
+            this.exited = true;
+            log(`server exited with code ${code}`);
         });
     }
 
-    function handleMessage(message) {
-        if (message.id !== undefined && pending.has(message.id)) {
-            pending.get(message.id)(message.result === undefined ? null : message.result);
-            pending.delete(message.id);
+    dispatch(message) {
+        if (message.id !== undefined && this.pending.has(message.id)) {
+            this.pending.get(message.id)(message.result === undefined ? null : message.result);
+            this.pending.delete(message.id);
             return;
         }
-        const handler = handlers.get(message.method);
-        if (handler) handler(message.params);
+        const handler = this.handlers.get(message.method);
+        if (handler) {
+            try {
+                handler(message.params);
+            } catch (err) {
+                log(`handler for ${message.method} failed: ${err}`);
+            }
+        }
     }
 
-    function onNotification(method, handler) {
-        handlers.set(method, handler);
+    on(method, handler) {
+        this.handlers.set(method, handler);
     }
 
-    return { proc, request, notify, onNotification };
-}
+    notify(method, params) {
+        if (this.exited) return;
+        this.write({ jsonrpc: '2.0', method, params });
+    }
 
-function positionOf(document, position) {
-    return { line: position.line, character: position.character };
-}
-
-function rangeOf(range) {
-    return new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
-}
-
-function activate(context) {
-    if (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0) return;
-    const workspaceRoot = vscode.workspace.workspaceFolders[0].uri.fsPath;
-    const configured = vscode.workspace.getConfiguration('smallgo').get('path');
-    const serverPath = configured || path.join(workspaceRoot, 'bin', 'Debug', 'net10.0', 'smallgo.exe');
-
-    outputChannel = vscode.window.createOutputChannel('SmallGo');
-    const server = startClient(serverPath, workspaceRoot);
-
-    const diagnostics = vscode.languages.createDiagnosticCollection('smallgo');
-    context.subscriptions.push(diagnostics);
-
-    server.onNotification('textDocument/publishDiagnostics', (params) => {
-        const uri = vscode.Uri.parse(params.uri);
-        const items = params.diagnostics.map((d) => {
-            const diagnostic = new vscode.Diagnostic(
-                rangeOf(d.range),
-                d.message,
-                d.severity === 1 ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
-            diagnostic.source = d.source;
-            return diagnostic;
+    request(method, params) {
+        if (this.exited) return Promise.resolve(null);
+        const id = this.nextId++;
+        return new Promise((resolve) => {
+            this.pending.set(id, resolve);
+            this.write({ jsonrpc: '2.0', id, method, params });
         });
-        diagnostics.set(uri, items);
-    });
+    }
 
-    server.request('initialize', {
-        processId: process.pid,
-        rootUri: vscode.Uri.file(workspaceRoot).toString(),
-        capabilities: {},
-    }).then(() => server.notify('initialized', {}));
+    write(message) {
+        const body = Buffer.from(JSON.stringify(message), 'utf8');
+        this.process.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
+        this.process.stdin.write(body);
+    }
 
-    function syncDocument(document) {
-        server.notify('textDocument/didOpen', {
+    stop() {
+        if (this.exited) return;
+        this.notify('shutdown', null);
+        this.notify('exit', null);
+        try {
+            this.process.stdin.end();
+            this.process.kill();
+        } catch (err) {
+            log(`stop failed: ${err}`);
+        }
+    }
+}
+
+function syncOpenDocuments(current) {
+    for (const document of vscode.workspace.textDocuments) {
+        if (document.languageId !== 'smallgo') continue;
+        current.notify('textDocument/didOpen', {
             textDocument: {
                 uri: document.uri.toString(),
                 languageId: 'smallgo',
@@ -129,75 +151,162 @@ function activate(context) {
             },
         });
     }
+}
 
-    for (const document of vscode.workspace.textDocuments) {
-        if (document.languageId === 'smallgo') syncDocument(document);
+function startServer(context, documentHint) {
+    const workspaceRoot = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+        ? vscode.workspace.workspaceFolders[0].uri.fsPath
+        : documentHint ? path.dirname(documentHint.uri.fsPath) : null;
+
+    const serverPath = resolveServerPath(workspaceRoot);
+    if (!serverPath) {
+        vscode.window.showErrorMessage(
+            'SmallGo: smallgo.exe not found. Run "dotnet build" in the compiler repo, ' +
+            'or set "smallgo.path" to the executable.');
+        return null;
     }
 
-    context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((d) => {
-        if (d.languageId === 'smallgo') syncDocument(d);
-    }));
+    const current = new Server(serverPath, workspaceRoot);
+    server = current;
 
-    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((e) => {
-        if (e.document.languageId !== 'smallgo') return;
-        server.notify('textDocument/didChange', {
-            textDocument: { uri: e.document.uri.toString(), version: e.document.version },
-            contentChanges: [{ text: e.document.getText() }],
+    current.on('textDocument/publishDiagnostics', (params) => {
+        const uri = vscode.Uri.parse(params.uri);
+        const items = (params.diagnostics || []).map((d) => {
+            const diagnostic = new vscode.Diagnostic(
+                new vscode.Range(d.range.start.line, d.range.start.character, d.range.end.line, d.range.end.character),
+                d.message,
+                d.severity === 1 ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
+            diagnostic.source = d.source || 'smallgo';
+            return diagnostic;
+        });
+        diagnostics.set(uri, items);
+    });
+
+    current.request('initialize', {
+        processId: process.pid,
+        rootUri: workspaceRoot ? vscode.Uri.file(workspaceRoot).toString() : null,
+        capabilities: {
+            textDocument: {
+                hover: { contentFormat: ['markdown'] },
+                documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+            },
+        },
+    }).then(() => {
+        current.notify('initialized', {});
+        syncOpenDocuments(current);
+    });
+
+    return current;
+}
+
+function toRange(range) {
+    return new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
+}
+
+function activate(context) {
+    outputChannel = vscode.window.createOutputChannel('SmallGo');
+    diagnostics = vscode.languages.createDiagnosticCollection('smallgo');
+    context.subscriptions.push(outputChannel, diagnostics);
+
+    // Start as soon as a SmallGo document shows up (that is also the activation event, so a
+    // workspace folder is usually there; the delay is what makes "just opened one file" work).
+    startServer(context, null);
+
+    context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((document) => {
+        if (document.languageId !== 'smallgo') return;
+        if (!server || server.exited) {
+            startServer(context, document);
+            return;
+        }
+        server.notify('textDocument/didOpen', {
+            textDocument: {
+                uri: document.uri.toString(),
+                languageId: 'smallgo',
+                version: document.version,
+                text: document.getText(),
+            },
         });
     }));
 
-    context.subscriptions.push(vscode.workspace.onDidCloseTextDocument((d) => {
-        if (d.languageId !== 'smallgo') return;
-        diagnostics.delete(d.uri);
-        server.notify('textDocument/didClose', { textDocument: { uri: d.uri.toString() } });
+    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((change) => {
+        if (change.document.languageId !== 'smallgo' || !server) return;
+        server.notify('textDocument/didChange', {
+            textDocument: { uri: change.document.uri.toString(), version: change.document.version },
+            contentChanges: [{ text: change.document.getText() }],
+        });
     }));
 
-    context.subscriptions.push(vscode.languages.registerHoverProvider('smallgo', {
-        async provideHover(document, position) {
-            const result = await server.request('textDocument/hover', {
-                textDocument: { uri: document.uri.toString() },
-                position: positionOf(document, position),
-            });
-            if (!result || !result.contents) return null;
-            return new vscode.Hover(new vscode.MarkdownString(result.contents.value), rangeOf(result.range));
-        },
+    context.subscriptions.push(vscode.workspace.onDidCloseTextDocument((document) => {
+        if (document.languageId !== 'smallgo') return;
+        diagnostics.delete(document.uri);
+        if (server) server.notify('textDocument/didClose', { textDocument: { uri: document.uri.toString() } });
     }));
 
-    context.subscriptions.push(vscode.languages.registerDefinitionProvider('smallgo', {
-        async provideDefinition(document, position) {
-            const result = await server.request('textDocument/definition', {
-                textDocument: { uri: document.uri.toString() },
-                position: positionOf(document, position),
-            });
-            if (!result || !result.uri) return null;
-            return new vscode.Location(vscode.Uri.parse(result.uri), rangeOf(result.range));
-        },
+    context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((document) => {
+        if (document.languageId !== 'smallgo' || !server) return;
+        server.notify('textDocument/didSave', { textDocument: { uri: document.uri.toString() } });
     }));
 
-    context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider('smallgo', {
-        async provideDocumentSymbols(document) {
-            const result = await server.request('textDocument/documentSymbol', {
-                textDocument: { uri: document.uri.toString() },
-            });
-            if (!result) return [];
-            const convert = (node) => new vscode.DocumentSymbol(
-                node.name,
-                node.detail || '',
-                node.kind,
-                rangeOf(node.range),
-                rangeOf(node.selectionRange),
-                (node.children || []).map(convert));
-            return result.map(convert);
-        },
-    }));
+    if (!registered) {
+        registered = true;
 
-    context.subscriptions.push(vscode.commands.registerCommand('smallgo.restart', () => {
-        vscode.window.showInformationMessage('Restart the window to restart the SmallGo server.');
-    }));
+        context.subscriptions.push(vscode.languages.registerHoverProvider('smallgo', {
+            async provideHover(document, position) {
+                if (!server) return null;
+                const result = await server.request('textDocument/hover', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                });
+                if (!result || !result.contents) return null;
+                return new vscode.Hover(new vscode.MarkdownString(result.contents.value), toRange(result.range));
+            },
+        }));
 
-    context.subscriptions.push({ dispose: () => server.proc.kill() });
+        context.subscriptions.push(vscode.languages.registerDefinitionProvider('smallgo', {
+            async provideDefinition(document, position) {
+                if (!server) return null;
+                const result = await server.request('textDocument/definition', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                });
+                if (!result || !result.uri) return null;
+                return new vscode.Location(vscode.Uri.parse(result.uri), toRange(result.range));
+            },
+        }));
+
+        context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider('smallgo', {
+            async provideDocumentSymbols(document) {
+                if (!server) return [];
+                const result = await server.request('textDocument/documentSymbol', {
+                    textDocument: { uri: document.uri.toString() },
+                });
+                if (!result) return [];
+                const convert = (node) => new vscode.DocumentSymbol(
+                    node.name,
+                    node.detail || '',
+                    node.kind,
+                    toRange(node.range),
+                    toRange(node.selectionRange),
+                    (node.children || []).map(convert));
+                return result.map(convert);
+            },
+        }));
+
+        context.subscriptions.push(vscode.commands.registerCommand('smallgo.restart', () => {
+            if (server) server.stop();
+            server = null;
+            diagnostics.clear();
+            startServer(context, vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
+            vscode.window.showInformationMessage('SmallGo: language server restarted.');
+        }));
+    }
+
+    context.subscriptions.push({ dispose: () => { if (server) server.stop(); } });
 }
 
-function deactivate() { }
+function deactivate() {
+    if (server) server.stop();
+    server = null;
+}
 
 module.exports = { activate, deactivate };

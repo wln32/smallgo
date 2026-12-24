@@ -1,8 +1,10 @@
 {
   "name": "smallgo",
+  "publisher": "smallgo",
   "displayName": "SmallGo",
-  "description": "SmallGo language support (diagnostics, hover, go-to-definition, outline)",
+  "description": "SmallGo language support: diagnostics, hover, go-to-definition, document symbols (via `smallgo lsp`)",
   "version": "0.1.0",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -32,6 +34,22 @@
         "language": "smallgo",
         "scopeName": "source.smallgo",
         "path": "./smallgo.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "SmallGo",
+      "properties": {
+        "smallgo.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to smallgo.exe (the language server is started as `<path> lsp`). Leave empty to look for bin/Debug/net10.0/smallgo.exe in the workspace."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "smallgo.restart",
+        "title": "SmallGo: Restart Language Server"
       }
     ]
   }

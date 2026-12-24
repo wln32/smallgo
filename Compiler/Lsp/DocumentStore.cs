@@ -1,17 +1,25 @@
 namespace SmallGo.Lsp;
 
 /// <summary>
-/// The files the language server knows about: the open documents (their buffer text, which may
-/// differ from disk) plus every <c>.sg</c> file found in the workspace. A compilation always runs
-/// over the whole program, because SmallGo files are one package.
+/// The files the language server knows about. SmallGo has no packages: the files handed to the
+/// compiler are one program. By default the program is "the folder of the file you are editing
+/// plus every open buffer" — that keeps a repository with many independent examples working.
+/// Set the scope to <c>folder</c> to compile the whole workspace as one program instead.
 /// </summary>
 public sealed class DocumentStore {
     private readonly Dictionary<string, string> _open = new();      // full path → buffer text
     private readonly List<string> _workspace = new();               // full paths of .sg files on disk
     private readonly List<string> _order = new();                   // stable compile order
+    private string _scope = "directory";
 
     public IReadOnlyCollection<string> OpenPaths => _open.Keys;
     public IReadOnlyCollection<string> WorkspacePaths => _workspace;
+
+    /// <summary>"directory" (default) or "folder".</summary>
+    public string Scope {
+        get => _scope;
+        set => _scope = value == "folder" ? "folder" : "directory";
+    }
 
     /// <summary>Scans a workspace folder for SmallGo sources.</summary>
     public void SetWorkspace(string? root) {
@@ -60,12 +68,43 @@ public sealed class DocumentStore {
     }
 
     /// <summary>
-    /// The sources for one compilation: open buffers win over disk. Files that disappeared
-    /// (closed and deleted) are dropped instead of failing the whole compile.
+    /// The files that form one program, given the document being worked on: its directory (or the
+    /// whole workspace in "folder" scope) plus every open buffer.
     /// </summary>
-    public List<SourceFile> Snapshot() {
+    public List<string> ProgramPaths(string? activePath) {
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(string path) {
+            string full = Path.GetFullPath(path);
+            if (seen.Add(full)) paths.Add(full);
+        }
+
+        if (_scope == "folder") {
+            foreach (var path in _workspace) Add(path);
+        } else if (!string.IsNullOrEmpty(activePath)) {
+            string? directory = Path.GetDirectoryName(Path.GetFullPath(activePath));
+            if (directory != null && Directory.Exists(directory)) {
+                try {
+                    var siblings = Directory.EnumerateFiles(directory, "*.sg", SearchOption.TopDirectoryOnly).ToList();
+                    siblings.Sort(StringComparer.OrdinalIgnoreCase);
+                    foreach (var path in siblings) Add(path);
+                } catch (Exception) {
+                    // an unreadable folder leaves just the open documents
+                }
+            }
+        }
+
+        var open = _open.Keys.ToList();
+        open.Sort(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in open) Add(path);
+        return paths;
+    }
+
+    /// <summary>The sources for one compilation: open buffers win over disk.</summary>
+    public List<SourceFile> Snapshot(string? activePath) {
         var sources = new List<SourceFile>();
-        foreach (var path in _order) {
+        foreach (var path in ProgramPaths(activePath)) {
             if (_open.TryGetValue(path, out var text)) {
                 sources.Add(new SourceFile(path, text));
                 continue;
