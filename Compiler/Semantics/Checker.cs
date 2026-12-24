@@ -223,6 +223,7 @@ public sealed class Checker {
                     minfo.ParamNames = specialized.Params.Select(p => p.Name).ToArray();
                     minfo.ParamTypes = specialized.Params.Select(p => ResolveType(p.Type)).ToArray();
                     minfo.ReturnType = specialized.ReturnType == null ? SgType.Void : ResolveType(specialized.ReturnType);
+                    minfo.IsInstance = true;
                     info.Methods[method.Name] = minfo;
                     info.MethodOrder.Add(minfo);
                     _pendingInstances.Enqueue(() => CheckFunctionBody(minfo));
@@ -250,6 +251,7 @@ public sealed class Checker {
         var specialized = new Specializer(substitution).Func(generic, instanceName);
         var info = new FuncInfo(instanceName, generic.IsPublic, generic.File, generic.Pos, specialized);
         info.ParamNames = specialized.Params.Select(p => p.Name).ToArray();
+        info.IsInstance = true;
         _result.Functions[instanceName] = info;
 
         var saved = _typeSubstitution;
@@ -487,22 +489,32 @@ public sealed class Checker {
         _loopDepth = 0;
         _scope = new Scope(null);
 
-        if (fn.Decl.Receiver != null) {
-            _scope.Define(fn.Decl.Receiver.Name, fn.ReceiverType ?? SgType.Error, isConst: false);
+        // errors inside a monomorphized copy are reported at the template's own line, with the
+        // instantiation named underneath
+        bool pushed = false;
+        if (fn.IsInstance) {
+            _diags.PushContext($"instantiation {fn.DisplayName}");
+            pushed = true;
         }
-        for (int i = 0; i < fn.ParamNames.Length; i++) {
-            _scope.Define(fn.ParamNames[i], fn.ParamTypes[i], isConst: false);
+        try {
+            if (fn.Decl.Receiver != null) {
+                _scope.Define(fn.Decl.Receiver.Name, fn.ReceiverType ?? SgType.Error, isConst: false);
+            }
+            for (int i = 0; i < fn.ParamNames.Length; i++) {
+                _scope.Define(fn.ParamNames[i], fn.ParamTypes[i], isConst: false);
+            }
+
+            CheckStmt(fn.Decl.Body);
+
+            if (fn.ReturnType.Kind != TypeKind.Void && fn.ReturnType.Kind != TypeKind.Error &&
+                !DefinitelyReturns(fn.Decl.Body)) {
+                Error(fn.Pos, $"'{(fn.IsMethod ? fn.DisplayName : fn.Name)}' must end with a return statement (return type is {fn.ReturnType.Display})");
+            }
+        } finally {
+            if (pushed) _diags.PopContext();
+            _currentFunction = null;
+            _currentClass = null;
         }
-
-        CheckStmt(fn.Decl.Body);
-
-        if (fn.ReturnType.Kind != TypeKind.Void && fn.ReturnType.Kind != TypeKind.Error &&
-            !DefinitelyReturns(fn.Decl.Body)) {
-            Error(fn.Pos, $"'{(fn.IsMethod ? fn.DisplayName : fn.Name)}' must end with a return statement (return type is {fn.ReturnType.Display})");
-        }
-
-        _currentFunction = null;
-        _currentClass = null;
     }
 
     private static bool DefinitelyReturns(Stmt? s) {

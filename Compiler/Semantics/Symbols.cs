@@ -67,6 +67,9 @@ public sealed class FuncInfo {
 
     public bool IsMethod => Owner != null;
 
+    /// <summary>True when this is a monomorphized copy of a generic declaration.</summary>
+    public bool IsInstance { get; set; }
+
     public string DisplayName => Owner == null ? Name : $"{Owner.Name}.{Name}";
 }
 

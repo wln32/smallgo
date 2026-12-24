@@ -29,20 +29,36 @@ public sealed class Diagnostic {
     public SourcePos Pos { get; }
     public string Message { get; }
 
-    public Diagnostic(Severity severity, SourcePos pos, string message) {
+    /// <summary>Extra context shown under the message, e.g. the instantiation being checked.</summary>
+    public string? Context { get; }
+
+    public Diagnostic(Severity severity, SourcePos pos, string message, string? context = null) {
         Severity = severity;
         Pos = pos;
         Message = message;
+        Context = context;
     }
 
     public override string ToString() =>
-        $"{Pos}: {(Severity == Severity.Error ? "error" : "warning")}: {Message}";
+        Context == null
+            ? $"{Pos}: {(Severity == Severity.Error ? "error" : "warning")}: {Message}"
+            : $"{Pos}: {(Severity == Severity.Error ? "error" : "warning")}: {Message}{Environment.NewLine}  in {Context}";
 }
 
 public sealed class DiagnosticBag {
     private readonly List<Diagnostic> _items = new();
+    private readonly List<string> _contexts = new();
 
     public IReadOnlyList<Diagnostic> Items => _items;
+
+    /// <summary>Context attached to diagnostics reported while it is on the stack.</summary>
+    public void PushContext(string context) => _contexts.Add(context);
+
+    public void PopContext() {
+        if (_contexts.Count > 0) _contexts.RemoveAt(_contexts.Count - 1);
+    }
+
+    private string? CurrentContext => _contexts.Count == 0 ? null : string.Join(" / ", _contexts);
 
     public bool HasErrors {
         get {
@@ -64,10 +80,10 @@ public sealed class DiagnosticBag {
     }
 
     public void Error(SourcePos pos, string message) =>
-        _items.Add(new Diagnostic(Severity.Error, pos, message));
+        _items.Add(new Diagnostic(Severity.Error, pos, message, CurrentContext));
 
     public void Warning(SourcePos pos, string message) =>
-        _items.Add(new Diagnostic(Severity.Warning, pos, message));
+        _items.Add(new Diagnostic(Severity.Warning, pos, message, CurrentContext));
 
     public void ReportAll(TextWriter writer) {
         foreach (var d in _items) writer.WriteLine(d.ToString());
