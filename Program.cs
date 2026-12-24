@@ -29,6 +29,8 @@ internal static class Program {
                 return Compile(rest, run: false, forceDump: DumpKind.Types);
             case "symbols":
                 return Compile(rest, run: false, forceDump: DumpKind.Symbols);
+            case "parse-ast":
+                return Compile(rest, run: false, forceDump: DumpKind.ParseAst);
             case "tokens":
                 return Compile(rest, run: false, forceDump: DumpKind.Tokens);
             case "lisp":
@@ -49,7 +51,7 @@ internal static class Program {
         }
     }
 
-    private enum DumpKind { None, Tokens, Ast, Types, Symbols }
+    private enum DumpKind { None, Tokens, Ast, ParseAst, Types, Symbols }
 
     private static int Compile(List<string> args, bool run, DumpKind forceDump = DumpKind.None) {
         var opts = new CompileOptions { Run = run };
@@ -69,6 +71,9 @@ internal static class Program {
                     continue;
                 case "--dump-symbols":
                     opts.DumpSymbols = true;
+                    continue;
+                case "--dump-parse-ast":
+                    opts.DumpParseAst = true;
                     continue;
                 case "--trace-comptime":
                     opts.TraceComptime = true;
@@ -97,6 +102,7 @@ internal static class Program {
             case DumpKind.Ast: opts.DumpAst = true; break;
             case DumpKind.Types: opts.DumpTypes = true; break;
             case DumpKind.Symbols: opts.DumpSymbols = true; break;
+            case DumpKind.ParseAst: opts.DumpParseAst = true; break;
         }
 
         if (files.Count == 0) {
@@ -204,7 +210,8 @@ internal static class Program {
             usage:
               smallgo run    <files...> [options]   compile and run (needs func main())
               smallgo check  <files...> [options]   compile only
-              smallgo ast    <files...>             print the parsed AST
+              smallgo ast    <files...>             print the AST after comptime expansion
+              smallgo parse-ast <files...>          print the AST as parsed (nothing expanded)
               smallgo types  <files...>             print the AST with resolved types
               smallgo symbols <files...>            print the symbol table and name occurrences
               smallgo tokens <file>                 print the token stream

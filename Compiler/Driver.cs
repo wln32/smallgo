@@ -13,6 +13,7 @@ public sealed class CompileOptions {
     public bool DumpAst;
     public bool DumpTypes;
     public bool DumpSymbols;
+    public bool DumpParseAst;
     public bool TraceComptime;
     public bool AllowFileRead;
     public long MaxComptimeSteps = 2_000_000;
@@ -27,7 +28,7 @@ public static class Driver {
         var diags = new DiagnosticBag();
 
         // ---- read + lex + parse
-        var files = new List<ParsedFile>();
+        var parsedFiles = new List<ParsedFile>();
         foreach (var path in paths) {
             string source;
             try {
@@ -38,13 +39,21 @@ public static class Driver {
             }
             if (opts.DumpTokens) DumpTokensFor(path, source, opts.Out);
             var parsed = Parser.Parse(path, source, diags);
-            if (parsed != null) files.Add(parsed);
+            if (parsed != null) parsedFiles.Add(parsed);
+        }
+
+        // The pristine parse tree is never expanded: an editor needs it (every line still exists),
+        // while the compiler works on a clone whose dead branches are removed.
+        if (opts.DumpParseAst) {
+            foreach (var file in parsedFiles) opts.Out.Write(AstPrinter.PrintFile(file));
         }
 
         if (diags.HasErrors) {
             diags.ReportAll(opts.Err);
             return 1;
         }
+
+        var files = parsedFiles.Select(AstCloner.File).ToList();
 
         // ---- comptime expansion (lisp engine)
         var evaluator = new LispEvaluator {

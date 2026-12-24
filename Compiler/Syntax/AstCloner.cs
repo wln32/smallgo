@@ -1,0 +1,153 @@
+using SmallGo.Diagnostics;
+
+namespace SmallGo.Syntax;
+
+/// <summary>
+/// Deep-copies a parse tree. The driver clones the parsed files before comptime expansion, so
+/// the pristine tree (what an editor wants: every line still exists) and the expanded tree
+/// (what the compiler checks: dead branches are gone) can both be kept.
+/// </summary>
+public static class AstCloner {
+    public static ParsedFile File(ParsedFile file) =>
+        new ParsedFile(file.Path, file.Source, Program(file.Program));
+
+    public static ProgramNode Program(ProgramNode program) {
+        var copy = new ProgramNode(program.Pos);
+        foreach (var decl in program.Decls) copy.Decls.Add(Decl(decl));
+        return copy;
+    }
+
+    public static Decl Decl(Decl decl) {
+        switch (decl) {
+            case ClassDecl cls: {
+                var copy = new ClassDecl(cls.Pos, cls.Name, cls.IsPublic, cls.File) {
+                    NamePos = cls.NamePos,
+                    TypeParams = cls.TypeParams.Select(TypeParam).ToList(),
+                    Where = cls.Where,
+                };
+                foreach (var field in cls.Fields) copy.Fields.Add(Field(field));
+                return copy;
+            }
+            case FuncDecl fn: {
+                var copy = new FuncDecl(fn.Pos, fn.Name, fn.IsPublic, fn.File,
+                    fn.Receiver == null ? null : Param(fn.Receiver),
+                    fn.Params.Select(Param).ToList(),
+                    fn.ReturnType == null ? null : Type(fn.ReturnType),
+                    Block(fn.Body)) {
+                    NamePos = fn.NamePos,
+                    TypeParams = fn.TypeParams.Select(TypeParam).ToList(),
+                    Where = fn.Where,
+                };
+                return copy;
+            }
+            case ValueDecl vd:
+                return new ValueDecl(vd.Pos, vd.Name, vd.Type == null ? null : Type(vd.Type),
+                    vd.Init == null ? null : Expr(vd.Init), vd.IsPublic, vd.IsConst, vd.File) {
+                    NamePos = vd.NamePos,
+                };
+            case TopLevelComptime tc:
+                return new TopLevelComptime((ComptimeExpr)Expr(tc.Form));
+            default:
+                throw new InvalidOperationException($"AstCloner: unhandled declaration {decl.GetType().Name}");
+        }
+    }
+
+    private static TypeParamDecl TypeParam(TypeParamDecl param) =>
+        new TypeParamDecl(param.Pos, param.Name, param.Bound);
+
+    private static FieldDecl Field(FieldDecl field) =>
+        new FieldDecl(field.Pos, field.Name, Type(field.Type), field.IsPublic) { NamePos = field.NamePos };
+
+    private static Param Param(Param param) =>
+        new Param(param.Pos, param.Name, Type(param.Type)) { NamePos = param.NamePos };
+
+    public static TypeRef Type(TypeRef type) {
+        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Type).ToList());
+        copy.ArgNames.AddRange(type.ArgNames);
+        return copy;
+    }
+
+    private static BlockStmt Block(BlockStmt block) =>
+        new BlockStmt(block.Pos, block.Stmts.Select(Stmt).ToList());
+
+    public static Stmt Stmt(Stmt stmt) {
+        switch (stmt) {
+            case BlockStmt b:
+                return Block(b);
+            case LocalVarDecl v:
+                return new LocalVarDecl(v.Pos, v.Name, v.Type == null ? null : Type(v.Type),
+                    v.Init == null ? null : Expr(v.Init), v.IsConst) { NamePos = v.NamePos };
+            case MultiAssignStmt m: {
+                var copy = new MultiAssignStmt(m.Pos, m.Names, m.IsDefine, Expr(m.Value));
+                copy.NamePositions.AddRange(m.NamePositions);
+                return copy;
+            }
+            case ShortDeclStmt sd:
+                return new ShortDeclStmt(sd.Pos, sd.Name, Expr(sd.Init)) { NamePos = sd.NamePos };
+            case AssignStmt a:
+                return new AssignStmt(a.Pos, a.Op, Expr(a.Target), Expr(a.Value));
+            case IncDecStmt id:
+                return new IncDecStmt(id.Pos, Expr(id.Target), id.IsIncrement);
+            case ExprStmt es:
+                return new ExprStmt(es.Pos, Expr(es.Value));
+            case IfStmt i:
+                return new IfStmt(i.Pos, Expr(i.Cond), Block(i.Then), i.Else == null ? null : Stmt(i.Else));
+            case ForStmt f:
+                return new ForStmt(f.Pos,
+                    f.Init == null ? null : Stmt(f.Init),
+                    f.Cond == null ? null : Expr(f.Cond),
+                    f.Post == null ? null : Stmt(f.Post),
+                    Block(f.Body));
+            case ForRangeStmt fr:
+                return new ForRangeStmt(fr.Pos, fr.KeyName, fr.ValueName, Expr(fr.Subject), Block(fr.Body)) {
+                    KeyPos = fr.KeyPos,
+                    ValuePos = fr.ValuePos,
+                };
+            case ReturnStmt r:
+                return new ReturnStmt(r.Pos, r.Values.Select(Expr).ToList());
+            case BreakStmt br:
+                return new BreakStmt(br.Pos);
+            case ContinueStmt c:
+                return new ContinueStmt(c.Pos);
+            default:
+                throw new InvalidOperationException($"AstCloner: unhandled statement {stmt.GetType().Name}");
+        }
+    }
+
+    public static Expr Expr(Expr expr) {
+        switch (expr) {
+            case IntLit x: return new IntLit(x.Pos, x.Value);
+            case FloatLit x: return new FloatLit(x.Pos, x.Value);
+            case StringLit x: return new StringLit(x.Pos, x.Value);
+            case BoolLit x: return new BoolLit(x.Pos, x.Value);
+            case NilLit x: return new NilLit(x.Pos);
+            case IdentExpr x: return new IdentExpr(x.Pos, x.Name);
+            case UnaryExpr u: return new UnaryExpr(u.Pos, u.Op, Expr(u.Operand));
+            case BinaryExpr b: return new BinaryExpr(b.Pos, b.Op, Expr(b.Left), Expr(b.Right));
+            case CallExpr c: {
+                var copy = new CallExpr(c.Pos, Expr(c.Callee), c.Args.Select(Expr).ToList());
+                copy.TypeArgs = c.TypeArgs.Select(Type).ToList();
+                return copy;
+            }
+            case SelectorExpr s:
+                return new SelectorExpr(s.Pos, Expr(s.Target), s.Name, s.IsNullSafe) { NamePos = s.NamePos };
+            case IndexExpr ix:
+                return new IndexExpr(ix.Pos, Expr(ix.Target), Expr(ix.Index));
+            case ClassLitExpr cl:
+                return new ClassLitExpr(cl.Pos, Type(cl.Type),
+                    cl.Inits.Select(fi => new FieldInit(fi.Pos, fi.Name, Expr(fi.Value))).ToList());
+            case ListLitExpr ll:
+                return new ListLitExpr(ll.Pos, Type(ll.Type), ll.Items.Select(Expr).ToList());
+            case MapLitExpr ml:
+                return new MapLitExpr(ml.Pos, Type(ml.Type),
+                    ml.Entries.Select(e => new MapEntry(e.Pos, Expr(e.Key), Expr(e.Value))).ToList());
+            case TupleLitExpr tl:
+                return new TupleLitExpr(tl.Pos, Type(tl.Type),
+                    tl.Items.Select(fi => new FieldInit(fi.Pos, fi.Name, Expr(fi.Value))).ToList());
+            case ComptimeExpr ce:
+                return new ComptimeExpr(ce.Pos, ce.Source);
+            default:
+                throw new InvalidOperationException($"AstCloner: unhandled expression {expr.GetType().Name}");
+        }
+    }
+}

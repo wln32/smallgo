@@ -1,0 +1,29 @@
+// the pristine parse tree must survive comptime expansion:
+// 'smallgo parse-ast' shows the dead branch, 'smallgo ast' does not.
+// (run by the test suite with `smallgo parse-ast`)
+
+const Level = comptime (+ 1 2)
+
+public class Debug {
+    public on bool
+}
+
+public func main() {
+    if comptime (> Level 10) {
+        println("dead branch with a type error: " + 1 / "no")
+        nope()
+    } else {
+        println("kept branch")
+    }
+
+    // the untaken branch of a normal if is still there either way
+    flag := true
+    if flag {
+        println("then")
+    } else {
+        println("else")
+    }
+
+    println(comptime (* 6 7))
+    println(Level + 1)
+}
