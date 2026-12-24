@@ -1,4 +1,4 @@
-// SmallGo example: Nullable[T], '?.' (null-propagating access) and '??' (nil-coalescing).
+// Knot example: Nullable[T], '?.' (null-propagating access) and '??' (nil-coalescing).
 //
 //   p?.v        Nullable[int64]: the value, or nil when p is nil (chain short-circuits)
 //   p?.v ?? 0   the value, or 0 when it has none

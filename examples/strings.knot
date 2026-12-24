@@ -1,4 +1,4 @@
-// SmallGo example: strings are immutable byte sequences, like Go.
+// Knot example: strings are immutable byte sequences, like Go.
 
 public func main() {
     s := "hello"

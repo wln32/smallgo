@@ -1,4 +1,4 @@
-// SmallGo example: conditional compilation driven by the embedded lisp engine.
+// Knot example: conditional compilation driven by the embedded lisp engine.
 // Everything after 'if comptime' is decided at compile time: the branch that is
 // not taken is removed before type checking, so it never has to be valid code.
 

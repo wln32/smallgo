@@ -1,4 +1,4 @@
-// SmallGo example: built-in List[T] and Map[K, V].
+// Knot example: built-in List[T] and Map[K, V].
 // Both are reference types: assigning copies the reference, the zero value is nil,
 // and == compares identity (or against nil).
 

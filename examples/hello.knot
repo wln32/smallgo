@@ -1,4 +1,4 @@
-// SmallGo v1 example: classes (reference semantics), methods, loops, comptime.
+// Knot v1 example: classes (reference semantics), methods, loops, comptime.
 
 public class Point {
     public x int64

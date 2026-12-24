@@ -1,4 +1,4 @@
-// SmallGo example: generics, monomorphization, comptime specialization and constraints.
+// Knot example: generics, monomorphization, comptime specialization and constraints.
 
 comptime (begin
     (define (numeric? t) (or (= t "int64") (= t "float64")))

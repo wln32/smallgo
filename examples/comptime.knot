@@ -1,4 +1,4 @@
-// SmallGo example: compile-time evaluation with the embedded lisp engine.
+// Knot example: compile-time evaluation with the embedded lisp engine.
 
 public class Config {
     public name string
@@ -15,12 +15,12 @@ const Level = comptime (begin
     (define (score n) (* n 10))
     (score 4))
 
-// lisp can see SmallGo constants declared above it
-const Banner = comptime (string-append "smallgo " Version " level=" (number->string Level))
+// lisp can see Knot constants declared above it
+const Banner = comptime (string-append "knot " Version " level=" (number->string Level))
 
 // compile-time reflection over the program's declarations
 const HasDebugger = comptime (class? "Debugger")
-// a lisp list cannot cross into SmallGo, so flatten it to a string
+// a lisp list cannot cross into Knot, so flatten it to a string
 const ConfigFields = comptime (string-join (fields "Config") ",")
 const ConfigFieldCount = comptime (length (fields "Config"))
 

@@ -1,12 +1,12 @@
-// Locates smallgo.exe without any VS Code API, so it can be tested with plain node:
+// Locates knot.exe without any VS Code API, so it can be tested with plain node:
 //   node -e "console.log(require('./findServer').findServer(['C:/x/tests/lsp'],'',process.env.PATH))"
 const path = require('path');
 const fs = require('fs');
 
-const EXE_NAME = process.platform === 'win32' ? 'smallgo.exe' : 'smallgo';
+const EXE_NAME = process.platform === 'win32' ? 'knot.exe' : 'knot';
 const MAX_WALK_UP = 8;
 
-/** bin/<config>/<tfm>/smallgo.exe under one folder. */
+/** bin/<config>/<tfm>/knot.exe under one folder. */
 function buildOutputs(root) {
     const found = [];
     const bin = path.join(root, 'bin');
@@ -39,7 +39,7 @@ function buildOutputs(root) {
 /**
  * Search order: the configured path, then build output in each root and its parents, then PATH.
  * @param {string[]} roots folders to start the walk from (workspace root, document folder)
- * @param {string} configured value of the "smallgo.path" setting
+ * @param {string} configured value of the "knot.path" setting
  * @param {string} pathEnv the PATH environment variable
  */
 function findServer(roots, configured, pathEnv) {

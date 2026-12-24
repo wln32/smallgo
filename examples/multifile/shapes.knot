@@ -1,4 +1,4 @@
-// Library file of a two-file SmallGo program.
+// Library file of a two-file Knot program.
 // 'public' declarations can be used from any file; 'private' ones only from this file.
 
 public class Rectangle {

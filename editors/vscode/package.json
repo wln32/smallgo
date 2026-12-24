@@ -1,8 +1,8 @@
 {
-  "name": "smallgo",
-  "publisher": "smallgo",
-  "displayName": "SmallGo",
-  "description": "SmallGo language support: diagnostics, hover, go-to-definition, document symbols, completion, references, rename and folding (via `smallgo lsp`)",
+  "name": "knot",
+  "publisher": "knot",
+  "displayName": "Knot",
+  "description": "Knot language support: diagnostics, hover, go-to-definition, document symbols, completion, references, rename and folding (via `knot lsp`)",
   "version": "0.1.0",
   "license": "MIT",
   "engines": {
@@ -12,44 +12,44 @@
     "Programming Languages"
   ],
   "activationEvents": [
-    "onLanguage:smallgo"
+    "onLanguage:knot"
   ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
       {
-        "id": "smallgo",
+        "id": "knot",
         "aliases": [
-          "SmallGo",
-          "smallgo"
+          "Knot",
+          "knot"
         ],
         "extensions": [
-          ".sg"
+          ".knot"
         ],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
       {
-        "language": "smallgo",
-        "scopeName": "source.smallgo",
-        "path": "./smallgo.tmLanguage.json"
+        "language": "knot",
+        "scopeName": "source.knot",
+        "path": "./knot.tmLanguage.json"
       }
     ],
     "configuration": {
-      "title": "SmallGo",
+      "title": "Knot",
       "properties": {
-        "smallgo.path": {
+        "knot.path": {
           "type": "string",
           "default": "",
-          "description": "Path to smallgo.exe (the language server is started as `<path> lsp`). Leave empty to look for bin/Debug/net10.0/smallgo.exe in the workspace."
+          "description": "Path to knot.exe (the language server is started as `<path> lsp`). Leave empty to look for bin/Debug/net10.0/knot.exe in the workspace."
         }
       }
     },
     "commands": [
       {
-        "command": "smallgo.restart",
-        "title": "SmallGo: Restart Language Server"
+        "command": "knot.restart",
+        "title": "Knot: Restart Language Server"
       }
     ]
   }

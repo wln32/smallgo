@@ -1,6 +1,6 @@
-// Minimal VS Code client for `smallgo lsp`.
+// Minimal VS Code client for `knot lsp`.
 // No npm dependencies: JSON-RPC over stdio is hand rolled, so installing the extension is just
-// "copy this folder into ~/.vscode/extensions/smallgo.smallgo-0.1.0".
+// "copy this folder into ~/.vscode/extensions/knot.knot-0.1.0".
 const vscode = require('vscode');
 const path = require('path');
 const cp = require('child_process');
@@ -18,17 +18,17 @@ function log(message) {
 }
 
 /**
- * Finds smallgo.exe: the "smallgo.path" setting wins, then bin/<config>/<tfm>/smallgo.exe in each
+ * Finds knot.exe: the "knot.path" setting wins, then bin/<config>/<tfm>/knot.exe in each
  * root and its parents (so opening a sub-folder of the compiler repo still works), then PATH.
  */
 function resolveServerPath(roots) {
-    const configured = vscode.workspace.getConfiguration('smallgo').get('path');
+    const configured = vscode.workspace.getConfiguration('knot').get('path');
     const found = findServer(roots, configured, process.env.PATH);
     if (found) log(`using server: ${found}`);
     return found;
 }
 
-/** One running `smallgo lsp` process with a tiny JSON-RPC client on top of stdio. */
+/** One running `knot lsp` process with a tiny JSON-RPC client on top of stdio. */
 class Server {
     constructor(serverPath, rootPath) {
         this.pending = new Map();
@@ -127,11 +127,11 @@ class Server {
 
 function syncOpenDocuments(current) {
     for (const document of vscode.workspace.textDocuments) {
-        if (document.languageId !== 'smallgo') continue;
+        if (document.languageId !== 'knot') continue;
         current.notify('textDocument/didOpen', {
             textDocument: {
                 uri: document.uri.toString(),
-                languageId: 'smallgo',
+                languageId: 'knot',
                 version: document.version,
                 text: document.getText(),
             },
@@ -148,7 +148,7 @@ function startServer(context, documentHint) {
     if (!serverPath) {
         log(`not found. Looked from: ${workspaceRoot || '(no workspace) ' + (documentHint ? documentHint.uri.fsPath : '')}`);
         vscode.window.showErrorMessage(
-            'SmallGo: smallgo.exe not found. Run "dotnet build" in the compiler repo, ' +
+            'Knot: knot.exe not found. Run "dotnet build" in the compiler repo, ' +
             'or locate the executable.', 'Locate…', 'Open Output').then((choice) => {
             if (choice === 'Open Output') {
                 outputChannel.show(true);
@@ -157,16 +157,16 @@ function startServer(context, documentHint) {
             if (choice !== 'Locate…') return;
             vscode.window.showOpenDialog({
                 canSelectMany: false,
-                openLabel: 'Use this smallgo.exe',
-                filters: process.platform === 'win32' ? { SmallGo: ['exe'] } : undefined,
+                openLabel: 'Use this knot.exe',
+                filters: process.platform === 'win32' ? { Knot: ['exe'] } : undefined,
             }).then((files) => {
                 if (!files || files.length === 0) return;
                 const chosen = files[0].fsPath;
                 log(`user located: ${chosen}`);
-                vscode.workspace.getConfiguration('smallgo')
+                vscode.workspace.getConfiguration('knot')
                     .update('path', chosen, vscode.ConfigurationTarget.Global)
                     .then(() => {
-                        vscode.window.showInformationMessage(`SmallGo: using ${chosen}`);
+                        vscode.window.showInformationMessage(`Knot: using ${chosen}`);
                         startServer(context, documentHint);
                     });
             });
@@ -184,7 +184,7 @@ function startServer(context, documentHint) {
                 new vscode.Range(d.range.start.line, d.range.start.character, d.range.end.line, d.range.end.character),
                 d.message,
                 d.severity === 1 ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
-            diagnostic.source = d.source || 'smallgo';
+            diagnostic.source = d.source || 'knot';
             return diagnostic;
         });
         diagnostics.set(uri, items);
@@ -216,8 +216,8 @@ function toRange(range) {
 }
 
 /**
- * The server is a .NET process, so it reports URIs as `file:///C:/x/y.sg`, while VS Code keys
- * documents and diagnostics by `file:///c%3A/x/y.sg`. Diagnostics stored under the other spelling
+ * The server is a .NET process, so it reports URIs as `file:///C:/x/y.knot`, while VS Code keys
+ * documents and diagnostics by `file:///c%3A/x/y.knot`. Diagnostics stored under the other spelling
  * still show up in the Problems panel but never as squiggles in the editor, so every incoming URI
  * is rebuilt through the local path first.
  */
@@ -227,16 +227,16 @@ function toUri(uriString) {
 }
 
 function activate(context) {
-    outputChannel = vscode.window.createOutputChannel('SmallGo');
-    diagnostics = vscode.languages.createDiagnosticCollection('smallgo');
+    outputChannel = vscode.window.createOutputChannel('Knot');
+    diagnostics = vscode.languages.createDiagnosticCollection('knot');
     context.subscriptions.push(outputChannel, diagnostics);
 
-    // Start as soon as a SmallGo document shows up (that is also the activation event, so a
+    // Start as soon as a Knot document shows up (that is also the activation event, so a
     // workspace folder is usually there; the delay is what makes "just opened one file" work).
     startServer(context, null);
 
     context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((document) => {
-        if (document.languageId !== 'smallgo') return;
+        if (document.languageId !== 'knot') return;
         if (!server || server.exited) {
             startServer(context, document);
             return;
@@ -244,7 +244,7 @@ function activate(context) {
         server.notify('textDocument/didOpen', {
             textDocument: {
                 uri: document.uri.toString(),
-                languageId: 'smallgo',
+                languageId: 'knot',
                 version: document.version,
                 text: document.getText(),
             },
@@ -252,7 +252,7 @@ function activate(context) {
     }));
 
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((change) => {
-        if (change.document.languageId !== 'smallgo' || !server) return;
+        if (change.document.languageId !== 'knot' || !server) return;
         server.notify('textDocument/didChange', {
             textDocument: { uri: change.document.uri.toString(), version: change.document.version },
             contentChanges: [{ text: change.document.getText() }],
@@ -260,20 +260,20 @@ function activate(context) {
     }));
 
     context.subscriptions.push(vscode.workspace.onDidCloseTextDocument((document) => {
-        if (document.languageId !== 'smallgo') return;
+        if (document.languageId !== 'knot') return;
         diagnostics.delete(document.uri);
         if (server) server.notify('textDocument/didClose', { textDocument: { uri: document.uri.toString() } });
     }));
 
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((document) => {
-        if (document.languageId !== 'smallgo' || !server) return;
+        if (document.languageId !== 'knot' || !server) return;
         server.notify('textDocument/didSave', { textDocument: { uri: document.uri.toString() } });
     }));
 
     if (!registered) {
         registered = true;
 
-        context.subscriptions.push(vscode.languages.registerHoverProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerHoverProvider('knot', {
             async provideHover(document, position) {
                 if (!server) return null;
                 const result = await server.request('textDocument/hover', {
@@ -285,7 +285,7 @@ function activate(context) {
             },
         }));
 
-        context.subscriptions.push(vscode.languages.registerDefinitionProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerDefinitionProvider('knot', {
             async provideDefinition(document, position) {
                 if (!server) return null;
                 const result = await server.request('textDocument/definition', {
@@ -297,7 +297,7 @@ function activate(context) {
             },
         }));
 
-        context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider('knot', {
             async provideDocumentSymbols(document) {
                 if (!server) return [];
                 const result = await server.request('textDocument/documentSymbol', {
@@ -315,7 +315,7 @@ function activate(context) {
             },
         }));
 
-        context.subscriptions.push(vscode.languages.registerCompletionItemProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerCompletionItemProvider('knot', {
             async provideCompletionItems(document, position) {
                 if (!server) return [];
                 const result = await server.request('textDocument/completion', {
@@ -332,7 +332,7 @@ function activate(context) {
             },
         }, '.', '?'));
 
-        context.subscriptions.push(vscode.languages.registerReferenceProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerReferenceProvider('knot', {
             async provideReferences(document, position, context) {
                 if (!server) return [];
                 const result = await server.request('textDocument/references', {
@@ -345,7 +345,7 @@ function activate(context) {
             },
         }));
 
-        context.subscriptions.push(vscode.languages.registerRenameProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerRenameProvider('knot', {
             async prepareRename(document, position) {
                 if (!server) return null;
                 const result = await server.request('textDocument/prepareRename', {
@@ -363,7 +363,7 @@ function activate(context) {
                     newName,
                 });
                 if (!result || !result.changes) {
-                    if (error && error.message) vscode.window.showErrorMessage(`SmallGo: ${error.message}`);
+                    if (error && error.message) vscode.window.showErrorMessage(`Knot: ${error.message}`);
                     return null;
                 }
                 const edit = new vscode.WorkspaceEdit();
@@ -374,7 +374,7 @@ function activate(context) {
             },
         }));
 
-        context.subscriptions.push(vscode.languages.registerFoldingRangeProvider('smallgo', {
+        context.subscriptions.push(vscode.languages.registerFoldingRangeProvider('knot', {
             async provideFoldingRanges(document) {
                 if (!server) return [];
                 const result = await server.request('textDocument/foldingRange', {
@@ -388,12 +388,12 @@ function activate(context) {
             },
         }));
 
-        context.subscriptions.push(vscode.commands.registerCommand('smallgo.restart', () => {
+        context.subscriptions.push(vscode.commands.registerCommand('knot.restart', () => {
             if (server) server.stop();
             server = null;
             diagnostics.clear();
             startServer(context, vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
-            vscode.window.showInformationMessage('SmallGo: language server restarted.');
+            vscode.window.showInformationMessage('Knot: language server restarted.');
         }));
     }
 

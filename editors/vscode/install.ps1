@@ -9,7 +9,7 @@ param([switch]$Link, [switch]$Remove)
 
 $source = $PSScriptRoot
 $extensionsDir = Join-Path $env:USERPROFILE '.vscode\extensions'
-$target = Join-Path $extensionsDir 'smallgo.smallgo-0.1.0'
+$target = Join-Path $extensionsDir 'knot.knot-0.1.0'
 
 if ($Remove) {
     if (Test-Path $target) {
@@ -40,4 +40,4 @@ if ($Link) {
 
 Write-Host ""
 Write-Host "Next: restart VS Code (or run the 'Developer: Reload Window' command),"
-Write-Host "then open any .sg file and check the 'SmallGo' output channel."
+Write-Host "then open any .knot file and check the 'Knot' output channel."

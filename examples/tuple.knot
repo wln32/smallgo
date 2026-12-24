@@ -1,4 +1,4 @@
-// SmallGo example: Tuple[T1, T2, ...] and multiple return values.
+// Knot example: Tuple[T1, T2, ...] and multiple return values.
 //
 //   Tuple[int64, string]  /  (int64, string)     anonymous tuple type (same thing)
 //   (sum int64, count int64)                     NAMED tuple type — names are decoration only
