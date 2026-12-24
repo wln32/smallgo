@@ -101,6 +101,12 @@ public sealed class Parser {
 
     private bool Check(TokenKind kind) => Current.Kind == kind;
 
+    /// <summary>Stamps a node's end position with the start of the next (unconsumed) token.</summary>
+    private T Finish<T>(T node) where T : Node {
+        node.End = Current.Pos;
+        return node;
+    }
+
     private bool Accept(TokenKind kind) {
         if (Current.Kind != kind) return false;
         _i++;
@@ -311,7 +317,7 @@ public sealed class Parser {
             Accept(TokenKind.Semi);
         }
         Expect(TokenKind.RBrace, "'}'");
-        return decl;
+        return Finish(decl);
     }
 
     private FuncDecl ParseFunc(SourcePos start, bool isPublic) {
@@ -342,7 +348,7 @@ public sealed class Parser {
         var decl = new FuncDecl(start, name, isPublic, _file, receiver, parameters, returnType, body) { NamePos = funcNamePos };
         decl.TypeParams = typeParams;
         decl.Where = where;
-        return decl;
+        return Finish(decl);
     }
 
     private List<Param> ParseParamList() {
@@ -394,7 +400,7 @@ public sealed class Parser {
             block.Stmts.Add(ParseStmt());
         }
         Expect(TokenKind.RBrace, "'}'");
-        return block;
+        return Finish(block);
     }
 
     private Stmt ParseStmt() {
@@ -651,7 +657,7 @@ public sealed class Parser {
         if (!Check(TokenKind.QuestionQuestion)) return left;
         var op = Advance();
         var right = ParseCoalesce();
-        return new BinaryExpr(op.Pos, "??", left, right);
+        return Finish(new BinaryExpr(op.Pos, "??", left, right));
     }
 
     private static int Precedence(TokenKind kind) {
@@ -680,7 +686,7 @@ public sealed class Parser {
             if (prec == 0 || prec < minPrecedence) break;
             var opToken = Advance();
             var right = ParseBinary(prec + 1);
-            left = new BinaryExpr(opToken.Pos, opToken.Text, left, right);
+            left = Finish(new BinaryExpr(opToken.Pos, opToken.Text, left, right));
         }
         return left;
     }
@@ -689,20 +695,20 @@ public sealed class Parser {
         if (Check(TokenKind.Minus) || Check(TokenKind.Bang)) {
             var op = Advance();
             var operand = ParseUnary();
-            return new UnaryExpr(op.Pos, op.Text, operand);
+            return Finish(new UnaryExpr(op.Pos, op.Text, operand));
         }
         return ParsePostfix();
     }
 
     private Expr ParsePostfix() {
-        var expr = ParsePrimary();
+        var expr = Finish(ParsePrimary());
         while (true) {
             // generic function call with explicit type arguments: First[int64](xs, 0)
             if (Check(TokenKind.LBracket) && expr is IdentExpr && BracketFollowedBy(_i, TokenKind.LParen)) {
                 var pos = Current.Pos;
                 var typeArgs = ParseTypeArgList();
                 var callArgs = ParseArgs();
-                expr = new CallExpr(pos, expr, callArgs) { TypeArgs = typeArgs };
+                expr = Finish(new CallExpr(pos, expr, callArgs) { TypeArgs = typeArgs });
                 continue;
             }
             if (Check(TokenKind.LBracket)) {
@@ -716,7 +722,7 @@ public sealed class Parser {
                     _noLiteral = saved;
                 }
                 Expect(TokenKind.RBracket, "']'");
-                expr = new IndexExpr(bracket.Pos, expr, index);
+                expr = Finish(new IndexExpr(bracket.Pos, expr, index));
                 continue;
             }
             if (Check(TokenKind.Dot) || Check(TokenKind.QuestionDot)) {
@@ -724,13 +730,13 @@ public sealed class Parser {
                 var dot = Advance();
                 var memberPos = Current.Pos;
                 string name = ExpectIdent(nullSafe ? "a field or method name after '?.'" : "a field or method name after '.'");
-                expr = new SelectorExpr(dot.Pos, expr, name, nullSafe) { NamePos = memberPos };
+                expr = Finish(new SelectorExpr(dot.Pos, expr, name, nullSafe) { NamePos = memberPos });
                 continue;
             }
             if (Check(TokenKind.LParen)) {
                 var callPos = Current.Pos;
                 var args = ParseArgs();
-                expr = new CallExpr(callPos, expr, args);
+                expr = Finish(new CallExpr(callPos, expr, args));
                 continue;
             }
             break;

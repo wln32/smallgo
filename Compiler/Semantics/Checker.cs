@@ -329,7 +329,7 @@ public sealed class Checker {
                     minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
                         method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
                         minfo.ReturnType, method.IsPublic,
-                        _genericClassSymbols.TryGetValue(generic.Name, out var templateSymbol) ? templateSymbol : null);
+                        _genericClassSymbols.TryGetValue(generic.Name, out var templateSymbol) ? templateSymbol : null, method.End);
                     info.Methods[method.Name] = minfo;
                     info.MethodOrder.Add(minfo);
                     _pendingInstances.Enqueue(() => CheckFunctionBody(minfo));
@@ -362,7 +362,7 @@ public sealed class Checker {
         info.IsInstance = true;
         info.Symbol = DeclareSymbol(generic.Name, SymbolKind.Function,
             generic.NamePos.Line > 0 ? generic.NamePos : generic.Pos, generic.Pos,
-            info.ReturnType, generic.IsPublic);
+            info.ReturnType, generic.IsPublic, null, generic.End);
         _result.Functions[instanceName] = info;
 
         var saved = _typeSubstitution;
@@ -396,12 +396,12 @@ public sealed class Checker {
 
     /// <summary>Registers a declared name and returns its symbol.</summary>
     private Symbol DeclareSymbol(string name, SymbolKind kind, SourcePos declaration, SourcePos scope,
-        SgType type, bool isPublic = false, Symbol? owner = null) {
+        SgType type, bool isPublic = false, Symbol? owner = null, SourcePos declaredEnd = default) {
         // monomorphized copies are checked once per instantiation but declared only once
         if (declaration.Line > 0 && _declaredAt.TryGetValue((declaration.File, declaration.Offset), out var existing)) {
             return existing;
         }
-        var symbol = new Symbol(name, kind, declaration, scope, isPublic) { Type = type, Owner = owner };
+        var symbol = new Symbol(name, kind, declaration, scope, isPublic) { Type = type, Owner = owner, DeclaredEnd = declaredEnd };
         _result.Symbols.Add(symbol);
         if (declaration.Line > 0) _declaredAt[(declaration.File, declaration.Offset)] = symbol;
         RecordOccurrence(new NameOccurrence(name, declaration, isDeclaration: true) { Symbol = symbol });
@@ -441,7 +441,7 @@ public sealed class Checker {
                     // generic classes are templates: no ClassInfo exists until an instance is requested
                     if (!_genericClassSymbols.ContainsKey(cls.Name)) {
                         _genericClassSymbols[cls.Name] = DeclareSymbol(cls.Name, SymbolKind.Class,
-                            cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Error, cls.IsPublic);
+                            cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Error, cls.IsPublic, null, cls.End);
                     }
                     if (!_genericClasses.TryAdd(cls.Name, cls)) {
                         Error(cls.Pos, $"class '{cls.Name}' is already declared at {_genericClasses[cls.Name].Pos}");
@@ -458,7 +458,7 @@ public sealed class Checker {
                 }
                 var info = new ClassInfo(cls.Name, cls.IsPublic, cls.File, cls.Pos);
                 info.Symbol = DeclareSymbol(cls.Name, SymbolKind.Class,
-                    cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(cls.Name), cls.IsPublic);
+                    cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(cls.Name), cls.IsPublic, null, cls.End);
                 _result.Classes[cls.Name] = info;
                 _result.ClassOrder.Add(info);
             }
@@ -478,7 +478,7 @@ public sealed class Checker {
                     }
                     var fi = new FieldInfo(field.Name, type, field.IsPublic, index++, field.Pos);
                     fi.Symbol = DeclareSymbol(field.Name, SymbolKind.Field,
-                        field.NamePos.Line > 0 ? field.NamePos : field.Pos, field.Pos, type, field.IsPublic, info.Symbol);
+                        field.NamePos.Line > 0 ? field.NamePos : field.Pos, field.Pos, type, field.IsPublic, info.Symbol, field.Type.End);
                     info.Fields.Add(fi);
                     info.FieldByName[field.Name] = fi;
                 }
@@ -500,7 +500,7 @@ public sealed class Checker {
                     }
                     if (!_genericFunctionSymbols.ContainsKey(fn.Name)) {
                         _genericFunctionSymbols[fn.Name] = DeclareSymbol(fn.Name, SymbolKind.Function,
-                            fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, SgType.Error, fn.IsPublic);
+                            fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, SgType.Error, fn.IsPublic, null, fn.End);
                     }
                     if (!_genericFunctions.TryAdd(fn.Name, fn)) {
                         Error(fn.Pos, $"function '{fn.Name}' is already declared at {_genericFunctions[fn.Name].Pos}");
@@ -563,11 +563,11 @@ public sealed class Checker {
                         continue;
                     }
                     info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Function,
-                        fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic);
+                        fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, null, fn.End);
                     for (int i = 0; i < fn.Params.Count && i < info.ParamTypes.Length; i++) {
                         var p = fn.Params[i];
                         info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,
-                            p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol));
+                            p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol, p.Type.End));
                     }
                     _result.Functions[fn.Name] = info;
                     continue;
@@ -591,11 +591,11 @@ public sealed class Checker {
                 info.Owner = owner;
                 info.ReceiverType = SgType.Class(owner.Name);
                 info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Method,
-                    fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, owner.Symbol);
+                    fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, owner.Symbol, fn.End);
                 for (int i = 0; i < fn.Params.Count && i < info.ParamTypes.Length; i++) {
                     var p = fn.Params[i];
                     info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,
-                        p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol));
+                        p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol, p.Type.End));
                 }
                 owner.Methods[fn.Name] = info;
                 owner.MethodOrder.Add(info);
@@ -618,7 +618,7 @@ public sealed class Checker {
                 }
                 var info = new VarInfo(vd.Name, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
                 info.Symbol = DeclareSymbol(vd.Name, vd.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
-                    vd.NamePos.Line > 0 ? vd.NamePos : vd.Pos, vd.Pos, SgType.Error, vd.IsPublic);
+                    vd.NamePos.Line > 0 ? vd.NamePos : vd.Pos, vd.Pos, SgType.Error, vd.IsPublic, null, vd.Init?.End ?? vd.Type?.End ?? vd.NamePos);
                 _result.Globals[vd.Name] = info;
                 _result.GlobalOrder.Add(info);
             }
@@ -672,7 +672,7 @@ public sealed class Checker {
         _scope = new Scope(null);
         _currentCallableSymbol = fn.Symbol ?? DeclareSymbol(fn.Name,
             fn.IsMethod ? SymbolKind.Method : SymbolKind.Function,
-            fn.Decl.NamePos.Line > 0 ? fn.Decl.NamePos : fn.Pos, fn.Pos, fn.ReturnType, fn.IsPublic);
+            fn.Decl.NamePos.Line > 0 ? fn.Decl.NamePos : fn.Pos, fn.Pos, fn.ReturnType, fn.IsPublic, null, fn.Decl.End);
 
         // errors inside a monomorphized copy are reported at the template's own line, with the
         // instantiation named underneath
@@ -686,7 +686,7 @@ public sealed class Checker {
                 var receiver = fn.Decl.Receiver;
                 var receiverSymbol = DeclareSymbol(receiver.Name, SymbolKind.Parameter,
                     receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos, receiver.Pos,
-                    fn.ReceiverType ?? SgType.Error, false, _currentCallableSymbol);
+                    fn.ReceiverType ?? SgType.Error, false, _currentCallableSymbol, receiver.Type.End);
                 _scope.Define(receiver.Name, fn.ReceiverType ?? SgType.Error, isConst: false, receiverSymbol);
             }
             for (int i = 0; i < fn.ParamNames.Length; i++) {
@@ -694,7 +694,7 @@ public sealed class Checker {
                 if (parameterSymbol == null && i < fn.Decl.Params.Count) {
                     var p = fn.Decl.Params[i];
                     parameterSymbol = DeclareSymbol(p.Name, SymbolKind.Parameter,
-                        p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, fn.ParamTypes[i], false, _currentCallableSymbol);
+                        p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, fn.ParamTypes[i], false, _currentCallableSymbol, p.Type.End);
                 }
                 _scope.Define(fn.ParamNames[i], fn.ParamTypes[i], isConst: false, parameterSymbol);
             }
@@ -755,7 +755,7 @@ public sealed class Checker {
                 }
                 var type = declared ?? SgType.Error;
                 var localSymbol = DeclareSymbol(v.Name, v.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
-                    v.NamePos.Line > 0 ? v.NamePos : v.Pos, v.Pos, type, false, _currentCallableSymbol);
+                    v.NamePos.Line > 0 ? v.NamePos : v.Pos, v.Pos, type, false, _currentCallableSymbol, v.Init?.End ?? v.Type?.End ?? v.NamePos);
                 if (!_scope.Define(v.Name, type, v.IsConst, localSymbol)) {
                     Error(v.Pos, $"'{v.Name}' is already declared in this block");
                 }
@@ -767,7 +767,7 @@ public sealed class Checker {
                 var initType = CheckExpr(sd.Init);
                 var type = Default(sd.Init, initType);
                 var shortSymbol = DeclareSymbol(sd.Name, SymbolKind.Variable,
-                    sd.NamePos.Line > 0 ? sd.NamePos : sd.Pos, sd.Pos, type, false, _currentCallableSymbol);
+                    sd.NamePos.Line > 0 ? sd.NamePos : sd.Pos, sd.Pos, type, false, _currentCallableSymbol, sd.Init.End);
                 if (!_scope.Define(sd.Name, type, isConst: false, shortSymbol)) {
                     Error(sd.Pos, $"'{sd.Name}' is already declared in this block");
                 }
@@ -838,14 +838,14 @@ public sealed class Checker {
                 _scope = new Scope(saved);
                 if (r.KeyName != null && r.KeyName != "_") {
                     var keySymbol = DeclareSymbol(r.KeyName, SymbolKind.Variable, r.KeyPos.Line > 0 ? r.KeyPos : r.Pos,
-                        r.Pos, keyType, false, _currentCallableSymbol);
+                        r.Pos, keyType, false, _currentCallableSymbol, r.Subject.End);
                     if (!_scope.Define(r.KeyName, keyType, isConst: false, keySymbol)) {
                         Error(r.Pos, $"'{r.KeyName}' is already declared in this block");
                     }
                 }
                 if (r.ValueName != null && r.ValueName != "_") {
                     var valueSymbol = DeclareSymbol(r.ValueName, SymbolKind.Variable,
-                        r.ValuePos.Line > 0 ? r.ValuePos : r.Pos, r.Pos, valueType, false, _currentCallableSymbol);
+                        r.ValuePos.Line > 0 ? r.ValuePos : r.Pos, r.Pos, valueType, false, _currentCallableSymbol, r.Subject.End);
                     if (!_scope.Define(r.ValueName, valueType, isConst: false, valueSymbol)) {
                         Error(r.Pos, $"'{r.ValueName}' is already declared in this block");
                     }
@@ -919,7 +919,7 @@ public sealed class Checker {
                         if (name == "_") continue;
                         var elementPos = i < m.NamePositions.Count ? m.NamePositions[i] : m.Pos;
                         var elementSymbol = DeclareSymbol(name, SymbolKind.Variable, elementPos, m.Pos,
-                            elements[i], false, _currentCallableSymbol);
+                            elements[i], false, _currentCallableSymbol, m.Value.End);
                         if (!_scope.Define(name, elements[i], isConst: false, elementSymbol)) {
                             Error(m.Pos, $"'{name}' is already declared in this block");
                         }

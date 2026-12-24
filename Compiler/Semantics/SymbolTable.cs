@@ -28,6 +28,9 @@ public sealed class Symbol {
     /// <summary>Start of the enclosing declaration/statement — used for outline views.</summary>
     public SourcePos Scope { get; }
 
+    /// <summary>End of the whole declaration (exclusive), for outline ranges and folding.</summary>
+    public SourcePos DeclaredEnd { get; set; }
+
     /// <summary>Class that owns a field or method, or callable that owns a parameter/local.</summary>
     public Symbol? Owner { get; set; }
 

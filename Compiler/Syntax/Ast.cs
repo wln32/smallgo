@@ -3,10 +3,19 @@ using SmallGo.Diagnostics;
 namespace SmallGo.Syntax;
 
 public abstract class Node {
+    /// <summary>Start of the node.</summary>
     public SourcePos Pos { get; set; }
+
+    /// <summary>
+    /// End of the node (exclusive): the position of the token right after it. Editors need spans
+    /// to answer "what is at the cursor" and to draw folding ranges; the parser fills this in for
+    /// expressions, blocks, classes and functions. Nodes without one keep <c>Pos</c>.
+    /// </summary>
+    public SourcePos End { get; set; }
 
     protected Node(SourcePos pos) {
         Pos = pos;
+        End = pos;
     }
 }
 

@@ -344,11 +344,13 @@ public sealed class LspServer {
     }
 
     private JsonObject SymbolNode(Symbol symbol, Dictionary<Symbol, List<Symbol>> children) {
+        // the declaration's full span makes the outline range sensible; the identifier itself is
+        // the selection range
         var node = new JsonObject {
             ["name"] = symbol.Name,
             ["detail"] = symbol.Type.Display,
             ["kind"] = LspSymbolKind(symbol.Kind),
-            ["range"] = PositionRange(symbol.Declaration, symbol.Name.Length),
+            ["range"] = symbol.DeclaredEnd.Line > 0 ? SpanRange(symbol.Scope, symbol.DeclaredEnd) : PositionRange(symbol.Declaration, symbol.Name.Length),
             ["selectionRange"] = PositionRange(symbol.Declaration, symbol.Name.Length),
         };
         if (children.TryGetValue(symbol, out var nested) && nested.Count > 0) {
@@ -380,6 +382,12 @@ public sealed class LspServer {
 
     private static JsonObject PositionRange(SourcePos pos, int length) =>
         LspJson.Range(Math.Max(0, pos.Line - 1), Math.Max(0, pos.Column - 1), length);
+
+    /// <summary>An LSP range from two source positions (start inclusive, end exclusive).</summary>
+    private static JsonObject SpanRange(SourcePos start, SourcePos end) => new JsonObject {
+        ["start"] = new JsonObject { ["line"] = Math.Max(0, start.Line - 1), ["character"] = Math.Max(0, start.Column - 1) },
+        ["end"] = new JsonObject { ["line"] = Math.Max(0, end.Line - 1), ["character"] = Math.Max(0, end.Column - 1) },
+    };
 
     // ---------------------------------------------------------------- helpers
 
