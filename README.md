@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 72 个用例
+.\tests\run-tests.ps1                      # 75 个用例
 ```
 
 CLI：
@@ -33,14 +33,16 @@ CLI：
 ```
 smallgo run    <files...> [options]      编译并运行（需要 func main()）
 smallgo check  <files...> [options]      只编译
-smallgo ast    <files...>                打印 AST
+smallgo ast    <files...>                打印 comptime 展开后的 AST
+smallgo parse-ast <files...>             打印刚解析出来的 AST（什么都没展开）
 smallgo types  <files...>                打印 AST + 每个表达式的解析类型
+smallgo symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 smallgo tokens <file>                    打印 token 流
 smallgo lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
 smallgo version | help
 
 选项：
-  --dump-ast / --dump-types / --dump-tokens
+  --dump-ast / --dump-parse-ast / --dump-types / --dump-symbols / --dump-tokens
   --trace-comptime         显示 comptime 里 (print ...) 的输出
   --allow-file-read        允许 comptime 代码调用 (read-file "path")（默认禁用）
   --max-comptime-steps N   编译期步数预算（默认 2000000）
@@ -571,6 +573,7 @@ Compiler/Syntax/Lexer.cs            词法 + ASI + comptime 的 lisp 原文抓�
 Compiler/Syntax/Ast.cs              AST 节点
 Compiler/Syntax/Parser.cs           递归下降 + Pratt 表达式
 Compiler/Syntax/AstPrinter.cs       --dump-ast / --dump-types
+Compiler/Syntax/AstCloner.cs        解析树深拷贝（展开前克隆，保留未展开视图）
 Compiler/Lisp/Values.cs             lisp 值类型与相等性
 Compiler/Lisp/Reader.cs             lisp reader（含 ' ` , ,@ 语法糖）
 Compiler/Lisp/Env.cs                词法作用域链
@@ -581,7 +584,9 @@ Compiler/Comptime/ComptimeHost.cs   程序声明快照（给反射用）
 Compiler/Comptime/ComptimeExpander.cs  comptime 求值 / 分支裁剪 / const 注入
 Compiler/Semantics/Types.cs         SgType
 Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
-Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）
+Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）+ 符号表
+Compiler/Semantics/SymbolTable.cs    Symbol / NameOccurrence（编辑器用）
+Compiler/Semantics/SymbolPrinter.cs  smallgo symbols 的输出
 Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
 Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
 Compiler/Runtime/Interpreter.cs     解释器
@@ -624,7 +629,35 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`T: bound` / `where (...)` 约束与声明级条件编译、
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
-编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、`Tuple` 与多返回值，以及 47 个错误/诊断用例。
+编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
+`Tuple` 与多返回值、**符号表**（`smallgo symbols`）与**解析错误恢复**（一次报多个错），
+以及 48 个错误/诊断用例。
+
+---
+
+## 编辑器支持（LSP）准备
+
+LSP 需要的三块基础设施已经就位，都做了 golden 测试：
+
+| 能力 | 现状 | 怎么用 |
+|---|---|---|
+| **诊断** | `DiagnosticBag` 带位置、按位置排序；一个文件里**多个错误一次报完** | 直接映射成 `publishDiagnostics` |
+| **hover / 类型** | `CheckResult.Types`：每个表达式节点 → 它的 `SgType` | `smallgo types` 就是原型 |
+| **符号表** | `CheckResult.Symbols` + `CheckResult.Names`（每次出现都带**精确的标识符位置**和指向的符号），`OccurrenceAt(pos)` | 定义跳转 / 查找引用 / 重命名 / 局部补全 |
+| **两份 AST** | 解析结果**不被展开**（Driver 先克隆再展开） | 编辑器看未展开（每一行都还在），编译器看展开后的（死分支已删） |
+| **错误恢复** | `ErrorStmt` / `ErrorExpr` 占位节点 + 语句级/声明级同步 | 半截代码也能出类型和补全 |
+
+细节：
+
+- **名字出现（`NameOccurrence`）** 是扁平列表，不依赖 AST 遍历：光标位置直接查到符号，
+  而且给了长度（rename 可以直接替换那一段），这对 `p.Sum()` 这种成员访问尤其重要
+  （成员名不是 AST 节点，只有位置）。
+- **单态化实例共享模板的符号**：`Box[int64].Get` 和 `Box[string].Get` 指向同一个 `Method Get` 符号，
+  引用数会把所有实例化里的调用合并计数（同一位置去重）。
+- **错误恢复后流水线继续走**：解析有错时不再提前退出，comptime 展开和类型检查照样跑，
+  所以一次能得到"语法错误 + 类型错误"的全量列表。
+- 还没做（下一步 LSP 时才需要）：`comptime` 失败时的降级策略（现在是报错并跳过该处）、
+  实例化的相关位置信息（`Diagnostic.Context` 目前是字符串）、JSON-RPC 传输层。
 
 ---
 
