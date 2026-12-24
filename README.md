@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 23 个用例
+.\tests\run-tests.ps1                      # 24 个用例
 ```
 
 CLI：

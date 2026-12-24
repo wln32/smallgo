@@ -1,0 +1,68 @@
+// assorted semantics: globals, method-to-method calls, zero values, paren literals
+
+var g int64 = 7
+var h = 3
+const C = "c"
+
+class A {
+    public v int64
+}
+
+func (a A) Bump() {
+    a.v += 10
+}
+
+func (a A) Twice() int64 {
+    a.Bump()
+    return a.v * 2
+}
+
+func bumpGlobal() {
+    g += 1
+}
+
+func makeA(v int64) A {
+    return A{v: v}
+}
+
+public func main() {
+    println(g + h + len(C))
+    bumpGlobal()
+    println(g)
+
+    a := A{v: 1}
+    println(a.Twice())
+    println(a.v)
+
+    println(A{}.v)
+    println(makeA(5).v)
+
+    var x float64
+    println(x)
+    x = 2
+    println(x)
+
+    println(str(A{v: 5}))
+
+    // a class literal in an if header must be parenthesized
+    if (A{v: 1}).v == 1 {
+        println("paren literal in if")
+    }
+
+    // nested field access through references
+    holder := Box{inner: A{v: 42}}
+    holder.inner.v += 1
+    println(holder.inner.v)
+
+    var empty Box
+    println(empty == nil)
+    if empty != nil {
+        println(empty.inner.v)
+    } else {
+        println("empty box is nil, no dereference")
+    }
+}
+
+class Box {
+    public inner A
+}
