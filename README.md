@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 61 个用例
+.\tests\run-tests.ps1                      # 65 个用例
 ```
 
 CLI：
@@ -126,6 +126,10 @@ if cond { } else if c2 { } else { }
 for { }                          // 无限循环
 for cond { }                     // while
 for i := 0; i < n; i++ { }       // 三句形式
+for i, v := range xs { }         // 遍历 List[T]（下标, 元素）或 Map[K,V]（键, 值）
+for i := range xs { }            // 只要下标 / 只要键
+for _, v := range xs { }         // '_' 丢弃不要的那个
+for range xs { }                 // 两个都丢弃（仍然会迭代 len 次）
 return [expr]
 break
 continue
@@ -187,12 +191,21 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
 - `m[k]` 缺键 → 返回 `V` 的零值（和 Go 一致）；`has(m, k)` 用来区分"没有"和"零值"。
 - 对 `nil` 映射**读**是安全的（返回零值），**写**报错 `assignment to entry in a nil map`。
 - 对 `nil` 列表按下标读/写会报 `index out of range`，`len`/`has`/`keys`/`delete` 都安全。
-- 可以用 `keys(m)` + 下标遍历映射（还没有 `range`）：
+- 遍历用 `range`（也可以 `len` + 下标，或 `keys(m)` + 下标）：
 
   ```go
-  ks := keys(m)
-  for i := 0; i < len(ks); i++ { println(ks[i], m[ks[i]]) }
+  for i, v := range xs { }      // List[T]：下标 int64 + 元素 T
+  for k, v := range m { }       // Map[K,V]：键 K + 值 V，按键升序（确定性）
+  for _, v := range xs { }      // 只要元素
+  for i := range xs { }         // 只要下标 / 只要键
+  for range xs { }              // 两个都丢弃
   ```
+
+  - `range` 是关键字；`_` 表示丢弃那个变量；循环变量在循环作用域内。
+  - **长度只取一次**（对齐 Go 的切片语义）：循环体里 `append` 不会让循环无限加长。
+  - 空的 / `nil` 容器迭代 0 次；`break`/`continue` 照常。
+  - 只能 range `List[T]` 和 `Map[K, V]`（`string` 不行——我们没有 rune/char 类型）。
+  - ⚠️ 和 `if`/`for` 头部一样，range 的**主语里写复合字面量要加括号**：`for _, v := range (List[int64]{1, 2}) {`。
 
 - 容器可以嵌套、可以做参数/返回值/类字段：`List[List[int64]]`、`Map[string, List[Point]]`。
 - **`[` 的消歧规则**：类型位置（字段/参数/返回/`var`/嵌套类型参数）里的 `Ident[...]` 一定是类型实参；
@@ -228,10 +241,29 @@ p?.v ?? 0                          // 解包成 int64
 - `if p?.v == 5 { }` 直接能写（对齐 C#）：`p` 为 nil 时 `p?.v` 没有值，`没有值 == 5` 是 `false`。
 - `??` 优先级最低（比 `||` 还低）：`a ?? b + 1` = `a ?? (b + 1)`；所以要写 `(a?.x ?? 0) + 1`。
 - `p?.v = 5` 这类**赋值**被拒绝（`cannot assign through '?.'`）：目标可能是 nil。
-- **没有提升算术**：`p?.v + 1` 报 `invalid operation: Nullable[int64] + untyped int`，先 `?? 0` 解包
-  （有意不做 C# 那整套 lifted operator，`Nullable` 只在"比较 / `??` / `.HasValue` / `.Value`"四处有用）。
 - `Nullable[T]` 可以当字段、参数、返回值、容器元素（`List[Nullable[int64]]` 里的 `nil` 元素合法）。
-- 运行时表示：`Nullable[T]` 的值就是 `T` 的值或 nil，没有额外包装——所以和 `?.` 完全共用一个表示。
+- 运行时表示：`Nullable[T]` 的值就是 `T` 的值或 nil，没有额外包装——和 `?.` 共用同一个表示。
+
+#### 提升算术（C# lifted operators）
+
+| 运算 | 规则 |
+|---|---|
+| `+ - * / %` | 有一边是 `Nullable[T]` 就按 `T` 算，**结果仍是 `Nullable[T]`**：nil 进 → nil 出 |
+| `< <= > >=` | 按 `T` 比较，但**结果永远是 `bool`**，有一边没有值时是 `false`（C# 语义） |
+| `== !=` | 提升相等（`== nil`、和一个普通 `T` 比、两个 `Nullable` 比） |
+| 一元 `-` | `-Nullable[int64]` → `Nullable[int64]` |
+| `!` / `&&` / `\|\|` | **不提升**：先 `?? false` 解包（和"必须显式处理 nil"一致） |
+
+```go
+p?.a + p?.b            // Nullable[int64]
+p?.a + 10              // Nullable[int64]（普通值也能混进来）
+q?.a + 10 ?? -1        // q 是 nil → -1（nil 传播到整个表达式）
+p?.a < 10              // bool；q?.a < 10 是 false，不是 nil
+var sum Nullable[int64] = p?.a + p?.b   // 提升结果可以存下来
+```
+
+提升是按**底层类型**做的，所以 `int64 + float64` 那条规矩不变：`p?.v + 1.5`（`v int64`）仍然报
+`invalid operation: Nullable[int64] + untyped float`。
 
 ### 内建函数
 
@@ -543,7 +575,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`T: bound` / `where (...)` 约束与声明级条件编译、
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
-编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` 空值处理，以及 39 个错误/诊断用例。
+编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`，以及 41 个错误/诊断用例。
 
 ---
 
@@ -570,7 +602,6 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 其它待办（按价值排序）：
 
-1. `for range xs { }` / `for k, v := range m { }`：目前用 `len` + 下标、或 `keys(m)` + 下标遍历。
 2. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
 3. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
 4. 语言扩展：`switch`、多返回值、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
