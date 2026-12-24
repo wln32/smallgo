@@ -17,6 +17,13 @@ if comptime (class? "Debugger") {
 
 零第三方依赖（只用 .NET BCL）。当前后端是树遍历解释器，语义先固定下来，字节码 VM 留在后面。
 
+**为什么叫 Knot**：Go 子集和编译期 Lisp 打成了一个结——语法是 Go 的，编译期那把钥匙是 Lisp 的。
+源文件后缀是 `.knot`。
+
+```powershell
+knot run examples\hello.knot          # CLI 就是 knot
+```
+
 ---
 
 ## 快速开始
@@ -670,7 +677,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 | **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
 
 **用法**（VS Code）：`editors/vscode/` 里有一个零依赖的最小客户端（手写 JSON-RPC + 语法高亮），
-把它拷到 `%USERPROFILE%\.vscode\extensions\knot-0.1.0\` 再重启 VS Code 即可；
+把它拷到 `%USERPROFILE%\.vscode\extensions\knot.knot-0.1.0\` 再重启 VS Code 即可；
 默认从工作区里找 `bin/Debug/net10.0/knot.exe`，也可以在设置里用 `knot.path` 指定。
 
 设计要点：
