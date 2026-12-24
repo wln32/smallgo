@@ -743,6 +743,10 @@ public sealed class Checker {
             case SelectorExpr sel: {
                 var t = CheckExpr(sel);
                 if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (sel.IsNullSafe || IsNullable(sel)) {
+                    Error(sel.Pos, "cannot assign through '?.': the target may be nil, so the left side of an assignment must be a plain field access");
+                    return SgType.Error;
+                }
                 return t;
             }
             case IndexExpr idx: {
@@ -770,6 +774,22 @@ public sealed class Checker {
     private SgType Set(Expr e, SgType t) {
         _result.Types[e] = t;
         return t;
+    }
+
+    /// <summary>True when the expression is the result of a <c>?.</c> chain and may be nil.</summary>
+    private bool IsNullable(Expr e) => _result.Nullable.Contains(e);
+
+    private void MarkNullable(Expr e) => _result.Nullable.Add(e);
+
+    /// <summary>
+    /// A nil value is only usable on its own for reference types (class, List, Map) — for those
+    /// nil is an ordinary value. A nullable value type must be given a fallback with <c>??</c>.
+    /// </summary>
+    private void RequireNonNullable(Expr e, SourcePos pos, string context) {
+        if (!IsNullable(e)) return;
+        if (!_result.Types.TryGetValue(e, out var t)) return;
+        if (t.IsReference) return;
+        Error(pos, $"this expression may be nil: add '??' to give it a fallback value ({context})");
     }
 
     private SgType CheckExpr(Expr e) {
@@ -835,6 +855,7 @@ public sealed class Checker {
     private SgType CheckUnary(UnaryExpr u) {
         var t = CheckExpr(u.Operand);
         if (t.Kind == TypeKind.Error) return SgType.Error;
+        RequireNonNullable(u.Operand, u.Operand.Pos, $"the operand of '{u.Op}'");
         if (u.Op == "!") {
             Pin(u.Operand, SgType.Bool, u.Operand.Pos, "the operand of '!'");
             return SgType.Bool;
@@ -848,6 +869,32 @@ public sealed class Checker {
         var lt = CheckExpr(b.Left);
         var rt = CheckExpr(b.Right);
         if (lt.Kind == TypeKind.Error || rt.Kind == TypeKind.Error) return SgType.Error;
+
+        // 'a ?? b': the left side may be nil, the result is never nil
+        if (b.Op == "??") {
+            if (!IsNullable(b.Left) && !lt.IsReference) {
+                Error(b.Pos, $"the left operand of '??' must be a value that can be nil (a class, List, Map or a '?.' chain), got {lt.Display}");
+                return SgType.Error;
+            }
+            Pin(b.Right, lt, b.Right.Pos, "the right operand of '??'");
+            return Set(b, lt);
+        }
+
+        // 'a?.x == nil' asks whether the chain produced nil
+        if (b.Op is "==" or "!=") {
+            bool leftNullable = IsNullable(b.Left);
+            bool rightNullable = IsNullable(b.Right);
+            if ((leftNullable && b.Right is NilLit) || (rightNullable && b.Left is NilLit)) {
+                return Set(b, SgType.Bool);
+            }
+            if ((leftNullable && !lt.IsReference) || (rightNullable && !rt.IsReference)) {
+                Error(b.Pos, "cannot compare a value that may be nil with a value: give it a fallback with '??' first, or compare it with nil");
+                return SgType.Error;
+            }
+        }
+
+        RequireNonNullable(b.Left, b.Left.Pos, $"the left operand of '{b.Op}'");
+        RequireNonNullable(b.Right, b.Right.Pos, $"the right operand of '{b.Op}'");
 
         switch (b.Op) {
             case "&&":
@@ -1181,7 +1228,12 @@ public sealed class Checker {
 
     private SgType CheckMethodCall(CallExpr c, SelectorExpr sel) {
         var targetType = CheckExpr(sel.Target);
+        bool targetNullable = IsNullable(sel.Target);
         if (targetType.Kind == TypeKind.Error) return SgType.Error;
+        if (sel.IsNullSafe && !targetType.IsReference) {
+            Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
+            return SgType.Error;
+        }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no method '{sel.Name}'");
             return SgType.Error;
@@ -1195,12 +1247,19 @@ public sealed class Checker {
             Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' is private (declared in {method.File})");
         }
         CheckArguments(c, $"{cls.Name}.{sel.Name}", method.ParamTypes);
+        if (sel.IsNullSafe || targetNullable) MarkNullable(c);
         return method.ReturnType;
     }
 
     private SgType CheckSelector(SelectorExpr sel) {
         var targetType = CheckExpr(sel.Target);
+        bool targetNullable = IsNullable(sel.Target);
         if (targetType.Kind == TypeKind.Error) return SgType.Error;
+
+        if (sel.IsNullSafe && !targetType.IsReference) {
+            Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
+            return SgType.Error;
+        }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no field '{sel.Name}'");
             return SgType.Error;
@@ -1210,6 +1269,8 @@ public sealed class Checker {
             if (!field.IsPublic && cls.File != _currentFile) {
                 Error(sel.Pos, $"field '{sel.Name}' of class '{cls.Name}' is private (declared in {cls.File})");
             }
+            // '?.' starts a nullable chain, and anything read through one stays nullable
+            if (sel.IsNullSafe || targetNullable) MarkNullable(sel);
             return field.Type;
         }
         if (cls.HasMethod(sel.Name)) {
@@ -1327,6 +1388,11 @@ public sealed class Checker {
     /// </summary>
     private void Pin(Expr e, SgType target, SourcePos usePos, string context) {
         if (!_result.Types.TryGetValue(e, out var t)) return;
+        if (IsNullable(e) && !t.IsReference && target.Kind != TypeKind.Error) {
+            Error(usePos, $"this expression may be nil: add '??' to give it a fallback value ({context})");
+            _result.Types[e] = SgType.Error;
+            return;
+        }
         if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
         if (t.SameAs(target)) return;
         if (t.Kind == TypeKind.Nil && target.IsReference) return;

@@ -1,0 +1,89 @@
+// SmallGo example: '?.' (null-propagating access) and '??' (nil-coalescing).
+//
+//   a?.b        nil when a is nil, and the rest of the chain is skipped
+//   a?.b ?? c   c when the chain produced nil  (a value type MUST end with '??')
+//   a ?? b      b when a is nil  (also works on any class / List / Map value)
+//   a?.b == nil asks whether the chain produced nil
+
+public class Node {
+    public value int64
+    public name string
+    public next Node
+}
+
+public func (n Node) Tag() string {
+    return "node:" + n.name
+}
+
+// before: four lines and an early return
+func describeOld(n Node) string {
+    if n == nil {
+        return "(nil)"
+    }
+    return n.Tag()
+}
+
+// after: one line
+func describe(n Node) string {
+    return n?.Tag() ?? "(nil)"
+}
+
+// the classic "read a field three links down, or use a default"
+func deepValue(n Node) int64 {
+    return n?.next?.next?.value ?? -1
+}
+
+func find(head Node, name string) Node {
+    cur := head
+    for cur != nil {
+        if cur.name == name {
+            return cur
+        }
+        cur = cur.next
+    }
+    return nil
+}
+
+public func main() {
+    head := Node{value: 1, name: "head"}
+    mid := Node{value: 2, name: "mid"}
+    tail := Node{value: 3, name: "tail"}
+    head.next = mid
+    mid.next = tail
+    var missing Node
+
+    println(describeOld(head))
+    println(describe(head))
+    println(describe(missing))
+
+    println(deepValue(head))
+    println(deepValue(mid))
+    println(deepValue(missing))
+
+    // a chain through '.' short-circuits as well
+    println(head?.next.value ?? -1)
+    println(missing?.next.value ?? -1)
+
+    // "is it there?" reads naturally too
+    println(find(head, "tail")?.value ?? -1)
+    println(find(head, "nope")?.value ?? -1)
+    println(find(head, "nope")?.name == nil)
+
+    // nil and "" are different values
+    println(missing?.name ?? "(no name)")
+
+    // the right side of '??' is only evaluated when it is really needed
+    println(head?.value ?? computeDefault())
+    println(missing?.value ?? computeDefault())
+
+    // '??' also replaces "if xs == nil { xs = ... }" on containers
+    var cache List[string]
+    println(len(cache ?? List[string]{}))
+    cache = append(cache ?? List[string]{}, "first")
+    println(cache)
+}
+
+func computeDefault() int64 {
+    println("computing the default...")
+    return 99
+}

@@ -1,0 +1,100 @@
+// '?.' null-propagating member access and '??' nil-coalescing.
+//
+// a?.b        -> nil when a is nil; the rest of the chain is skipped
+// a?.b ?? c   -> c when the chain produced nil (a value type needs the '??')
+// a ?? b      -> b when a is nil (works on any class, List or Map value)
+// a?.b == nil -> asks whether the chain produced nil
+
+public class Node {
+    public value int64
+    public name string
+    public next Node
+}
+
+public func (n Node) Tag() string {
+    return "node:" + n.name
+}
+
+public func describe(n Node) string {
+    // one line instead of 'if n == nil { return "(nil)" }'
+    return n?.Tag() ?? "(nil)"
+}
+
+public func total(n Node) int64 {
+    // chain: value, next value, or -1
+    return (n?.value ?? 0) + (n?.next?.value ?? 0)
+}
+
+public func main() {
+    a := Node{value: 1, name: "a"}
+    b := Node{value: 2, name: "b"}
+    a.next = b
+    var empty Node
+
+    // value types need '??'
+    println(a?.value ?? 0)
+    println(empty?.value ?? 0)
+    println(a?.next?.value ?? -1)
+    println(empty?.next?.value ?? -1)
+
+    // a chain through '.' keeps short-circuiting
+    println(a?.next.value ?? -1)
+    println(empty?.next.value ?? -1)
+
+    // strings: "" and nil are different things
+    println(a?.name ?? "(none)")
+    println(empty?.name ?? "(none)")
+
+    // reference results are already nil-able, no '??' needed
+    println((a?.next) == nil)
+    println((empty?.next) == nil)
+    println(empty?.next?.name == nil)
+    println(a?.next?.name == nil)
+
+    // method calls
+    println(describe(a))
+    println(describe(empty))
+    println(a?.Tag() ?? "no tag")
+    println(empty?.Tag() ?? "no tag")
+
+    println(total(a))
+    println(total(Node{value: 5}))
+
+    // '??' on an ordinary reference value
+    var xs List[int64]
+    fallback := List[int64]{7}
+    println(xs ?? fallback)
+    xs = List[int64]{1, 2}
+    println(xs ?? fallback)
+    var m Map[string, int64]
+    println(len(m ?? Map[string, int64]{"k": 1}))
+
+    // the right side of '??' is only evaluated when it is needed
+    counter := 0
+    println(a?.value ?? bump(counter))
+    println(empty?.value ?? bump(counter))
+
+    // assignment after coalescing
+    v := a?.next?.value ?? 0
+    println(v * 10)
+
+    // '?.' also works on the result of a call
+    println(find(a, "b")?.value ?? -1)
+    println(find(a, "zz")?.value ?? -1)
+}
+
+func bump(n int64) int64 {
+    println("bump evaluated")
+    return n + 100
+}
+
+func find(head Node, name string) Node {
+    cur := head
+    for cur != nil {
+        if cur.name == name {
+            return cur
+        }
+        cur = cur.next
+    }
+    return nil
+}

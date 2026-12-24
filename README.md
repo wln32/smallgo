@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 50 个用例
+.\tests\run-tests.ps1                      # 57 个用例
 ```
 
 CLI：
@@ -197,6 +197,31 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
 - **`[` 的消歧规则**：类型位置（字段/参数/返回/`var`/嵌套类型参数）里的 `Ident[...]` 一定是类型实参；
   表达式位置里的 `[` 默认是下标，只有「`Ident[...]` 后面紧跟 `{`」时才按容器字面量解析
   （即 `List[int64]{1}` 是字面量，`xs[0]{` 不会出现；`if`/`for` 头部里同样要求加括号）。
+
+### 空值处理：`?.` 与 `??`
+
+```go
+n?.Tag()                       // n 是 nil → 整个链是 nil；后面的 . 全跳过（C# 语义）
+n?.next?.value ?? -1           // 链上任何一环是 nil → 取 -1
+n?.name ?? "(no name)"         // nil 和 "" 是两回事，所以能区分"没有"和"空串"
+n?.next == nil                 // 判断"是不是没有"
+xs ?? List[int64]{}            // ?? 也能用在普通容器/类值上
+```
+
+规则很短：
+
+| 表达式 | 语义 |
+|---|---|
+| `a?.b` / `a?.m(...)` | `a` 为 nil 时结果为 nil，并且**链上后续的 `.`/`?.`/调用全部跳过**；`a` 必须是引用类型（class / List / Map） |
+| `a ?? b` | `a` 为 nil 取 `b`，否则取 `a`；**`b` 只在需要时才求值**（短路）；`a` 可以是 class/List/Map 值或任何 `?.` 链 |
+| 结果类型 | `?.` 链最终是**引用类型**→ nil 是合法值，直接用；最终是**值类型**（int64 / float64 / bool / string）→ **必须用 `??` 收尾**，否则报 `this expression may be nil: add '??' to give it a fallback value` |
+
+- 为什么值类型必须 `??`：我们的 `int64` 不能是 nil（没有 `T?` 可空类型），所以"可能是 nil 的 int64"只能以
+  `a?.x ?? 默认值` 的形式出现——这不是限制，而是把 nil 检查的必要性钉在类型系统里。
+- `??` 优先级最低（比 `||` 还低，和 C# 一致）：`a ?? b + 1` = `a ?? (b + 1)`；所以是
+  `(a?.x ?? 0) + 1`，不是 `a?.x + 1 ?? 0`。
+- `p?.v = 5` 这类**赋值**被拒绝（`cannot assign through '?.'`）：目标可能是 nil。
+- `p?.flag` 直接当 `if` 条件也不行，写 `if p?.flag ?? false { }`。
 
 ### 内建函数
 
@@ -508,7 +533,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`T: bound` / `where (...)` 约束与声明级条件编译、
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
-编译期反射、untyped 常量、多文件与可见性，以及 30 个错误/诊断用例。
+编译期反射、untyped 常量、多文件与可见性、`?.`/`??` 空值处理，以及 36 个错误/诊断用例。
 
 ---
 

@@ -246,6 +246,20 @@ public sealed class Lexer {
                     }
                     return Emit(TokenKind.Bang, "!", start);
 
+                case '?':
+                    Advance();
+                    if (PeekChar() == '.') {
+                        Advance();
+                        return Emit(TokenKind.QuestionDot, "?.", start);
+                    }
+                    if (PeekChar() == '?') {
+                        Advance();
+                        return Emit(TokenKind.QuestionQuestion, "??", start);
+                    }
+                    _diags.Error(start, "unexpected character '?' (only '?.' and '??' are operators; '?' may end an identifier)");
+                    _prevKind = TokenKind.EOF;
+                    continue;
+
                 case '&':
                     Advance();
                     if (PeekChar() == '&') {
@@ -286,7 +300,11 @@ public sealed class Lexer {
 
     private Token ScanIdent(SourcePos start) {
         int s = _pos;
-        while (_pos < _src.Length && IsIdentPart(_src[_pos])) Advance();
+        while (_pos < _src.Length && IsIdentPart(_src[_pos])) {
+            // a '?' belongs to the name (numeric?) unless it starts '?.' or '??'
+            if (_src[_pos] == '?' && _pos + 1 < _src.Length && (_src[_pos + 1] == '.' || _src[_pos + 1] == '?')) break;
+            Advance();
+        }
         string name = _src.Substring(s, _pos - s);
         var kind = KeywordKind(name);
         // both 'comptime' and 'where' are followed by a balanced lisp form

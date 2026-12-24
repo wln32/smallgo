@@ -101,6 +101,13 @@ public sealed class CheckResult {
     /// <summary>Resolved type per AST node; missing entries mean "no coercion needed".</summary>
     public Dictionary<Node, SgType> Types { get; } = new();
 
+    /// <summary>
+    /// Nodes whose value may be nil because they came out of a <c>?.</c> chain. A reference type
+    /// can hold nil anyway; a value type (int64...) is only usable after <c>??</c> gives it a
+    /// fallback. The interpreter uses the same set to skip the rest of a chain.
+    /// </summary>
+    public HashSet<Node> Nullable { get; } = new();
+
     public Dictionary<string, ClassInfo> Classes { get; } = new();
     public List<ClassInfo> ClassOrder { get; } = new();
     public Dictionary<string, FuncInfo> Functions { get; } = new();

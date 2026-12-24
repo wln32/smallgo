@@ -92,7 +92,7 @@ internal sealed class Specializer {
                 copy.TypeArgs = c.TypeArgs.Select(Sub).ToList();
                 return copy;
             }
-            case SelectorExpr s: return new SelectorExpr(s.Pos, ExprCopy(s.Target), s.Name);
+            case SelectorExpr s: return new SelectorExpr(s.Pos, ExprCopy(s.Target), s.Name, s.IsNullSafe);
             case IndexExpr ix: return new IndexExpr(ix.Pos, ExprCopy(ix.Target), ExprCopy(ix.Index));
             case ClassLitExpr cl:
                 return new ClassLitExpr(cl.Pos, Sub(cl.Type),

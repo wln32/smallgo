@@ -1,0 +1,9 @@
+public class P {
+    public v int64
+}
+
+public func main() {
+    var p P
+    p?.v = 5
+    println("done")
+}

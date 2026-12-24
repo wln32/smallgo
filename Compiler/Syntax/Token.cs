@@ -43,6 +43,8 @@ public enum TokenKind {
     Dot,
     Semi,
     Colon,
+    QuestionDot,        // ?.
+    QuestionQuestion,   // ??
 
     // assignment
     Assign,       // =

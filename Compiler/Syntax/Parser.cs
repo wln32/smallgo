@@ -433,7 +433,19 @@ public sealed class Parser {
 
     // ------------------------------------------------------------- expressions
 
-    private Expr ParseExpr() => ParseBinary(1);
+    private Expr ParseExpr() => ParseCoalesce();
+
+    /// <summary>
+    /// <c>??</c> binds looser than every binary operator, so <c>a ?? b + 1</c> is <c>a ?? (b + 1)</c>
+    /// (same as C#). It is right associative.
+    /// </summary>
+    private Expr ParseCoalesce() {
+        var left = ParseBinary(1);
+        if (!Check(TokenKind.QuestionQuestion)) return left;
+        var op = Advance();
+        var right = ParseCoalesce();
+        return new BinaryExpr(op.Pos, "??", left, right);
+    }
 
     private static int Precedence(TokenKind kind) {
         switch (kind) {
@@ -500,10 +512,11 @@ public sealed class Parser {
                 expr = new IndexExpr(bracket.Pos, expr, index);
                 continue;
             }
-            if (Check(TokenKind.Dot)) {
+            if (Check(TokenKind.Dot) || Check(TokenKind.QuestionDot)) {
+                bool nullSafe = Check(TokenKind.QuestionDot);
                 var dot = Advance();
-                string name = ExpectIdent($"a field or method name after '.'");
-                expr = new SelectorExpr(dot.Pos, expr, name);
+                string name = ExpectIdent(nullSafe ? "a field or method name after '?.'" : "a field or method name after '.'");
+                expr = new SelectorExpr(dot.Pos, expr, name, nullSafe);
                 continue;
             }
             if (Check(TokenKind.LParen)) {

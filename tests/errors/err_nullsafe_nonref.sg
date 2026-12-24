@@ -1,0 +1,4 @@
+public func main() {
+    n := 5
+    println(n?.v ?? 0)
+}

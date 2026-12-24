@@ -307,6 +307,11 @@ public sealed class Interpreter {
     }
 
     private SgValue EvalBinary(BinaryExpr b, Env env) {
+        // '??' evaluates its right side only when the left one is nil
+        if (b.Op == "??") {
+            var coalesceLeft = Eval(b.Left, env);
+            return coalesceLeft.Kind == SgKind.Nil ? Eval(b.Right, env) : coalesceLeft;
+        }
         if (b.Op == "&&") {
             var left = Eval(b.Left, env);
             return SgValue.Bool(left.BoolValue && Eval(b.Right, env).BoolValue);
@@ -366,6 +371,8 @@ public sealed class Interpreter {
     private SgValue EvalSelector(SelectorExpr sel, Env env) {
         var target = Eval(sel.Target, env);
         if (target.Kind == SgKind.Nil) {
+            // '?.' starts a nullable chain; the rest of a chain is skipped once it produced nil
+            if (sel.IsNullSafe || _info.Nullable.Contains(sel)) return SgValue.Nil;
             throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot read field '{sel.Name}' of a nil {TypeName(sel.Target)}");
         }
         if (target.Kind != SgKind.Object) {
@@ -545,6 +552,7 @@ public sealed class Interpreter {
         if (call.Callee is SelectorExpr sel) {
             var target = Eval(sel.Target, env);
             if (target.Kind == SgKind.Nil) {
+                if (sel.IsNullSafe || _info.Nullable.Contains(call)) return SgValue.Nil;
                 throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
             }
             if (target.Kind != SgKind.Object) {

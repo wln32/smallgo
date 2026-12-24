@@ -364,9 +364,13 @@ public sealed class SelectorExpr : Expr {
     public Expr Target { get; set; }
     public string Name { get; }
 
-    public SelectorExpr(SourcePos pos, Expr target, string name) : base(pos) {
+    /// <summary>True for <c>a?.b</c>: if the target is nil the whole chain evaluates to nil.</summary>
+    public bool IsNullSafe { get; }
+
+    public SelectorExpr(SourcePos pos, Expr target, string name, bool isNullSafe = false) : base(pos) {
         Target = target;
         Name = name;
+        IsNullSafe = isNullSafe;
     }
 }
 

@@ -1,0 +1,11 @@
+public class P {
+    public flag bool
+}
+
+public func main() {
+    var p P
+    // a nullable bool in a condition needs a fallback too
+    if p?.flag {
+        println("x")
+    }
+}

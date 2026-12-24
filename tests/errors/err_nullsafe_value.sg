@@ -1,0 +1,10 @@
+public class P {
+    public v int64
+}
+
+public func main() {
+    var p P
+    // the chain may be nil, so it cannot be used as an int64 without a fallback
+    var x int64 = p?.v
+    println(x)
+}

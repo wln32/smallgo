@@ -1,0 +1,8 @@
+public class P {
+    public name string
+}
+
+public func main() {
+    var p P
+    println(p?.name ?? 5)
+}
