@@ -25,6 +25,15 @@ public interface IComptimeHost {
     int? MethodParamCount(string className, string method);
     string? MethodReturnType(string className, string method);
     int? FunctionParamCount(string function);
+
+    /// <summary>
+    /// Removes a declaration from the reflection view. Used when a <c>where</c> clause drops a
+    /// declaration at compile time, so that later comptime forms no longer see it.
+    /// </summary>
+    void RemoveClass(string className);
+    void RemoveFunction(string functionName);
+    void RemoveGlobal(string name);
+    void RemoveConst(string name);
 }
 
 /// <summary>Installs the compile-time reflection procedures into the lisp environment.</summary>

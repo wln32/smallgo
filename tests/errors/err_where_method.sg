@@ -1,0 +1,12 @@
+public class Named[T] where T comptime (has-method T "Name") {
+    public item T
+}
+
+public class Plain {
+    public n int64
+}
+
+public func main() {
+    n := Named[Plain]{item: Plain{n: 1}}
+    println(n.item.n)
+}

@@ -21,9 +21,12 @@ public sealed class ComptimeExpander {
     /// </summary>
     private LispEnv _currentEnv;
 
-    public ComptimeExpander(LispEvaluator ev, DiagnosticBag diags) {
+    private readonly IComptimeHost? _host;
+
+    public ComptimeExpander(LispEvaluator ev, DiagnosticBag diags, IComptimeHost? host = null) {
         _ev = ev;
         _diags = diags;
+        _host = host;
         _currentEnv = ev.Global;
     }
 
@@ -35,7 +38,19 @@ public sealed class ComptimeExpander {
 
     public void ExpandAll(List<ParsedFile> files) {
         foreach (var file in files) {
-            foreach (var decl in file.Program.Decls) ExpandDecl(decl);
+            var kept = new List<Decl>();
+            foreach (var decl in file.Program.Decls) {
+                // a 'where' clause on a non-generic declaration is declaration-level
+                // conditional compilation: when it fails, the declaration is dropped
+                if (!DeclarationEnabled(decl)) {
+                    HideFromReflection(decl);
+                    continue;
+                }
+                ExpandDecl(decl);
+                kept.Add(decl);
+            }
+            file.Program.Decls.Clear();
+            file.Program.Decls.AddRange(kept);
         }
     }
 
@@ -54,12 +69,110 @@ public sealed class ComptimeExpander {
                 }
                 break;
 
+            case ClassDecl cls:
+                // generic 'where' clauses are decided per instantiation; at declaration level
+                // we only sanity check the lisp expressions
+                if (cls.Where.Count > 0) DryRunWhere(cls.Where, cls.TypeParams);
+                break;
+
             case FuncDecl fn:
                 // generic bodies are expanded later, once per instantiation, with the type
                 // parameters bound in the lisp environment
+                if (fn.Where.Count > 0) DryRunWhere(fn.Where, fn.TypeParams);
                 if (IsGenericBody(fn)) break;
                 fn.Body.Stmts = ExpandStmts(fn.Body.Stmts);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// A declaration dropped by a failing <c>where</c> clause also disappears from the reflection
+    /// view, so <c>if comptime (class? "X")</c> agrees with what is actually compiled.
+    /// </summary>
+    private void HideFromReflection(Decl decl) {
+        if (_host == null) return;
+        switch (decl) {
+            case ClassDecl cls:
+                _host.RemoveClass(cls.Name);
+                break;
+            case FuncDecl fn:
+                _host.RemoveFunction(fn.Name);
+                break;
+            case ValueDecl vd when vd.IsConst:
+                _host.RemoveConst(vd.Name);
+                break;
+            case ValueDecl vd:
+                _host.RemoveGlobal(vd.Name);
+                break;
+        }
+    }
+
+    private static readonly Dictionary<string, string> EmptyTypeParams = new();
+
+    /// <summary>
+    /// Decides whether a top-level declaration survives. Only non-generic declarations are
+    /// decided here; generic ones are decided per instantiation, when their type arguments are
+    /// known.
+    /// </summary>
+    private bool DeclarationEnabled(Decl decl) {
+        List<WhereClause>? clauses = null;
+        switch (decl) {
+            case ClassDecl cls when !cls.IsGeneric:
+                clauses = cls.Where;
+                break;
+            case FuncDecl fn when !IsGenericBody(fn):
+                clauses = fn.Where;
+                break;
+        }
+        if (clauses == null || clauses.Count == 0) return true;
+
+        foreach (var clause in clauses) {
+            if (!EvalWhereCondition(clause, EmptyTypeParams, clause.Pos)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Evaluates a <c>where</c> clause with the type parameters bound to their concrete type
+    /// names. Diagnostics (lisp errors, non-boolean results) are reported at
+    /// <paramref name="reportPos"/>, so a failed constraint points at the use site.
+    /// </summary>
+    public bool EvalWhereCondition(WhereClause clause, IReadOnlyDictionary<string, string> typeParamValues, SourcePos reportPos) {
+        var child = new LispEnv(_ev.Global);
+        foreach (var kv in typeParamValues) child.Define(kv.Key, new LString(kv.Value));
+
+        var savedEnv = _currentEnv;
+        _currentEnv = child;
+        try {
+            var value = EvalLisp(clause.Condition.Source, reportPos);
+            if (value == null) return false;
+            if (value is LBool b) return b.Value;
+            _diags.Error(reportPos, $"the 'where' condition '{clause}' must evaluate to #t or #f, got {value.Print(true)}");
+            return false;
+        } finally {
+            _currentEnv = savedEnv;
+        }
+    }
+
+    /// <summary>
+    /// Declaration-time sanity check for generic constraints: evaluates the lisp expression with
+    /// placeholder type parameters and ignores the boolean result, so a typo in the expression is
+    /// reported where the declaration is written rather than at the first instantiation.
+    /// </summary>
+    private void DryRunWhere(List<WhereClause> clauses, List<TypeParamDecl> typeParams) {
+        if (typeParams.Count == 0) return;
+        var placeholders = new Dictionary<string, string>();
+        foreach (var p in typeParams) placeholders[p.Name] = $"<{p.Name}>";
+
+        var child = new LispEnv(_ev.Global);
+        foreach (var kv in placeholders) child.Define(kv.Key, new LString(kv.Value));
+
+        var savedEnv = _currentEnv;
+        _currentEnv = child;
+        try {
+            foreach (var clause in clauses) EvalLisp(clause.Condition.Source, clause.Pos);
+        } finally {
+            _currentEnv = savedEnv;
         }
     }
 

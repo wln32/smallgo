@@ -1,0 +1,55 @@
+// 'where comptime (...)' constraints: a gate evaluated per instantiation, with every type
+// parameter bound to its concrete type name in the lisp environment.
+
+comptime (begin
+    (define (numeric? t) (or (= t "int64") (= t "float64"))))
+
+public class Box[T] where comptime (numeric? T) {
+    public value T
+}
+
+public func (b Box[T]) Twice() T {
+    return b.value + b.value
+}
+
+// a capability constraint: T must have a Name method
+public class Named[T] where comptime (has-method T "Name") {
+    public item T
+}
+
+public class Item {
+    public name string
+}
+
+public func (i Item) Name() string {
+    return i.name
+}
+
+public class Plain {
+    public n int64
+}
+
+// a clause attached to one type parameter; clauses are ANDed together
+public func Show[T, U](a T, b U) string where T comptime (numeric? T), U comptime (= U "Item") {
+    return str(a) + "/" + str(b) + comptime (string-append " " T "," U)
+}
+
+public func Add[T](a T, b T) T where comptime (numeric? T) {
+    return a + b
+}
+
+public func main() {
+    b := Box[int64]{value: 5}
+    println(b.Twice())
+    f := Box[float64]{value: 1.5}
+    println(f.Twice())
+
+    n := Named[Item]{item: Item{name: "x"}}
+    println(n.item.Name())
+
+    println(Add[int64](2, 3))
+    println(Show[int64, Item](7, Item{name: "it"}))
+
+    // the constraint only gates instantiation; it gives no capabilities inside the body
+    println(comptime (string-join (type-params "Box") ","))
+}

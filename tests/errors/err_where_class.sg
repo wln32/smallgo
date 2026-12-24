@@ -1,0 +1,8 @@
+public class Box[T] where comptime (or (= T "int64") (= T "float64")) {
+    public value T
+}
+
+public func main() {
+    b := Box[string]{value: "no"}
+    println(b.value)
+}

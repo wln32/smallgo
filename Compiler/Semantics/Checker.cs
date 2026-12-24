@@ -148,7 +148,8 @@ public sealed class Checker {
             }
             var argTypes = type.Args.Select(ResolveType).ToList();
             if (argTypes.Any(t => t.Kind == TypeKind.Error)) return SgType.Error;
-            return SgType.Class(InstantiateClass(generic, argTypes, type.Args));
+            string? instanceName = InstantiateClass(generic, argTypes, type.Args, type.Pos);
+            return instanceName == null ? SgType.Error : SgType.Class(instanceName);
         }
 
         if (_result.Classes.ContainsKey(type.Name)) {
@@ -192,6 +193,40 @@ public sealed class Checker {
         return values;
     }
 
+    /// <summary>
+    /// Evaluates the <c>where</c> clauses of a generic declaration for one instantiation. Each
+    /// clause sees every type parameter bound to its concrete type name, so conditions such as
+    /// <c>(class? T)</c>, <c>(has-method T "Name")</c> or <c>(or (= K "string") ...)</c> work.
+    /// </summary>
+    private bool WhereSatisfied(List<WhereClause> clauses, List<TypeParamDecl> typeParams,
+        List<SgType> argTypes, string declaredName, SourcePos usePos) {
+        if (clauses.Count == 0) return true;
+        if (_expander == null) return true; // no lisp engine available: nothing to check with
+
+        var values = TypeParamValues(typeParams, argTypes);
+        string bindings = string.Join(", ", values.Select(kv => $"{kv.Key} = \"{kv.Value}\""));
+
+        foreach (var clause in clauses) {
+            if (_expander.EvalWhereCondition(clause, values, usePos)) continue;
+
+            // find the argument the clause is attached to, for a precise message
+            string subject = "type arguments";
+            if (clause.TypeParamName != null) {
+                for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
+                    if (typeParams[i].Name == clause.TypeParamName) {
+                        subject = $"type argument '{argTypes[i].Display}' for '{clause.TypeParamName}'";
+                        break;
+                    }
+                }
+            } else if (typeParams.Count == 1 && argTypes.Count == 1) {
+                subject = $"type argument '{argTypes[0].Display}' for '{typeParams[0].Name}'";
+            }
+            Error(usePos, $"{subject} does not satisfy 'where {clause}' of '{declaredName}' (evaluated with {bindings})");
+            return false;
+        }
+        return true;
+    }
+
     // ------------------------------------------------------------ instantiation
 
     /// <summary>
@@ -199,12 +234,16 @@ public sealed class Checker {
     /// registered before its field types are resolved, so self-referential generics such as
     /// <c>class Node[T] { next Node[T] }</c> terminate.
     /// </summary>
-    private string InstantiateClass(ClassDecl generic, List<SgType> argTypes, List<TypeRef> argRefs) {
+    private string? InstantiateClass(ClassDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
         string instanceName = InstanceName(generic.Name, argTypes);
         if (_result.Classes.ContainsKey(instanceName)) return instanceName;
+
+        // the constraint is a gate: if it fails, this instantiation does not exist at all
+        if (!WhereSatisfied(generic.Where, generic.TypeParams, argTypes, generic.Name, usePos)) return null;
+
         if (_instanceCount >= MaxInstances) {
-            Error(generic.Pos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
-            return instanceName;
+            Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
+            return null;
         }
         _instanceCount++;
 
@@ -253,14 +292,15 @@ public sealed class Checker {
     }
 
     /// <summary>Creates (or returns) the monomorphized instance of a generic function.</summary>
-    private FuncInfo InstantiateFunction(FuncDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
+    private FuncInfo? InstantiateFunction(FuncDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
         string instanceName = InstanceName(generic.Name, argTypes);
         if (_result.Functions.TryGetValue(instanceName, out var existing)) return existing;
+
+        if (!WhereSatisfied(generic.Where, generic.TypeParams, argTypes, generic.Name, usePos)) return null;
+
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
-            return new FuncInfo(instanceName, generic.IsPublic, generic.File, usePos, generic) {
-                ParamTypes = argTypes.Select(_ => SgType.Error).ToArray(),
-            };
+            return null;
         }
         _instanceCount++;
 
@@ -306,10 +346,7 @@ public sealed class Checker {
                     }
                     continue;
                 }
-                if (cls.Where.Count > 0) {
-                    Error(cls.Pos, "'where' clauses are not implemented yet");
-                    continue;
-                }
+
                 if (_result.Classes.ContainsKey(cls.Name)) {
                     Error(cls.Pos, $"class '{cls.Name}' is already declared at {_result.Classes[cls.Name].Pos}");
                     continue;
@@ -362,7 +399,7 @@ public sealed class Checker {
                 // for every instantiation of that class
                 if (fn.Receiver != null && _genericClasses.ContainsKey(fn.Receiver.Type.Name)) {
                     if (fn.Where.Count > 0) {
-                        Error(fn.Pos, "'where' clauses are not implemented yet");
+                        Error(fn.Pos, "a method cannot have its own 'where' clause; put it on the class");
                         continue;
                     }
                     var gcls = _genericClasses[fn.Receiver.Type.Name];
@@ -387,10 +424,7 @@ public sealed class Checker {
                     continue;
                 }
 
-                if (fn.Where.Count > 0) {
-                    Error(fn.Pos, "'where' clauses are not implemented yet");
-                    continue;
-                }
+
                 if (fn.Receiver != null && fn.Receiver.Type.Args.Count > 0) {
                     Error(fn.Receiver.Pos, $"'{fn.Receiver.Type}' is not a class; methods must be declared on a class");
                     continue;
@@ -1109,6 +1143,10 @@ public sealed class Checker {
                 Error(id.Pos, $"function '{name}' is private to {generic.File}");
             }
             var instance = InstantiateFunction(generic, argTypes, c.TypeArgs, c.Pos);
+            if (instance == null) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
             CheckArguments(c, InstanceName(name, argTypes), instance.ParamTypes);
             return instance.ReturnType;
         }

@@ -115,4 +115,19 @@ public sealed class ComptimeHost : IComptimeHost {
 
     public int? FunctionParamCount(string function) =>
         _functions.TryGetValue(function, out var fn) ? fn.Params.Count : null;
+
+    public void RemoveClass(string className) {
+        _classes.Remove(className);
+        _methods.Remove(className);
+        _classNames.Remove(className);
+    }
+
+    public void RemoveFunction(string functionName) {
+        _functions.Remove(functionName);
+        _functionNames.Remove(functionName);
+    }
+
+    public void RemoveGlobal(string name) => _globalNames.Remove(name);
+
+    public void RemoveConst(string name) => _constNames.Remove(name);
 }

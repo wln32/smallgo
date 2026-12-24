@@ -1,0 +1,7 @@
+func Add[T](a T, b T) T where comptime (or (= T "int64") (= T "float64")) {
+    return a + b
+}
+
+public func main() {
+    println(Add[string]("a", "b"))
+}

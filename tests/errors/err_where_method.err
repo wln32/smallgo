@@ -1,0 +1,1 @@
+type argument 'Plain' for 'T' does not satisfy 'where T comptime(has-method T "Name")' of 'Named'

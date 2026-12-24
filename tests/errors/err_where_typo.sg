@@ -1,0 +1,9 @@
+// a typo in the constraint is caught when the declaration is read, before any instantiation
+public class Box[T] where comptime (numric? T) {
+    public value T
+}
+
+public func main() {
+    b := Box[int64]{value: 1}
+    println(b.value)
+}

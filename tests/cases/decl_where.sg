@@ -1,0 +1,60 @@
+// 'where' on a non-generic declaration is declaration-level conditional compilation:
+// the declaration is dropped when the condition is false, so nothing refers to it and it is
+// never type checked.
+
+public class Box[T] {
+    public value T
+}
+
+comptime (begin
+    (define (has-box? _) (class? "Box")))
+
+// kept: Box exists
+public class Feature where comptime (has-box? 0) {
+    public on bool
+}
+
+// dropped: 'Nope' was never declared. If this class were compiled, the field below
+// would be an error, and any use of Missing would be one too.
+public class Missing where comptime (class? "Nope") {
+    public broken NoSuchType
+}
+
+// dropped as well, decided by a SmallGo constant
+public const Level = comptime (* 2 3)
+public const Enabled = comptime (> Level 5)
+
+public class HighLevel where comptime (> Level 5) {
+    public tag string
+}
+
+public class LowLevel where comptime (< Level 5) {
+    public tag string
+}
+
+public func main() {
+    println(comptime (class? "Box"))
+    println(comptime (class? "Feature"))
+    println(comptime (class? "Missing"))
+    println(comptime (class? "HighLevel"))
+    println(comptime (class? "LowLevel"))
+
+    f := Feature{on: true}
+    println(f.on)
+    h := HighLevel{tag: "high"}
+    println(h.tag)
+
+    // the dropped declarations are really gone: guarded code compiles, unguarded would not
+    if comptime (class? "Missing") {
+        m := Missing{}
+        println(m.broken)
+    } else {
+        println("Missing was compiled out")
+    }
+
+    if comptime (class? "LowLevel") {
+        println("dead")
+    } else {
+        println("LowLevel was compiled out")
+    }
+}

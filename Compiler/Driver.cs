@@ -51,8 +51,9 @@ public static class Driver {
             AllowFileRead = opts.AllowFileRead,
         };
         if (opts.TraceComptime) evaluator.Log = opts.Err;
-        HostBuiltins.Install(evaluator, new ComptimeHost(files));
-        var expander = new ComptimeExpander(evaluator, diags);
+        var comptimeHost = new ComptimeHost(files);
+        HostBuiltins.Install(evaluator, comptimeHost);
+        var expander = new ComptimeExpander(evaluator, diags, comptimeHost);
         expander.ExpandAll(files);
 
         // ---- type checking (with the expander, so each generic instantiation re-runs comptime)

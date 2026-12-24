@@ -1,0 +1,1 @@
+the 'where' condition 'comptime(+ 1 2)' must evaluate to #t or #f, got 3
