@@ -1,0 +1,117 @@
+// Nullable[T]: a built-in type holding "a T or nil", aligned with C# Nullable<T>.
+// '?.' produces it, '??' unwraps it, '.HasValue'/'.Value' inspect it.
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+public func (p Point) Sum() int64 {
+    return p.x + p.y
+}
+
+func maybe(flag bool, v int64) Nullable[int64] {
+    if flag {
+        return v
+    }
+    return nil
+}
+
+// Nullable[T] can be a parameter, a return type and a field
+func describe(v Nullable[int64]) string {
+    if v.HasValue {
+        return "some(" + str(v.Value) + ")"
+    }
+    return "none"
+}
+
+public class Holder {
+    public limit Nullable[int64]
+    public name Nullable[string]
+}
+
+public func main() {
+    // declaring Nullable variables: zero value is nil
+    var a Nullable[int64]
+    var b Nullable[int64] = 7        // T converts to Nullable[T] implicitly
+    var c Nullable[int64] = nil
+    println(a == nil)
+    println(b == nil)
+    println(c == nil)
+
+    // HasValue / Value (C# members)
+    println(a.HasValue)
+    println(b.HasValue)
+    println(b.Value)
+    println(describe(a))
+    println(describe(b))
+
+    // '?.' produces Nullable[T], so it can be stored and passed around
+    p := Point{x: 3, y: 4}
+    var q Point
+    fromP := p?.Sum()
+    fromQ := q?.Sum()
+    println(fromP)
+    println(fromQ)
+    println(describe(fromP))
+    println(describe(fromQ))
+
+    // '??' unwraps to the plain type
+    println(fromP ?? 0)
+    println(fromQ ?? -1)
+    var total int64 = fromP ?? 0
+    println(total + 1)
+
+    // lifted equality: comparing a Nullable with a plain value is false when it has no value
+    println(fromP == 7)
+    println(fromQ == 7)
+    println(fromQ != 7)
+    println(fromP == fromP)
+    println(fromP == fromQ)
+    println(fromP != fromQ)
+    println(fromQ == nil)
+    println(fromP == nil)
+
+    // if with a lifted comparison: p?.v == 5 reads like C#
+    if p?.Sum() == 7 {
+        println("p.sum is 7")
+    }
+    if q?.Sum() == 7 {
+        println("never printed")
+    } else {
+        println("nil compared with 7 is false, not an error")
+    }
+
+    // functions returning Nullable
+    println(maybe(true, 5) ?? -1)
+    println(maybe(false, 5) ?? -1)
+    println(maybe(true, 5).HasValue)
+    println(maybe(false, 5).HasValue)
+
+    // Nullable fields in a class
+    h := Holder{limit: 10}
+    println(h.limit.HasValue)
+    println(h.limit ?? 0)
+    println(h.name.HasValue)
+    println(h.name ?? "(unnamed)")
+
+    // Nullable of the other value types
+    var f Nullable[float64] = 2.5
+    var flag Nullable[bool] = true
+    var s Nullable[string] = "hi"
+    println(f ?? 0.0)
+    println(flag ?? false)
+    println(s ?? "empty")
+    var emptyS Nullable[string]
+    println(emptyS == nil)
+    println(emptyS ?? "empty")
+    println(s == "hi")
+    println(emptyS == "hi")
+
+    // Nullable inside containers
+    xs := List[Nullable[int64]]{1, nil, 3}
+    println(len(xs))
+    println(xs[0] ?? -1)
+    println(xs[1] ?? -1)
+    println(xs[1] == nil)
+}

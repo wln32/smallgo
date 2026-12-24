@@ -1,0 +1,9 @@
+public class P {
+    public x int64
+}
+
+public func main() {
+    // class / List / Map values can already be nil, so Nullable[...] is not for them
+    var a Nullable[P]
+    println(a == nil)
+}

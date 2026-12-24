@@ -10,6 +10,7 @@ public enum TypeKind {
     Class,
     List,
     Map,
+    Nullable,
     UntypedInt,
     UntypedFloat,
     Error,
@@ -49,8 +50,20 @@ public sealed class SgType {
 
     public static SgType MapOf(SgType key, SgType value) => new SgType(TypeKind.Map, null, key, value);
 
+    /// <summary>
+    /// <c>Nullable[T]</c>: a value of type T, or nil. C# aligned — the argument must be a value
+    /// type (int64, float64, bool, string), because class, List and Map values can already be nil.
+    /// </summary>
+    public static SgType NullableOf(SgType value) => new SgType(TypeKind.Nullable, null, null, value);
+
     /// <summary>Class, list and map values all carry a reference and have nil as their zero value.</summary>
     public bool IsReference => Kind is TypeKind.Class or TypeKind.List or TypeKind.Map;
+
+    /// <summary>True for <c>Nullable[T]</c>.</summary>
+    public bool IsNullableType => Kind == TypeKind.Nullable;
+
+    /// <summary>The <c>T</c> of <c>Nullable[T]</c> (null for any other type).</summary>
+    public SgType? Underlying => Kind == TypeKind.Nullable ? ElemType : null;
 
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;
 
@@ -70,6 +83,7 @@ public sealed class SgType {
                 case TypeKind.Class: return ClassName!;
                 case TypeKind.List: return $"List[{ElemType!.Display}]";
                 case TypeKind.Map: return $"Map[{KeyType!.Display}, {ElemType!.Display}]";
+                case TypeKind.Nullable: return $"Nullable[{ElemType!.Display}]";
                 case TypeKind.UntypedInt: return "untyped int";
                 case TypeKind.UntypedFloat: return "untyped float";
                 default: return "<error>";

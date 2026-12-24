@@ -1,1 +1,1 @@
-this expression may be nil: add '??' to give it a fallback value (the condition of an if statement)
+cannot use Nullable[bool] as bool in the condition of an if statement

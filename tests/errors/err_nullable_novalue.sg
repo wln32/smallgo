@@ -1,0 +1,9 @@
+public class P {
+    public v int64
+}
+
+public func main() {
+    var p P
+    // '.Value' on a Nullable that has no value is a runtime error (like C#)
+    println(p?.v.Value)
+}

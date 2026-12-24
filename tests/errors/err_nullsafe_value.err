@@ -1,1 +1,1 @@
-this expression may be nil: add '??' to give it a fallback value (the initializer of 'x')
+cannot use Nullable[int64] as int64 in the initializer of 'x': use '??' to give it a fallback value or '.Value' to unwrap it

@@ -139,6 +139,21 @@ public sealed class Checker {
                 }
                 return SgType.MapOf(key, value);
             }
+
+            case "Nullable": {
+                if (type.Args.Count != 1) {
+                    Error(type.Pos, "'Nullable' needs exactly one type argument, e.g. Nullable[int64]");
+                    return SgType.Error;
+                }
+                var inner = ResolveType(type.Args[0]);
+                if (inner.Kind == TypeKind.Error) return SgType.Error;
+                if (inner.IsReference || inner.IsNullableType) {
+                    Error(type.Args[0].Pos,
+                        $"'Nullable[T]' needs a value type (int64, float64, bool or string): {inner.Display} can already be nil");
+                    return SgType.Error;
+                }
+                return SgType.NullableOf(inner);
+            }
         }
 
         if (_genericClasses.TryGetValue(type.Name, out var generic)) {
@@ -781,16 +796,7 @@ public sealed class Checker {
 
     private void MarkNullable(Expr e) => _result.Nullable.Add(e);
 
-    /// <summary>
-    /// A nil value is only usable on its own for reference types (class, List, Map) — for those
-    /// nil is an ordinary value. A nullable value type must be given a fallback with <c>??</c>.
-    /// </summary>
-    private void RequireNonNullable(Expr e, SourcePos pos, string context) {
-        if (!IsNullable(e)) return;
-        if (!_result.Types.TryGetValue(e, out var t)) return;
-        if (t.IsReference) return;
-        Error(pos, $"this expression may be nil: add '??' to give it a fallback value ({context})");
-    }
+
 
     private SgType CheckExpr(Expr e) {
         var t = CheckExprCore(e);
@@ -855,7 +861,6 @@ public sealed class Checker {
     private SgType CheckUnary(UnaryExpr u) {
         var t = CheckExpr(u.Operand);
         if (t.Kind == TypeKind.Error) return SgType.Error;
-        RequireNonNullable(u.Operand, u.Operand.Pos, $"the operand of '{u.Op}'");
         if (u.Op == "!") {
             Pin(u.Operand, SgType.Bool, u.Operand.Pos, "the operand of '!'");
             return SgType.Bool;
@@ -870,31 +875,38 @@ public sealed class Checker {
         var rt = CheckExpr(b.Right);
         if (lt.Kind == TypeKind.Error || rt.Kind == TypeKind.Error) return SgType.Error;
 
-        // 'a ?? b': the left side may be nil, the result is never nil
+        // 'a ?? b': the left side may be nil, the result is the non-nil type
         if (b.Op == "??") {
-            if (!IsNullable(b.Left) && !lt.IsReference) {
-                Error(b.Pos, $"the left operand of '??' must be a value that can be nil (a class, List, Map or a '?.' chain), got {lt.Display}");
-                return SgType.Error;
+            if (lt.IsNullableType) {
+                Pin(b.Right, lt.Underlying!, b.Right.Pos, "the right operand of '??'");
+                return Set(b, lt.Underlying!);
             }
-            Pin(b.Right, lt, b.Right.Pos, "the right operand of '??'");
-            return Set(b, lt);
+            if (lt.IsReference) {
+                Pin(b.Right, lt, b.Right.Pos, "the right operand of '??'");
+                return Set(b, lt);
+            }
+            Error(b.Pos, $"the left operand of '??' must be a value that can be nil (a class, List, Map or Nullable[T]), got {lt.Display}");
+            return SgType.Error;
         }
 
-        // 'a?.x == nil' asks whether the chain produced nil
-        if (b.Op is "==" or "!=") {
-            bool leftNullable = IsNullable(b.Left);
-            bool rightNullable = IsNullable(b.Right);
-            if ((leftNullable && b.Right is NilLit) || (rightNullable && b.Left is NilLit)) {
+        // lifted equality: Nullable[T] against nil, against T, or against another Nullable[T]
+        if (b.Op is "==" or "!=" && (lt.IsNullableType || rt.IsNullableType)) {
+            if (lt.Kind == TypeKind.Nil || rt.Kind == TypeKind.Nil) return Set(b, SgType.Bool);
+            if (lt.IsNullableType && rt.IsNullableType) {
+                if (!lt.Underlying!.SameAs(rt.Underlying!)) {
+                    Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
+                    return SgType.Error;
+                }
                 return Set(b, SgType.Bool);
             }
-            if ((leftNullable && !lt.IsReference) || (rightNullable && !rt.IsReference)) {
-                Error(b.Pos, "cannot compare a value that may be nil with a value: give it a fallback with '??' first, or compare it with nil");
-                return SgType.Error;
-            }
+            // one side is Nullable[T], the other a plain value (possibly an untyped constant)
+            var underlying = lt.IsNullableType ? lt.Underlying! : rt.Underlying!;
+            var other = lt.IsNullableType ? b.Right : b.Left;
+            string context = (lt.IsNullableType ? "the right" : "the left") + $" operand of '{b.Op}'";
+            int before = _diags.ErrorCount;
+            Pin(other, underlying, other.Pos, context);
+            return _diags.ErrorCount > before ? SgType.Error : Set(b, SgType.Bool);
         }
-
-        RequireNonNullable(b.Left, b.Left.Pos, $"the left operand of '{b.Op}'");
-        RequireNonNullable(b.Right, b.Right.Pos, $"the right operand of '{b.Op}'");
 
         switch (b.Op) {
             case "&&":
@@ -1247,14 +1259,39 @@ public sealed class Checker {
             Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' is private (declared in {method.File})");
         }
         CheckArguments(c, $"{cls.Name}.{sel.Name}", method.ParamTypes);
-        if (sel.IsNullSafe || targetNullable) MarkNullable(c);
+        if (sel.IsNullSafe || targetNullable) {
+            MarkNullable(c);
+            return Lifted(method.ReturnType);
+        }
         return method.ReturnType;
+    }
+
+    /// <summary>
+    /// The type of a value read through a null-safe chain: a value type becomes <c>Nullable[T]</c>
+    /// (it can be nil), while a reference type can hold nil anyway and stays as it is.
+    /// </summary>
+    private static SgType Lifted(SgType type) {
+        if (type.IsReference || type.IsNullableType || type.Kind == TypeKind.Error) return type;
+        return SgType.NullableOf(type);
     }
 
     private SgType CheckSelector(SelectorExpr sel) {
         var targetType = CheckExpr(sel.Target);
         bool targetNullable = IsNullable(sel.Target);
         if (targetType.Kind == TypeKind.Error) return SgType.Error;
+
+        // C# aligned members of Nullable[T]
+        if (targetType.IsNullableType) {
+            switch (sel.Name) {
+                case "HasValue":
+                    return SgType.Bool;
+                case "Value":
+                    return targetType.Underlying!;
+                default:
+                    Error(sel.Pos, $"Nullable[{targetType.Underlying!.Display}] has no member '{sel.Name}' (only 'HasValue', 'Value' and '??')");
+                    return SgType.Error;
+            }
+        }
 
         if (sel.IsNullSafe && !targetType.IsReference) {
             Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
@@ -1269,8 +1306,11 @@ public sealed class Checker {
             if (!field.IsPublic && cls.File != _currentFile) {
                 Error(sel.Pos, $"field '{sel.Name}' of class '{cls.Name}' is private (declared in {cls.File})");
             }
-            // '?.' starts a nullable chain, and anything read through one stays nullable
-            if (sel.IsNullSafe || targetNullable) MarkNullable(sel);
+            // '?.' starts a null-safe chain: everything read through it may be nil
+            if (sel.IsNullSafe || targetNullable) {
+                MarkNullable(sel);
+                return Lifted(field.Type);
+            }
             return field.Type;
         }
         if (cls.HasMethod(sel.Name)) {
@@ -1388,14 +1428,27 @@ public sealed class Checker {
     /// </summary>
     private void Pin(Expr e, SgType target, SourcePos usePos, string context) {
         if (!_result.Types.TryGetValue(e, out var t)) return;
-        if (IsNullable(e) && !t.IsReference && target.Kind != TypeKind.Error) {
-            Error(usePos, $"this expression may be nil: add '??' to give it a fallback value ({context})");
+        if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
+        if (t.SameAs(target)) return;
+        if (t.Kind == TypeKind.Nil && (target.IsReference || target.IsNullableType)) return;
+
+        // T is implicitly convertible to Nullable[T] (C# implicit lifting)
+        if (target.IsNullableType && !t.IsUntyped && t.SameAs(target.Underlying!)) return;
+        if (target.IsNullableType && t.IsUntyped) {
+            var lifted = target.Underlying!;
+            if (lifted.Kind is TypeKind.Int or TypeKind.Float) {
+                _result.Types[e] = lifted;
+                PinChildren(e, lifted, context);
+                return;
+            }
+        }
+        // Nullable[T] is not T: the value has to be unwrapped first
+        if (t.IsNullableType) {
+            Error(usePos,
+                $"cannot use {t.Display} as {target.Display} in {context}: use '??' to give it a fallback value or '.Value' to unwrap it");
             _result.Types[e] = SgType.Error;
             return;
         }
-        if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
-        if (t.SameAs(target)) return;
-        if (t.Kind == TypeKind.Nil && target.IsReference) return;
 
         if (t.IsUntyped) {
             if (target.Kind == TypeKind.UntypedFloat && t.Kind == TypeKind.UntypedInt) {

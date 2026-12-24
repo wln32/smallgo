@@ -1,9 +1,10 @@
-// SmallGo example: '?.' (null-propagating access) and '??' (nil-coalescing).
+// SmallGo example: Nullable[T], '?.' (null-propagating access) and '??' (nil-coalescing).
 //
-//   a?.b        nil when a is nil, and the rest of the chain is skipped
-//   a?.b ?? c   c when the chain produced nil  (a value type MUST end with '??')
+//   p?.v        Nullable[int64]: the value, or nil when p is nil (chain short-circuits)
+//   p?.v ?? 0   the value, or 0 when it has none
+//   x.HasValue  x.Value   (C# style members of Nullable[T])
+//   p?.v == 5   false when p is nil — no error, no unpacking needed
 //   a ?? b      b when a is nil  (also works on any class / List / Map value)
-//   a?.b == nil asks whether the chain produced nil
 
 public class Node {
     public value int64

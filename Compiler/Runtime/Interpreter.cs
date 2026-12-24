@@ -370,8 +370,21 @@ public sealed class Interpreter {
 
     private SgValue EvalSelector(SelectorExpr sel, Env env) {
         var target = Eval(sel.Target, env);
+
+        // Nullable[T] members (C# aligned): a Nullable value is either nil or the inner value
+        if (_info.Types.TryGetValue(sel.Target, out var targetType) && targetType.IsNullableType) {
+            switch (sel.Name) {
+                case "HasValue": return SgValue.Bool(target.Kind != SgKind.Nil);
+                case "Value":
+                    if (target.Kind == SgKind.Nil) {
+                        throw new SgRuntimeError(sel.Pos, $"Nullable[{targetType.Underlying!.Display}] has no value: check '.HasValue' or use '??'");
+                    }
+                    return target;
+            }
+        }
+
         if (target.Kind == SgKind.Nil) {
-            // '?.' starts a nullable chain; the rest of a chain is skipped once it produced nil
+            // '?.' starts a null-safe chain; the rest of a chain is skipped once it produced nil
             if (sel.IsNullSafe || _info.Nullable.Contains(sel)) return SgValue.Nil;
             throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot read field '{sel.Name}' of a nil {TypeName(sel.Target)}");
         }

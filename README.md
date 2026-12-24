@@ -1,7 +1,7 @@
 # SmallGo — 带编译期 Lisp 求值的 Go 子集编译器
 
 SmallGo 是一门 Go 风格的极小子集语言：4 个标量类型（`int64`、`float64`、`bool`、`string`）、`class`，
-以及两个内置泛型容器 `List[T]` / `Map[K, V]`；并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
+以及三个内置泛型类型 `List[T]` / `Map[K, V]` / `Nullable[T]`；并且内嵌了一个**零依赖的 Lisp 引擎**，用来做**编译期求值**（`comptime`）。
 
 亮点是 `if comptime (...)`：条件在编译期求值，**未被选中的分支会在类型检查之前被整段删除**，
 所以那段代码根本不需要合法、不需要类型正确、甚至可以引用不存在的类。
@@ -25,7 +25,7 @@ if comptime (class? "Debugger") {
 dotnet build                               # 产物: bin\Debug\net10.0\smallgo.exe
 .\bin\Debug\net10.0\smallgo.exe run examples\hello.sg
 .\bin\Debug\net10.0\smallgo.exe run examples\multifile\main.sg examples\multifile\shapes.sg
-.\tests\run-tests.ps1                      # 57 个用例
+.\tests\run-tests.ps1                      # 61 个用例
 ```
 
 CLI：
@@ -80,6 +80,7 @@ smallgo types examples\config.sg      # 可以看到被删除的分支已经不�
 | `class` | `nil` | **引用语义**，变量只持有引用 |
 | `List[T]` | `nil` | 内置泛型列表，**引用语义**（见下节） |
 | `Map[K, V]` | `nil` | 内置泛型映射，**引用语义**；`K` 只能是 `int64` / `string` / `bool` |
+| `Nullable[T]` | `nil` | 内置可空类型（C# `Nullable<T>` 对齐）：**一个 `T` 或 nil**；`T` 只能是值类型 |
 
 - 没有隐式数值转换，`int64 + float64` 报错；转换必须显式：`int64(x)`、`float64(x)`（float→int 截断）。
 - `string(x)` 只在 `x` 已是 string 时可用；要把任意标量变字符串用内建 `str(x)`。
@@ -198,30 +199,39 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
   表达式位置里的 `[` 默认是下标，只有「`Ident[...]` 后面紧跟 `{`」时才按容器字面量解析
   （即 `List[int64]{1}` 是字面量，`xs[0]{` 不会出现；`if`/`for` 头部里同样要求加括号）。
 
-### 空值处理：`?.` 与 `??`
+### 空值处理：`Nullable[T]`、`?.` 与 `??`
+
+`Nullable[T]` 是**内置类型**（和 `List[T]` / `Map[K,V]` 并列），语义对齐 C# 的 `Nullable<T>`：
+**一个 T 或 nil**。`T` 只能是值类型（`int64`/`float64`/`bool`/`string`）——
+class / List / Map 本身就可以是 nil，所以 `Nullable[Point]` 是编译错误（和 C# 一致）。
 
 ```go
-n?.Tag()                       // n 是 nil → 整个链是 nil；后面的 . 全跳过（C# 语义）
-n?.next?.value ?? -1           // 链上任何一环是 nil → 取 -1
-n?.name ?? "(no name)"         // nil 和 "" 是两回事，所以能区分"没有"和"空串"
-n?.next == nil                 // 判断"是不是没有"
-xs ?? List[int64]{}            // ?? 也能用在普通容器/类值上
+var limit Nullable[int64]          // 零值是 nil
+var b Nullable[int64] = 7          // T 隐式转成 Nullable[T]
+limit.HasValue                     // bool
+limit.Value                        // int64；没有值时是运行时错误（同 C# 抛异常）
+limit ?? 0                         // 等价于 C# 的 GetValueOrDefault(0)
+p?.v                               // 类型就是 Nullable[int64]，可以存起来、传出去、返回
+p?.v == 5                          // 提升相等：没有值时是 false，不是错误
+p?.v ?? 0                          // 解包成 int64
 ```
-
-规则很短：
 
 | 表达式 | 语义 |
 |---|---|
-| `a?.b` / `a?.m(...)` | `a` 为 nil 时结果为 nil，并且**链上后续的 `.`/`?.`/调用全部跳过**；`a` 必须是引用类型（class / List / Map） |
-| `a ?? b` | `a` 为 nil 取 `b`，否则取 `a`；**`b` 只在需要时才求值**（短路）；`a` 可以是 class/List/Map 值或任何 `?.` 链 |
-| 结果类型 | `?.` 链最终是**引用类型**→ nil 是合法值，直接用；最终是**值类型**（int64 / float64 / bool / string）→ **必须用 `??` 收尾**，否则报 `this expression may be nil: add '??' to give it a fallback value` |
+| `a?.b` / `a?.m(...)` | `a` 为 nil 时结果为 nil，**链上后续的 `.`/`?.`/调用全部跳过**（C# 短路语义）；`a` 必须是引用类型 |
+| 结果类型 | 成员是**值类型** → 提升成 `Nullable[T]`；成员是**引用类型** → 原样（本来就能是 nil） |
+| `a ?? b` | `a` 是 nil/没有值时取 `b`，否则取 `a`；**`b` 只在需要时才求值**；结果是**非空**类型 |
+| `x == nil` / `x == 5` / `x == y` | 提升相等：`Nullable[T]` 可以和 `nil`、普通 `T`、另一个 `Nullable[T]` 比较；没有值时只有 `== nil` 为真 |
+| `T` → `Nullable[T]` | 隐式（赋值、传参、返回、类字面量都可以） |
+| `Nullable[T]` → `T` | **不隐式**：必须 `?? 默认值` 或 `.Value` |
 
-- 为什么值类型必须 `??`：我们的 `int64` 不能是 nil（没有 `T?` 可空类型），所以"可能是 nil 的 int64"只能以
-  `a?.x ?? 默认值` 的形式出现——这不是限制，而是把 nil 检查的必要性钉在类型系统里。
-- `??` 优先级最低（比 `||` 还低，和 C# 一致）：`a ?? b + 1` = `a ?? (b + 1)`；所以是
-  `(a?.x ?? 0) + 1`，不是 `a?.x + 1 ?? 0`。
+- `if p?.v == 5 { }` 直接能写（对齐 C#）：`p` 为 nil 时 `p?.v` 没有值，`没有值 == 5` 是 `false`。
+- `??` 优先级最低（比 `||` 还低）：`a ?? b + 1` = `a ?? (b + 1)`；所以要写 `(a?.x ?? 0) + 1`。
 - `p?.v = 5` 这类**赋值**被拒绝（`cannot assign through '?.'`）：目标可能是 nil。
-- `p?.flag` 直接当 `if` 条件也不行，写 `if p?.flag ?? false { }`。
+- **没有提升算术**：`p?.v + 1` 报 `invalid operation: Nullable[int64] + untyped int`，先 `?? 0` 解包
+  （有意不做 C# 那整套 lifted operator，`Nullable` 只在"比较 / `??` / `.HasValue` / `.Value`"四处有用）。
+- `Nullable[T]` 可以当字段、参数、返回值、容器元素（`List[Nullable[int64]]` 里的 `nil` 元素合法）。
+- 运行时表示：`Nullable[T]` 的值就是 `T` 的值或 nil，没有额外包装——所以和 `?.` 完全共用一个表示。
 
 ### 内建函数
 
@@ -533,7 +543,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 递归泛型、实例上限）、按实例重跑 comptime 的类型特化、`T: bound` / `where (...)` 约束与声明级条件编译、
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
-编译期反射、untyped 常量、多文件与可见性、`?.`/`??` 空值处理，以及 36 个错误/诊断用例。
+编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` 空值处理，以及 39 个错误/诊断用例。
 
 ---
 
