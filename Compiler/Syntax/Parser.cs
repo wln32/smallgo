@@ -78,22 +78,66 @@ public sealed class Parser {
     /// <summary>Parses a type reference, including type arguments: <c>int64</c>, <c>Point</c>,
     /// <c>List[int64]</c>, <c>Map[string, List[int]]</c>.</summary>
     private TypeRef ParseTypeRef(string context) {
+        // C# style tuple type sugar: (int64, string) / (sum int64, rest int64)
+        if (Check(TokenKind.LParen)) {
+            var paren = Advance();
+            var elements = new List<TypeRef>();
+            var names = new List<string?>();
+            if (!Check(TokenKind.RParen)) {
+                while (true) {
+                    var (name, type) = ParseTupleElement("in a tuple type");
+                    names.Add(name);
+                    elements.Add(type);
+                    if (!Accept(TokenKind.Comma)) break;
+                }
+            }
+            Expect(TokenKind.RParen, "')' to close the tuple type");
+            if (elements.Count < 2) {
+                Fail(paren.Pos, "a tuple type needs at least two elements, e.g. (int64, string)");
+            }
+            return new TypeRef(paren.Pos, "Tuple", elements, names);
+        }
+
         if (!Check(TokenKind.Identifier)) {
             Fail(Current.Pos, $"expected a type {context}, found {Describe(Current)}");
         }
         var nameToken = Advance();
         var args = new List<TypeRef>();
+        List<string?>? argNames = null;
         if (Check(TokenKind.LBracket)) {
             Advance();
             if (!Check(TokenKind.RBracket)) {
                 while (true) {
-                    args.Add(ParseTypeRef("as a type argument"));
+                    if (nameToken.Text == "Tuple") {
+                        // Tuple[sum int64, rest int64]: names are allowed for tuples only
+                        var (elementName, elementType) = ParseTupleElement("in a tuple type");
+                        argNames ??= new List<string?>();
+                        while (argNames.Count < args.Count) argNames.Add(null);
+                        argNames.Add(elementName);
+                        args.Add(elementType);
+                    } else {
+                        args.Add(ParseTypeRef("as a type argument"));
+                    }
                     if (!Accept(TokenKind.Comma)) break;
                 }
             }
             Expect(TokenKind.RBracket, "']' to close the type arguments");
         }
-        return new TypeRef(nameToken.Pos, nameToken.Text, args);
+        var result = new TypeRef(nameToken.Pos, nameToken.Text, args);
+        if (argNames != null) {
+            while (argNames.Count < args.Count) argNames.Add(null);
+            result.ArgNames.AddRange(argNames);
+        }
+        return result;
+    }
+
+    /// <summary>Parses <c>Type</c> or <c>name Type</c> (the latter only when two identifiers follow).</summary>
+    private (string? Name, TypeRef Type) ParseTupleElement(string context) {
+        if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Identifier) {
+            string elementName = Advance().Text;
+            return (elementName, ParseTypeRef(context));
+        }
+        return (null, ParseTypeRef(context));
     }
 
     /// <summary>Parses <c>[T, U: bound, V: other?]</c> after a class or function name.</summary>
@@ -286,10 +330,14 @@ public sealed class Parser {
                 return ParseFor();
             case TokenKind.Return: {
                 var pos = Advance().Pos;
-                Expr? value = null;
-                if (!Check(TokenKind.Semi) && !Check(TokenKind.RBrace)) value = ParseExpr();
+                var values = new List<Expr>();
+                if (!Check(TokenKind.Semi) && !Check(TokenKind.RBrace)) {
+                    values.Add(ParseExpr());
+                    // 'return a, b' returns a tuple whose type comes from the declared return type
+                    while (Accept(TokenKind.Comma)) values.Add(ParseExpr());
+                }
                 Accept(TokenKind.Semi);
-                return new ReturnStmt(pos, value);
+                return new ReturnStmt(pos, values);
             }
             case TokenKind.Break: {
                 var pos = Advance().Pos;
@@ -334,6 +382,23 @@ public sealed class Parser {
 
     private Stmt ParseSimpleStmt() {
         var pos = Current.Pos;
+
+        // tuple deconstruction: 'a, b := expr' or 'a, b = expr' (two or more plain names)
+        if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Comma && LooksLikeTupleAssign()) {
+            var names = new List<string>();
+            while (true) {
+                names.Add(ExpectIdent("a variable name in a tuple assignment"));
+                if (!Accept(TokenKind.Comma)) break;
+            }
+            bool isDefine = Check(TokenKind.Define);
+            if (!isDefine && !Check(TokenKind.Assign)) {
+                Fail(Current.Pos, $"expected ':=' or '=' after the names of a tuple assignment, found {Describe(Current)}");
+            }
+            Advance();
+            var tupleValue = ParseExpr();
+            return new MultiAssignStmt(pos, names, isDefine, tupleValue);
+        }
+
         var expr = ParseExpr();
 
         if (Check(TokenKind.Define)) {
@@ -691,11 +756,24 @@ public sealed class Parser {
     }
 
     /// <summary>
+    /// Decides whether <c>Identifier , Identifier , ... :=</c> / <c>=</c> starts a tuple
+    /// deconstruction, so that <c>a, b := f()</c> is not mistaken for an expression.
+    /// </summary>
+    private bool LooksLikeTupleAssign() {
+        int k = _i;
+        while (k < _tokens.Count && _tokens[k].Kind == TokenKind.Identifier) {
+            k++;
+            if (k >= _tokens.Count || _tokens[k].Kind != TokenKind.Comma) break;
+            k++;
+        }
+        return k < _tokens.Count && (_tokens[k].Kind == TokenKind.Define || _tokens[k].Kind == TokenKind.Assign);
+    }
+
+    /// <summary>
     /// Parses <c>Type{...}</c>: <c>List[T]{a, b}</c>, <c>Map[K, V]{k: v}</c>, <c>Point{x: 1}</c>
     /// or <c>Box[int64]{value: 1}</c>. The shape of the braces is decided by the type name.
     /// </summary>
-    private Expr ParseCompositeLiteral() {
-        var type = ParseTypeRef("of a composite literal");
+    private Expr ParseCompositeLiteral() {        var type = ParseTypeRef("of a composite literal");
         Expect(TokenKind.LBrace, "'{'");
         bool saved = _noLiteral;
         _noLiteral = false;
@@ -722,6 +800,23 @@ public sealed class Parser {
                 }
                 Expect(TokenKind.RBrace, "'}'");
                 return new MapLitExpr(type.Pos, type, entries);
+            }
+
+            if (type.Name == "Tuple") {
+                var tupleItems = new List<FieldInit>();
+                while (!Check(TokenKind.RBrace)) {
+                    var pos = Current.Pos;
+                    if (Check(TokenKind.Identifier) && Peek(1).Kind == TokenKind.Colon) {
+                        string name = Advance().Text;
+                        Advance(); // ':'
+                        tupleItems.Add(new FieldInit(pos, name, ParseExpr()));
+                    } else {
+                        tupleItems.Add(new FieldInit(pos, null, ParseExpr()));
+                    }
+                    if (!Accept(TokenKind.Comma)) break;
+                }
+                Expect(TokenKind.RBrace, "'}'");
+                return new TupleLitExpr(type.Pos, type, tupleItems);
             }
 
             var inits = new List<FieldInit>();

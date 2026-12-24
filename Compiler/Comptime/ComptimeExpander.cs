@@ -319,7 +319,7 @@ public sealed class ComptimeExpander {
                 return new List<Stmt> { es };
 
             case ReturnStmt r:
-                if (r.Value != null) r.Value = RewriteExpr(r.Value);
+                for (int i = 0; i < r.Values.Count; i++) r.Values[i] = RewriteExpr(r.Values[i]);
                 return new List<Stmt> { r };
 
             case ForRangeStmt fr:

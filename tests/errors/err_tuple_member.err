@@ -1,0 +1,1 @@
+Tuple[int64, string] has no element 'nope' (elements are Item1, Item2)

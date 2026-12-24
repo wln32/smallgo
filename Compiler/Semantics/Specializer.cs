@@ -20,7 +20,9 @@ internal sealed class Specializer {
         if (type.Args.Count == 0) {
             return _map.TryGetValue(type.Name, out var replacement) ? replacement : type;
         }
-        return new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList());
+        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList());
+        copy.ArgNames.AddRange(type.ArgNames); // tuple element names are decoration, keep them
+        return copy;
     }
 
     public FuncDecl Func(FuncDecl decl, string newName) {
@@ -67,7 +69,9 @@ internal sealed class Specializer {
                     f.Post == null ? null : StmtCopy(f.Post),
                     Block(f.Body));
             case ReturnStmt r:
-                return new ReturnStmt(r.Pos, r.Value == null ? null : ExprCopy(r.Value));
+                return new ReturnStmt(r.Pos, r.Values.Select(ExprCopy).ToList());
+            case MultiAssignStmt m:
+                return new MultiAssignStmt(m.Pos, m.Names, m.IsDefine, ExprCopy(m.Value));
             case ForRangeStmt fr:
                 return new ForRangeStmt(fr.Pos, fr.KeyName, fr.ValueName, ExprCopy(fr.Subject), Block(fr.Body));
             case BreakStmt br:
@@ -104,6 +108,9 @@ internal sealed class Specializer {
             case MapLitExpr ml:
                 return new MapLitExpr(ml.Pos, Sub(ml.Type),
                     ml.Entries.Select(e => new MapEntry(e.Pos, ExprCopy(e.Key), ExprCopy(e.Value))).ToList());
+            case TupleLitExpr tl:
+                return new TupleLitExpr(tl.Pos, Sub(tl.Type),
+                    tl.Items.Select(fi => new FieldInit(fi.Pos, fi.Name, ExprCopy(fi.Value))).ToList());
             case ComptimeExpr ce:
                 return new ComptimeExpr(ce.Pos, ce.Source);
             default:

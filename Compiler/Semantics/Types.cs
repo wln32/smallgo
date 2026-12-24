@@ -11,6 +11,7 @@ public enum TypeKind {
     List,
     Map,
     Nullable,
+    Tuple,
     UntypedInt,
     UntypedFloat,
     Error,
@@ -27,11 +28,24 @@ public sealed class SgType {
     /// <summary>Key type of <c>Map[K, V]</c>.</summary>
     public readonly SgType? KeyType;
 
-    private SgType(TypeKind kind, string? className = null, SgType? keyType = null, SgType? elemType = null) {
+    /// <summary>Element types of <c>Tuple[...]</c>.</summary>
+    public readonly IReadOnlyList<SgType>? Elements;
+
+    /// <summary>
+    /// Element names of <c>Tuple[sum int64, rest int64]</c>: nullable, and parallel to
+    /// <see cref="Elements"/>. Like C#, names are only decoration — they never take part in type
+    /// identity or in <see cref="SameAs"/>, they just enable <c>t.sum</c>.
+    /// </summary>
+    public readonly IReadOnlyList<string?>? ElementNames;
+
+    private SgType(TypeKind kind, string? className = null, SgType? keyType = null, SgType? elemType = null,
+        IReadOnlyList<SgType>? elements = null, IReadOnlyList<string?>? names = null) {
         Kind = kind;
         ClassName = className;
         KeyType = keyType;
         ElemType = elemType;
+        Elements = elements;
+        ElementNames = names;
     }
 
     public static readonly SgType Int = new(TypeKind.Int);
@@ -55,6 +69,15 @@ public sealed class SgType {
     /// type (int64, float64, bool, string), because class, List and Map values can already be nil.
     /// </summary>
     public static SgType NullableOf(SgType value) => new SgType(TypeKind.Nullable, null, null, value);
+
+    /// <summary>
+    /// <c>Tuple[A, B, ...]</c> — C# <c>ValueTuple</c> aligned: an immutable value holding its
+    /// elements, compared element by element. <paramref name="names"/> is decoration only.
+    /// </summary>
+    public static SgType TupleOf(IReadOnlyList<SgType> elements, IReadOnlyList<string?>? names = null) =>
+        new SgType(TypeKind.Tuple, null, null, null, elements, names);
+
+    public bool IsTuple => Kind == TypeKind.Tuple;
 
     /// <summary>Class, list and map values all carry a reference and have nil as their zero value.</summary>
     public bool IsReference => Kind is TypeKind.Class or TypeKind.List or TypeKind.Map;
@@ -84,6 +107,7 @@ public sealed class SgType {
                 case TypeKind.List: return $"List[{ElemType!.Display}]";
                 case TypeKind.Map: return $"Map[{KeyType!.Display}, {ElemType!.Display}]";
                 case TypeKind.Nullable: return $"Nullable[{ElemType!.Display}]";
+                case TypeKind.Tuple: return $"Tuple[{string.Join(", ", Elements!.Select(e => e.Display))}]";
                 case TypeKind.UntypedInt: return "untyped int";
                 case TypeKind.UntypedFloat: return "untyped float";
                 default: return "<error>";
@@ -98,6 +122,14 @@ public sealed class SgType {
         if (ElemType != null && !ElemType.SameAs(other.ElemType!)) return false;
         if ((KeyType == null) != (other.KeyType == null)) return false;
         if (KeyType != null && !KeyType.SameAs(other.KeyType!)) return false;
+        // element names are decoration: Tuple[a int64] and Tuple[int64] are the same type
+        if ((Elements == null) != (other.Elements == null)) return false;
+        if (Elements != null) {
+            if (Elements.Count != other.Elements!.Count) return false;
+            for (int i = 0; i < Elements.Count; i++) {
+                if (!Elements[i].SameAs(other.Elements[i])) return false;
+            }
+        }
         return true;
     }
 

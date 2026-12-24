@@ -1,0 +1,4 @@
+public func main() {
+    var t Tuple[Item1 int64, b string]
+    println(t.Item2)
+}

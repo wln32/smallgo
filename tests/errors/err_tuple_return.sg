@@ -1,0 +1,7 @@
+func f() int64 {
+    return 1, 2
+}
+
+public func main() {
+    println(f())
+}

@@ -1,0 +1,4 @@
+public func main() {
+    var t Tuple[int64]
+    println(t)
+}

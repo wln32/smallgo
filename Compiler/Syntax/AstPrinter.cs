@@ -110,7 +110,7 @@ public static class AstPrinter {
                 break;
             }
             case ReturnStmt r:
-                sb.AppendLine($"{pad}return{(r.Value == null ? "" : " " + ExprText(r.Value, types))}");
+                sb.AppendLine($"{pad}return{(r.Values.Count == 0 ? "" : " " + string.Join(", ", r.Values.Select(v => ExprText(v, types))))}");
                 break;
             case BreakStmt:
                 sb.AppendLine($"{pad}break");

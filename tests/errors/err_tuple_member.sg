@@ -1,0 +1,4 @@
+public func main() {
+    t := Tuple[int64, string]{1, "a"}
+    println(t.nope)
+}

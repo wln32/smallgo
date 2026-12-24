@@ -26,13 +26,23 @@ public sealed class TypeRef : Node {
     public string Name { get; }
     public List<TypeRef> Args { get; }
 
-    public TypeRef(SourcePos pos, string name, List<TypeRef> args) : base(pos) {
+    /// <summary>
+    /// Element names of a tuple type: <c>Tuple[sum int64, rest int64]</c> / <c>(sum int64, rest int64)</c>.
+    /// Parallel to <see cref="Args"/>; null entries mean "unnamed". Decoration only.
+    /// </summary>
+    public List<string?> ArgNames { get; } = new();
+
+    public TypeRef(SourcePos pos, string name, List<TypeRef> args, List<string?>? argNames = null) : base(pos) {
         Name = name;
         Args = args;
+        if (argNames != null) ArgNames = argNames;
     }
 
     public override string ToString() =>
-        Args.Count == 0 ? Name : $"{Name}[{string.Join(", ", Args.Select(a => a.ToString()))}]";
+        Args.Count == 0
+            ? Name
+            : $"{Name}[{string.Join(", ", Args.Select((a, i) =>
+                ArgNames.Count > i && ArgNames[i] != null ? $"{ArgNames[i]} {a}" : a.ToString()))}]";
 }
 
 // ---------------------------------------------------------------- classes
@@ -190,6 +200,22 @@ public sealed class LocalVarDecl : Stmt {
     }
 }
 
+/// <summary>
+/// Tuple deconstruction: <c>q, r := f()</c> (<see cref="IsDefine"/>) or <c>q, r = f()</c>.
+/// A name of <c>_</c> discards that element.
+/// </summary>
+public sealed class MultiAssignStmt : Stmt {
+    public List<string> Names { get; }
+    public bool IsDefine { get; }
+    public Expr Value { get; set; }
+
+    public MultiAssignStmt(SourcePos pos, List<string> names, bool isDefine, Expr value) : base(pos) {
+        Names = names;
+        IsDefine = isDefine;
+        Value = value;
+    }
+}
+
 public sealed class ShortDeclStmt : Stmt {
     public string Name { get; }
     public Expr Init { get; set; }
@@ -278,10 +304,11 @@ public sealed class ForRangeStmt : Stmt {
 }
 
 public sealed class ReturnStmt : Stmt {
-    public Expr? Value { get; set; }
+    /// <summary>One expression, or several for <c>return a, b</c> (a tuple returned piecewise).</summary>
+    public List<Expr> Values { get; set; }
 
-    public ReturnStmt(SourcePos pos, Expr? value) : base(pos) {
-        Value = value;
+    public ReturnStmt(SourcePos pos, List<Expr> values) : base(pos) {
+        Values = values;
     }
 }
 
@@ -459,6 +486,19 @@ public sealed class MapLitExpr : Expr {
     public MapLitExpr(SourcePos pos, TypeRef type, List<MapEntry> entries) : base(pos) {
         Type = type;
         Entries = entries;
+    }
+}
+
+/// <summary><c>Tuple[int64, string]{1, "a"}</c> / named <c>Tuple[n int64, s string]{n: 1, s: "a"}</c></summary>
+public sealed class TupleLitExpr : Expr {
+    public TypeRef Type { get; }
+
+    /// <summary>Element initializers: <c>Name</c> is null for a positional one.</summary>
+    public List<FieldInit> Items { get; }
+
+    public TupleLitExpr(SourcePos pos, TypeRef type, List<FieldInit> items) : base(pos) {
+        Type = type;
+        Items = items;
     }
 }
 

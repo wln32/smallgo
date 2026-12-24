@@ -154,6 +154,33 @@ public sealed class Checker {
                 }
                 return SgType.NullableOf(inner);
             }
+
+            case "Tuple": {
+                if (type.Args.Count < 2) {
+                    Error(type.Pos, "'Tuple' needs at least two element types, e.g. Tuple[int64, string]");
+                    return SgType.Error;
+                }
+                var elements = type.Args.Select(ResolveType).ToList();
+                if (elements.Any(e => e.Kind == TypeKind.Error)) return SgType.Error;
+                List<string?>? names = null;
+                if (type.ArgNames.Count > 0) {
+                    names = new List<string?>();
+                    var seen = new HashSet<string>();
+                    for (int i = 0; i < elements.Count; i++) {
+                        string? name = i < type.ArgNames.Count ? type.ArgNames[i] : null;
+                        if (name != null) {
+                            if (name.StartsWith("Item", StringComparison.Ordinal) && name.Length > 4 &&
+                                int.TryParse(name.AsSpan(4), out _)) {
+                                Error(type.Pos, $"'{name}' is reserved for tuple element access; pick another name");
+                            } else if (!seen.Add(name)) {
+                                Error(type.Pos, $"duplicate tuple element name '{name}'");
+                            }
+                        }
+                        names.Add(name);
+                    }
+                }
+                return SgType.TupleOf(elements, names);
+            }
         }
 
         if (_genericClasses.TryGetValue(type.Name, out var generic)) {
@@ -718,20 +745,86 @@ public sealed class Checker {
                     Error(r.Pos, "'return' outside of a function");
                     break;
                 }
-                if (r.Value == null) {
+                if (r.Values.Count == 0) {
                     if (fn.ReturnType.Kind is not (TypeKind.Void or TypeKind.Error)) {
                         Error(r.Pos, $"missing return value: '{fn.DisplayName}' returns {fn.ReturnType.Display}");
                     }
-                } else if (fn.ReturnType.Kind == TypeKind.Void) {
+                    break;
+                }
+                if (fn.ReturnType.Kind == TypeKind.Void) {
                     Error(r.Pos, $"'{fn.DisplayName}' has no return value, but 'return' was given one");
-                } else if (fn.ReturnType.Kind != TypeKind.Error) {
-                    CheckExpr(r.Value);
-                    Pin(r.Value, fn.ReturnType, r.Value.Pos, $"the return value of '{fn.DisplayName}'");
-                } else {
-                    CheckExpr(r.Value);
+                    foreach (var value in r.Values) CheckExpr(value);
+                    break;
+                }
+                if (r.Values.Count == 1) {
+                    CheckExpr(r.Values[0]);
+                    Pin(r.Values[0], fn.ReturnType, r.Values[0].Pos, $"the return value of '{fn.DisplayName}'");
+                    break;
+                }
+                // 'return a, b': the declared return type is the tuple type
+                if (!fn.ReturnType.IsTuple) {
+                    Error(r.Pos,
+                        $"'{fn.DisplayName}' returns {fn.ReturnType.Display}, but 'return' was given {r.Values.Count} values (declare the return type as a Tuple)");
+                    foreach (var value in r.Values) CheckExpr(value);
+                    break;
+                }
+                var returnElements = fn.ReturnType.Elements!;
+                if (r.Values.Count != returnElements.Count) {
+                    Error(r.Pos,
+                        $"'{fn.DisplayName}' returns {fn.ReturnType.Display}, so 'return' needs {returnElements.Count} value(s), got {r.Values.Count}");
+                    foreach (var value in r.Values) CheckExpr(value);
+                    break;
+                }
+                for (int i = 0; i < r.Values.Count; i++) {
+                    CheckExpr(r.Values[i]);
+                    Pin(r.Values[i], returnElements[i], r.Values[i].Pos, $"return value {i + 1} of '{fn.DisplayName}'");
                 }
                 break;
             }
+
+            case MultiAssignStmt m: {
+                var valueType = CheckExpr(m.Value);
+                _result.Types[m] = SgType.Void;
+                if (valueType.Kind == TypeKind.Error) break;
+                if (!valueType.IsTuple) {
+                    Error(m.Pos, $"{valueType.Display} is not a tuple: 'a, b := ...' needs a Tuple[T1, T2] on the right side");
+                    break;
+                }
+                var elements = valueType.Elements!;
+                if (elements.Count != m.Names.Count) {
+                    Error(m.Pos, $"{valueType.Display} has {elements.Count} element(s), but {m.Names.Count} name(s) were given");
+                    break;
+                }
+                for (int i = 0; i < m.Names.Count; i++) {
+                    string name = m.Names[i];
+                    if (m.IsDefine) {
+                        if (name == "_") continue;
+                        if (!_scope.Define(name, elements[i], isConst: false)) {
+                            Error(m.Pos, $"'{name}' is already declared in this block");
+                        }
+                    } else {
+                        if (name == "_") continue;
+                        var local = _scope.Lookup(name);
+                        if (local != null) {
+                            if (local.IsConst) Error(m.Pos, $"cannot assign to constant '{name}'");
+                            if (!local.Type.SameAs(elements[i])) {
+                                Error(m.Pos, $"cannot use value of type {elements[i].Display} as {local.Type.Display} in this assignment");
+                            }
+                            continue;
+                        }
+                        if (_result.Globals.TryGetValue(name, out var g)) {
+                            if (g.IsConst) Error(m.Pos, $"cannot assign to constant '{name}'");
+                            else if (!g.Type.SameAs(elements[i])) {
+                                Error(m.Pos, $"cannot use value of type {elements[i].Display} as {g.Type.Display} in this assignment");
+                            }
+                            continue;
+                        }
+                        Error(m.Pos, $"undefined: {name}");
+                    }
+                }
+                break;
+            }
+
 
             case BreakStmt b:
                 if (_loopDepth == 0) Error(b.Pos, "'break' outside of a for loop");
@@ -853,6 +946,7 @@ public sealed class Checker {
             case IndexExpr idx: return CheckIndex(idx);
             case ListLitExpr lit: return CheckListLiteral(lit);
             case MapLitExpr lit: return CheckMapLiteral(lit);
+            case TupleLitExpr lit: return CheckTupleLiteral(lit);
             case ComptimeExpr ce:
                 Error(ce.Pos, "internal error: a comptime expression survived expansion");
                 return SgType.Error;
@@ -1070,6 +1164,12 @@ public sealed class Checker {
         }
         if (a.Kind == TypeKind.Bool && b.Kind == TypeKind.Bool) {
             pa = pb = SgType.Bool;
+            return true;
+        }
+        // tuples are values: compared element by element, so the same tuple type is required
+        if (a.IsTuple && b.IsTuple && a.SameAs(b)) {
+            pa = a;
+            pb = b;
             return true;
         }
         if (a.Kind == TypeKind.Nil && b.Kind == TypeKind.Nil) {
@@ -1341,6 +1441,26 @@ public sealed class Checker {
             }
         }
 
+        // tuple elements: t.Item2 (always) and t.sum (when the type carries the name)
+        if (targetType.IsTuple) {
+            if (sel.IsNullSafe) {
+                Error(sel.Pos, "'?.' cannot be used on a tuple: a tuple value is never nil");
+                return SgType.Error;
+            }
+            int elementIndex = ResolveTupleMember(targetType, sel.Name);
+            if (elementIndex < 0) {
+                string items = string.Join(", ", Enumerable.Range(1, targetType.Elements!.Count).Select(i => $"Item{i}"));
+                var named = targetType.ElementNames?.Where(n => n != null).ToList();
+                string hint = named is { Count: > 0 }
+                    ? $" (elements are {items}, named {string.Join(", ", named)})"
+                    : $" (elements are {items})";
+                Error(sel.Pos, $"{targetType.Display} has no element '{sel.Name}'{hint}");
+                return SgType.Error;
+            }
+            _result.TupleIndices[sel] = elementIndex;
+            return targetType.Elements![elementIndex];
+        }
+
         if (sel.IsNullSafe && !targetType.IsReference) {
             Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
             return SgType.Error;
@@ -1367,6 +1487,57 @@ public sealed class Checker {
         }
         Error(sel.Pos, $"class '{cls.Name}' has no field or method '{sel.Name}'");
         return SgType.Error;
+    }
+
+    private SgType CheckTupleLiteral(TupleLitExpr lit) {
+        var type = ResolveType(lit.Type);
+        if (!type.IsTuple) {
+            foreach (var item in lit.Items) CheckExpr(item.Value);
+            return SgType.Error;
+        }
+        var elements = type.Elements!;
+        if (lit.Items.Count != elements.Count) {
+            Error(lit.Pos, $"{type.Display} needs {elements.Count} element(s), got {lit.Items.Count}");
+            foreach (var item in lit.Items) CheckExpr(item.Value);
+            return SgType.Error;
+        }
+        var names = type.ElementNames;
+        for (int i = 0; i < lit.Items.Count; i++) {
+            var item = lit.Items[i];
+            if (item.Name != null) {
+                int index = IndexOfTupleName(names, item.Name);
+                if (index < 0) {
+                    Error(item.Pos, $"{type.Display} has no element named '{item.Name}'");
+                    CheckExpr(item.Value);
+                    continue;
+                }
+                CheckExpr(item.Value);
+                Pin(item.Value, elements[index], item.Value.Pos, $"element '{item.Name}' of {type.Display}");
+                continue;
+            }
+            CheckExpr(item.Value);
+            Pin(item.Value, elements[i], item.Value.Pos, $"element {i + 1} of {type.Display}");
+        }
+        return type;
+    }
+
+    private static int IndexOfTupleName(IReadOnlyList<string?>? names, string name) {
+        if (names == null) return -1;
+        for (int i = 0; i < names.Count; i++) {
+            if (names[i] == name) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Resolves <c>t.Item2</c> / <c>t.sum</c> on a tuple; returns the element index or -1.
+    /// </summary>
+    private static int ResolveTupleMember(SgType tuple, string member) {
+        if (member.StartsWith("Item", StringComparison.Ordinal) && member.Length > 4 &&
+            int.TryParse(member.AsSpan(4), out int position) && position >= 1 && position <= tuple.Elements!.Count) {
+            return position - 1;
+        }
+        return IndexOfTupleName(tuple.ElementNames, member);
     }
 
     private SgType CheckIndex(IndexExpr idx) {

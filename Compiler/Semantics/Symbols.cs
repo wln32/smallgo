@@ -108,6 +108,9 @@ public sealed class CheckResult {
     /// </summary>
     public HashSet<Node> Nullable { get; } = new();
 
+    /// <summary>For a <c>t.sum</c> / <c>t.Item2</c> node: which tuple element it selects.</summary>
+    public Dictionary<Node, int> TupleIndices { get; } = new();
+
     public Dictionary<string, ClassInfo> Classes { get; } = new();
     public List<ClassInfo> ClassOrder { get; } = new();
     public Dictionary<string, FuncInfo> Functions { get; } = new();

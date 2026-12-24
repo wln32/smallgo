@@ -183,7 +183,22 @@ public sealed class Interpreter {
             }
 
             case ReturnStmt r:
-                throw new ReturnSignal(r.Value == null ? SgValue.Nil : Eval(r.Value, env));
+                throw new ReturnSignal(EvalReturnValues(r, env));
+
+            case MultiAssignStmt m: {
+                var value = Eval(m.Value, env);
+                if (value.Kind != SgKind.Tuple) {
+                    throw new SgRuntimeError(m.Pos, "internal error: tuple deconstruction of a non-tuple");
+                }
+                var items = value.TupleItems!;
+                for (int i = 0; i < m.Names.Count && i < items.Length; i++) {
+                    string name = m.Names[i];
+                    if (name == "_") continue;
+                    if (m.IsDefine) env.Define(name, items[i]);
+                    else env.Set(name, items[i], m.Pos);
+                }
+                break;
+            }
 
             case BreakStmt:
                 throw new BreakSignal();
@@ -337,6 +352,7 @@ public sealed class Interpreter {
             case IndexExpr idx: return EvalIndex(idx, env);
             case ListLitExpr lit: return EvalListLiteral(lit, env);
             case MapLitExpr lit: return EvalMapLiteral(lit, env);
+            case TupleLitExpr lit: return EvalTupleLiteral(lit, env);
             case ComptimeExpr ce:
                 throw new SgRuntimeError(ce.Pos, "internal error: a comptime expression survived expansion");
             default:
@@ -437,6 +453,14 @@ public sealed class Interpreter {
     private SgValue EvalSelector(SelectorExpr sel, Env env) {
         var target = Eval(sel.Target, env);
 
+        // tuple element access: the checker recorded which element this selector means
+        if (target.Kind == SgKind.Tuple) {
+            if (_info.TupleIndices.TryGetValue(sel, out int tupleIndex)) {
+                return target.TupleItems![tupleIndex];
+            }
+            throw new SgRuntimeError(sel.Pos, $"internal error: unresolved tuple element '{sel.Name}'");
+        }
+
         // Nullable[T] members (C# aligned): a Nullable value is either nil or the inner value
         if (_info.Types.TryGetValue(sel.Target, out var targetType) && targetType.IsNullableType) {
             switch (sel.Name) {
@@ -515,6 +539,42 @@ public sealed class Interpreter {
         }
 
         throw new SgRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
+    }
+
+    /// <summary>Evaluates the values of a <c>return</c> statement into one value (a tuple when several).</summary>
+    private SgValue EvalReturnValues(ReturnStmt r, Env env) {
+        if (r.Values.Count == 0) return SgValue.Nil;
+        if (r.Values.Count == 1) return Eval(r.Values[0], env);
+        var items = new SgValue[r.Values.Count];
+        for (int i = 0; i < items.Length; i++) items[i] = Eval(r.Values[i], env);
+        return SgValue.Tuple(items);
+    }
+
+    private SgValue EvalTupleLiteral(TupleLitExpr lit, Env env) {
+        if (!_info.Types.TryGetValue(lit, out var type) || !type.IsTuple) {
+            throw new SgRuntimeError(lit.Pos, "internal error: tuple literal without a tuple type");
+        }
+        var names = type.ElementNames;
+        var items = new SgValue[type.Elements!.Count];
+        int positional = 0;
+        foreach (var init in lit.Items) {
+            int index;
+            if (init.Name != null) {
+                index = -1;
+                for (int i = 0; names != null && i < names.Count; i++) {
+                    if (names[i] == init.Name) {
+                        index = i;
+                        break;
+                    }
+                }
+                if (index < 0) continue;
+            } else {
+                if (positional >= items.Length) continue;
+                index = positional++;
+            }
+            items[index] = Eval(init.Value, env);
+        }
+        return SgValue.Tuple(items);
     }
 
     private SgValue EvalListLiteral(ListLitExpr lit, Env env) {
@@ -744,6 +804,17 @@ public sealed class Interpreter {
                 return ReferenceEquals(a.ListValue, b.ListValue);
             case SgKind.Map:
                 return ReferenceEquals(a.MapValue, b.MapValue);
+            case SgKind.Tuple: {
+                // tuples are values: compared element by element (like C# ValueTuple)
+                if (b.Kind != SgKind.Tuple) return false;
+                var x = a.TupleItems!;
+                var y = b.TupleItems!;
+                if (x.Length != y.Length) return false;
+                for (int i = 0; i < x.Length; i++) {
+                    if (!AreEqual(x[i], y[i])) return false;
+                }
+                return true;
+            }
         }
         return false;
     }

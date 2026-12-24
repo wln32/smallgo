@@ -14,6 +14,7 @@ public enum SgKind {
     Object,
     List,
     Map,
+    Tuple,
 }
 
 /// <summary>A map key: int64, string or bool. Ordered so that <c>keys</c> is deterministic.</summary>
@@ -103,8 +104,11 @@ public sealed class SgValue {
     public readonly List<SgValue>? ListValue;
     public readonly Dictionary<SgMapKey, SgValue>? MapValue;
 
+    /// <summary>Elements of a tuple value (immutable: a tuple is a value).</summary>
+    public readonly SgValue[]? TupleItems;
+
     private SgValue(SgKind kind, long i, double f, bool b, string? s, SgObject? o,
-        List<SgValue>? list = null, Dictionary<SgMapKey, SgValue>? map = null) {
+        List<SgValue>? list = null, Dictionary<SgMapKey, SgValue>? map = null, SgValue[]? tuple = null) {
         Kind = kind;
         IntValue = i;
         FloatValue = f;
@@ -113,6 +117,7 @@ public sealed class SgValue {
         ObjectValue = o;
         ListValue = list;
         MapValue = map;
+        TupleItems = tuple;
     }
 
     public static readonly SgValue Nil = new(SgKind.Nil, 0, 0, false, null, null);
@@ -133,6 +138,9 @@ public sealed class SgValue {
 
     public static SgValue Map(Dictionary<SgMapKey, SgValue> entries) =>
         new(SgKind.Map, 0, 0, false, null, null, map: entries);
+
+    public static SgValue Tuple(SgValue[] items) =>
+        new(SgKind.Tuple, 0, 0, false, null, null, tuple: items);
 
     public static SgValue Zero(SgType type) {
         switch (type.Kind) {
@@ -187,6 +195,17 @@ public sealed class SgValue {
                     sb.Append(key.ToValue().Display(depth + 1)).Append(": ").Append(map[key].Display(depth + 1));
                 }
                 sb.Append('}');
+                return sb.ToString();
+            }
+            case SgKind.Tuple: {
+                if (depth > 8) return "(...)";
+                var items = TupleItems!;
+                var sb = new StringBuilder("(");
+                for (int i = 0; i < items.Length; i++) {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(items[i].Display(depth + 1));
+                }
+                sb.Append(')');
                 return sb.ToString();
             }
             default: return "<unknown>";

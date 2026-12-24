@@ -1,0 +1,100 @@
+// Tuple[T1, T2, ...] — a built-in value type (C# ValueTuple aligned):
+//   * immutable value, compared element by element
+//   * element names are decoration: Tuple[a int64, b string] and Tuple[int64, string]
+//     are the SAME type; names only enable t.a / t.b, while t.Item1 / t.Item2 always work
+//   * (int64, string) is sugar for Tuple[int64, string]
+//   * returning several values: 'return a, b' + 'q, r := f()'
+
+func divmod(a int64, b int64) Tuple[int64, int64] {
+    return a / b, a % b
+}
+
+// named elements: the names belong to the declared type
+func stats(xs List[int64]) (sum int64, count int64) {
+    var total int64 = 0
+    for _, v := range xs {
+        total += v
+    }
+    return total, len(xs)
+}
+
+func describe(t Tuple[int64, string]) string {
+    return str(t.Item1) + ":" + t.Item2
+}
+
+public func main() {
+    // multiple return values
+    q, r := divmod(17, 5)
+    println(q)
+    println(r)
+    qu, re := divmod(9, 4)
+    println(str(qu) + "," + str(re))
+
+    // discard one of them
+    _, rem := divmod(10, 3)
+    println(rem)
+    quot, _ := divmod(10, 3)
+    println(quot)
+
+    // named tuple: access by name (and by ItemN)
+    s, n := stats(List[int64]{1, 2, 3, 4})
+    println(s)
+    println(n)
+
+    t := stats(List[int64]{10, 20})
+    println(t.sum)          // by name
+    println(t.count)
+    println(t.Item1)        // and by position
+    println(t.Item2)
+    println(t)              // prints as a tuple value
+
+    // reassigning an existing pair with '='
+    a := 0
+    b := 0
+    a, b = divmod(23, 4)
+    println(a)
+    println(b)
+
+    // tuple literals: positional and named
+    println(Tuple[int64, string]{1, "one"})
+    println(Tuple[int64, string]{1, "one"}.Item2)
+    named := Tuple[n int64, s string]{n: 7, s: "seven"}
+    println(named.n)
+    println(named.s)
+    println(named.Item1)
+    println(describe(Tuple[int64, string]{3, "three"}))
+
+    // names do not change the type: this assignment is fine
+    plain := Tuple[int64, string]{5, "five"}
+    println(named == plain)
+    named = plain
+    println(named.n)
+
+    // tuples are values: compared element by element
+    println(Tuple[int64, string]{1, "a"} == Tuple[int64, string]{1, "a"})
+    println(Tuple[int64, string]{1, "a"} == Tuple[int64, string]{1, "b"})
+    println(Tuple[int64, int64]{1, 2} != Tuple[int64, int64]{1, 2})
+
+    // they can be stored, passed and nested
+    pairs := List[Tuple[int64, string]]{Tuple[int64, string]{1, "a"}, Tuple[int64, string]{2, "b"}}
+    for i, p := range pairs {
+        println(str(i) + " -> " + str(p.Item1) + p.Item2)
+    }
+    m := Map[string, Tuple[int64, int64]]{"origin": Tuple[int64, int64]{0, 0}}
+    println(m["origin"].Item1)
+    println(m["origin"].Item2)
+    nested := Tuple[Tuple[int64, int64], string]{Tuple[int64, int64]{1, 2}, "outer"}
+    println(nested.Item1.Item2)
+    println(nested.Item2)
+
+    // three elements, mixed types
+    triple := Tuple[int64, string, bool]{42, "answer", true}
+    println(triple.Item1)
+    println(triple.Item2)
+    println(triple.Item3)
+
+    // a tuple with a Nullable element
+    maybe := Tuple[int64, Nullable[int64]]{1, nil}
+    println(maybe.Item2 == nil)
+    println(maybe.Item2 ?? -1)
+}

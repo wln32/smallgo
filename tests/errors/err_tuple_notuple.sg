@@ -1,0 +1,4 @@
+public func main() {
+    a, b := 5
+    println(a + b)
+}
