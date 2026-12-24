@@ -69,6 +69,22 @@ The extension activates on the first `.sg` file. To see what the server is doing
 | extension not listed in `extensions` | VS Code caches the extension list — fully restart it (not just reload window); also confirm the folder name starts with `smallgo.smallgo-` |
 | 诊断只在"问题"面板里，编辑器里没有波浪线 | URI 拼写不一致：服务器（.NET）给的是 `file:///C:/...`，VS Code 用的是 `file:///c%3A/...`。客户端已经把每个回来的 URI 用 `fsPath` 重新构造过（`toUri()`），旧版客户端会有这个现象 |
 | after rebuilding the compiler | run the `SmallGo: Restart Language Server` command (`Ctrl+Shift+P`) |
+| `dotnet build` fails with "being used by another process" on `smallgo.exe` | the language server VS Code started is holding the exe. Reload the window (or kill the `smallgo.exe lsp` process) **before** building, then `SmallGo: Restart Language Server` afterwards |
+
+## Two URI gotchas (both fixed, kept here for the record)
+
+1. **VS Code → server**: VS Code writes `file:///c%3A/Users/...` (lower-case drive, percent-encoded
+   colon). .NET's `Uri.LocalPath` turns that into `/c:/Users/...` — a path with a leading slash —
+   so `LspJson.ToPath` drops the slash before `Path.GetFullPath`. Without that fix `didOpen` was
+   silently ignored (no diagnostics) and hover/definition answered `null`.
+2. **server → VS Code**: .NET prints `file:///C:/Users/...`. Diagnostics are keyed by the URI
+   *string*, so they landed under a spelling the editor does not use: visible in the Problems
+   panel, but no squiggles in the editor. The client now rebuilds every incoming URI from its
+   `fsPath` (`toUri()`), which also makes cross-file go-to-definition open the right document.
+
+Both directions are covered by `tests/test-lsp.ps1` (it drives the session with the VS Code
+spelling). The `[server] didOpen <path>` line in the **SmallGo** output channel is the quickest
+way to see which path the server ended up with.
 
 ## Notes
 
