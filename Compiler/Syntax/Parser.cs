@@ -488,7 +488,7 @@ public sealed class Parser {
         var expr = ParsePrimary();
         while (true) {
             // generic function call with explicit type arguments: First[int64](xs, 0)
-            if (Check(TokenKind.LBracket) && expr is IdentExpr && BracketFollowedBy(TokenKind.LParen)) {
+            if (Check(TokenKind.LBracket) && expr is IdentExpr && BracketFollowedBy(_i, TokenKind.LParen)) {
                 var pos = Current.Pos;
                 var typeArgs = ParseTypeArgList();
                 var callArgs = ParseArgs();
@@ -583,7 +583,7 @@ public sealed class Parser {
 
             case TokenKind.Identifier: {
                 if (!_noLiteral && Peek(1).Kind == TokenKind.LBrace) return ParseCompositeLiteral();
-                if (!_noLiteral && Peek(1).Kind == TokenKind.LBracket && BracketFollowedBy(TokenKind.LBrace)) {
+                if (!_noLiteral && Peek(1).Kind == TokenKind.LBracket && BracketFollowedBy(_i + 1, TokenKind.LBrace)) {
                     return ParseCompositeLiteral();
                 }
                 Advance();
@@ -625,13 +625,14 @@ public sealed class Parser {
     }
 
     /// <summary>
-    /// Decides whether <c>Ident [ ... ]</c> is followed by <paramref name="after"/>: used to tell
+    /// Scans from the '[' at <paramref name="openIndex"/> to its matching ']' and reports whether
+    /// the following token is <paramref name="after"/>. Used to tell
     /// <c>List[int64]{...}</c> (literal) and <c>First[int64](...)</c> (generic call) apart from
     /// <c>xs[0]</c> (index expression).
     /// </summary>
-    private bool BracketFollowedBy(TokenKind after) {
+    private bool BracketFollowedBy(int openIndex, TokenKind after) {
         int depth = 0;
-        for (int k = _i + 1; k < _tokens.Count; k++) {
+        for (int k = openIndex; k < _tokens.Count; k++) {
             var kind = _tokens[k].Kind;
             if (kind == TokenKind.LBracket) {
                 depth++;

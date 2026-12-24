@@ -529,6 +529,16 @@ public sealed class Interpreter {
             if (_info.Functions.TryGetValue(id.Name, out var fn)) {
                 return CallFunction(fn, EvalArgs(call.Args, env), call.Pos);
             }
+
+            // generic function call: the checker registered the monomorphized instance under
+            // its instantiation name, e.g. "First[int64]"
+            if (call.TypeArgs.Count > 0) {
+                string instanceName = id.Name + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
+                if (_info.Functions.TryGetValue(instanceName, out var instance)) {
+                    return CallFunction(instance, EvalArgs(call.Args, env), call.Pos);
+                }
+                throw new SgRuntimeError(call.Pos, $"internal error: no instantiation '{instanceName}'");
+            }
             throw new SgRuntimeError(call.Pos, $"internal error: unresolved function '{id.Name}'");
         }
 

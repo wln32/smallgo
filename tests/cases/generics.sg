@@ -1,0 +1,100 @@
+// generic classes and functions, monomorphized per instantiation
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+public class Box[T] {
+    public value T
+    public tag string
+}
+
+public func (b Box[T]) Get() T {
+    return b.value
+}
+
+public func (b Box[T]) Set(v T) {
+    b.value = v
+}
+
+public func (b Box[T]) Label() string {
+    return b.tag + ":" + str(b.value)
+}
+
+// recursive generic type: Node[T] refers to itself
+public class Node[T] {
+    public value T
+    public next Node[T]
+}
+
+public func (n Node[T]) Length() int64 {
+    var count int64 = 0
+    cur := n
+    for cur != nil {
+        count++
+        cur = cur.next
+    }
+    return count
+}
+
+public func First[T](xs List[T], fallback T) T {
+    if len(xs) > 0 {
+        return xs[0]
+    }
+    return fallback
+}
+
+public func Pair[A, B](a A, b B) string {
+    return str(a) + "/" + str(b)
+}
+
+// a generic template that is never instantiated: its body is never type checked
+public class Unused[T] {
+    public v T
+}
+
+public func (u Unused[T]) Broken() int64 {
+    return u.v + "not a number"
+}
+
+public func main() {
+    // the same class at two element types
+    i := Box[int64]{value: 41, tag: "int"}
+    i.Set(i.Get() + 1)
+    println(i.Label())
+
+    s := Box[string]{value: "hello", tag: "str"}
+    println(s.Label())
+
+    // a class type argument
+    p := Box[Point]{value: Point{x: 9, y: 8}, tag: "point"}
+    println(p.tag)
+    println(p.Get().x + p.Get().y)
+
+    // a container as the type argument
+    xs := Box[List[int64]]{value: List[int64]{1, 2}, tag: "list"}
+    xs.Set(append(xs.Get(), 3))
+    println(xs.Get())
+    println(len(xs.Get()))
+
+    // recursive instantiation
+    a := Node[int64]{value: 1}
+    b := Node[int64]{value: 2}
+    a.next = b
+    println(a.Length())
+    println(a.value + a.next.value)
+    println(a.next.next == nil)
+    println(a == b)
+
+    n := Node[string]{value: "x"}
+    println(n.value)
+    println(n.Length())
+
+    // generic functions with explicit type arguments
+    println(First[int64](List[int64]{7, 8}, 0))
+    println(First[int64](List[int64]{}, 0))
+    println(First[string](List[string]{"a"}, "z"))
+    println(Pair[int64, string](3, "three"))
+    println(Pair[List[int64], bool](List[int64]{1}, true))
+}

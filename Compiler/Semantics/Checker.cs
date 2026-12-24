@@ -19,6 +19,26 @@ public sealed class Checker {
     private string _currentFile = "";
     private int _loopDepth;
 
+    // ---- generics
+    /// <summary>Generic class declarations, keyed by their declared name.</summary>
+    private readonly Dictionary<string, ClassDecl> _genericClasses = new();
+
+    /// <summary>Generic function declarations, keyed by their declared name.</summary>
+    private readonly Dictionary<string, FuncDecl> _genericFunctions = new();
+
+    /// <summary>Method declarations whose receiver is a generic class, keyed by class name.</summary>
+    private readonly Dictionary<string, List<FuncDecl>> _genericMethods = new();
+
+    /// <summary>Type parameters currently in scope (set while instantiating).</summary>
+    private Dictionary<string, TypeRef>? _typeSubstitution;
+
+    /// <summary>Instance bodies still waiting to be checked.</summary>
+    private readonly Queue<Action> _pendingInstances = new();
+
+    /// <summary>Hard cap on the number of instantiations, so a program cannot explode.</summary>
+    private const int MaxInstances = 200;
+    private int _instanceCount;
+
     private Checker(List<ParsedFile> files, DiagnosticBag diags) {
         _files = files;
         _diags = diags;
@@ -36,6 +56,15 @@ public sealed class Checker {
         RegisterGlobals();
         CheckGlobalInitializers();
         CheckFunctionBodies();
+        DrainPendingInstances();
+    }
+
+    /// <summary>Checks the bodies of every instantiation that was requested while checking.</summary>
+    private void DrainPendingInstances() {
+        while (_pendingInstances.Count > 0) {
+            var work = _pendingInstances.Dequeue();
+            work();
+        }
     }
 
     // ------------------------------------------------------------------ scope
@@ -77,6 +106,7 @@ public sealed class Checker {
     private void Error(SourcePos pos, string message) => _diags.Error(pos, message);
 
     private SgType ResolveType(TypeRef type) {
+        type = Substitute(type);
         switch (type.Name) {
             case "int64": return Scalar(type, SgType.Int);
             case "float64": return Scalar(type, SgType.Float);
@@ -106,9 +136,19 @@ public sealed class Checker {
             }
         }
 
+        if (_genericClasses.TryGetValue(type.Name, out var generic)) {
+            if (type.Args.Count != generic.TypeParams.Count) {
+                Error(type.Pos, $"'{generic.Name}' needs {generic.TypeParams.Count} type argument(s), got {type.Args.Count}");
+                return SgType.Error;
+            }
+            var argTypes = type.Args.Select(ResolveType).ToList();
+            if (argTypes.Any(t => t.Kind == TypeKind.Error)) return SgType.Error;
+            return SgType.Class(InstantiateClass(generic, argTypes, type.Args));
+        }
+
         if (_result.Classes.ContainsKey(type.Name)) {
             if (type.Args.Count > 0) {
-                Error(type.Pos, $"'{type.Name}' takes no type arguments (generic classes are not supported yet)");
+                Error(type.Pos, $"'{type.Name}' takes no type arguments");
                 return SgType.Error;
             }
             return SgType.Class(type.Name);
@@ -116,6 +156,112 @@ public sealed class Checker {
 
         Error(type.Pos, $"unknown type '{type}' (SmallGo has int64, float64, bool, string, List[T], Map[K, V] and classes)");
         return SgType.Error;
+    }
+
+    /// <summary>Replaces type parameters with their concrete arguments (identity when not instantiating).</summary>
+    private TypeRef Substitute(TypeRef type) {
+        if (_typeSubstitution == null) return type;
+        if (type.Args.Count == 0) {
+            return _typeSubstitution.TryGetValue(type.Name, out var replacement) ? replacement : type;
+        }
+        return new TypeRef(type.Pos, type.Name, type.Args.Select(Substitute).ToList());
+    }
+
+    private static Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<TypeRef> args) {
+        var map = new Dictionary<string, TypeRef>();
+        for (int i = 0; i < typeParams.Count && i < args.Count; i++) {
+            map[typeParams[i].Name] = args[i];
+        }
+        return map;
+    }
+
+    public static string InstanceName(string name, IEnumerable<SgType> argTypes) =>
+        $"{name}[{string.Join(", ", argTypes.Select(t => t.Display))}]";
+
+    // ------------------------------------------------------------ instantiation
+
+    /// <summary>
+    /// Creates (or returns) the monomorphized instance of a generic class. The instance is
+    /// registered before its field types are resolved, so self-referential generics such as
+    /// <c>class Node[T] { next Node[T] }</c> terminate.
+    /// </summary>
+    private string InstantiateClass(ClassDecl generic, List<SgType> argTypes, List<TypeRef> argRefs) {
+        string instanceName = InstanceName(generic.Name, argTypes);
+        if (_result.Classes.ContainsKey(instanceName)) return instanceName;
+        if (_instanceCount >= MaxInstances) {
+            Error(generic.Pos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
+            return instanceName;
+        }
+        _instanceCount++;
+
+        var substitution = BuildSubstitution(generic.TypeParams, argRefs);
+        var info = new ClassInfo(instanceName, generic.IsPublic, generic.File, generic.Pos);
+        _result.Classes[instanceName] = info;
+        _result.ClassOrder.Add(info);
+
+        var saved = _typeSubstitution;
+        _typeSubstitution = substitution;
+        try {
+            int index = 0;
+            foreach (var field in generic.Fields) {
+                var type = ResolveType(field.Type);
+                if (info.FieldByName.ContainsKey(field.Name)) {
+                    Error(field.Pos, $"class '{generic.Name}' already has a field named '{field.Name}'");
+                    continue;
+                }
+                var fi = new FieldInfo(field.Name, type, field.IsPublic, index++, field.Pos);
+                info.Fields.Add(fi);
+                info.FieldByName[field.Name] = fi;
+            }
+
+            if (_genericMethods.TryGetValue(generic.Name, out var methods)) {
+                foreach (var method in methods) {
+                    var specialized = new Specializer(substitution).Func(method, method.Name);
+                    var minfo = new FuncInfo(method.Name, method.IsPublic, method.File, method.Pos, specialized);
+                    minfo.Owner = info;
+                    minfo.ReceiverType = SgType.Class(instanceName);
+                    minfo.ParamNames = specialized.Params.Select(p => p.Name).ToArray();
+                    minfo.ParamTypes = specialized.Params.Select(p => ResolveType(p.Type)).ToArray();
+                    minfo.ReturnType = specialized.ReturnType == null ? SgType.Void : ResolveType(specialized.ReturnType);
+                    info.Methods[method.Name] = minfo;
+                    info.MethodOrder.Add(minfo);
+                    _pendingInstances.Enqueue(() => CheckFunctionBody(minfo));
+                }
+            }
+        } finally {
+            _typeSubstitution = saved;
+        }
+        return instanceName;
+    }
+
+    /// <summary>Creates (or returns) the monomorphized instance of a generic function.</summary>
+    private FuncInfo InstantiateFunction(FuncDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
+        string instanceName = InstanceName(generic.Name, argTypes);
+        if (_result.Functions.TryGetValue(instanceName, out var existing)) return existing;
+        if (_instanceCount >= MaxInstances) {
+            Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
+            return new FuncInfo(instanceName, generic.IsPublic, generic.File, usePos, generic) {
+                ParamTypes = argTypes.Select(_ => SgType.Error).ToArray(),
+            };
+        }
+        _instanceCount++;
+
+        var substitution = BuildSubstitution(generic.TypeParams, argRefs);
+        var specialized = new Specializer(substitution).Func(generic, instanceName);
+        var info = new FuncInfo(instanceName, generic.IsPublic, generic.File, generic.Pos, specialized);
+        info.ParamNames = specialized.Params.Select(p => p.Name).ToArray();
+        _result.Functions[instanceName] = info;
+
+        var saved = _typeSubstitution;
+        _typeSubstitution = substitution;
+        try {
+            info.ParamTypes = specialized.Params.Select(p => ResolveType(p.Type)).ToArray();
+            info.ReturnType = specialized.ReturnType == null ? SgType.Void : ResolveType(specialized.ReturnType);
+        } finally {
+            _typeSubstitution = saved;
+        }
+        _pendingInstances.Enqueue(() => CheckFunctionBody(info));
+        return info;
     }
 
     private SgType Scalar(TypeRef type, SgType scalar) {
@@ -131,7 +277,13 @@ public sealed class Checker {
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ClassDecl cls) continue;
                 if (cls.IsGeneric) {
-                    Error(cls.Pos, $"generic classes are not implemented yet ('{cls.Name}[...]')");
+                    // generic classes are templates: no ClassInfo exists until an instance is requested
+                    if (!_genericClasses.TryAdd(cls.Name, cls)) {
+                        Error(cls.Pos, $"class '{cls.Name}' is already declared at {_genericClasses[cls.Name].Pos}");
+                    }
+                    if (_result.Classes.ContainsKey(cls.Name)) {
+                        Error(cls.Pos, $"'{cls.Name}' is already declared as a non-generic class at {_result.Classes[cls.Name].Pos}");
+                    }
                     continue;
                 }
                 if (cls.Where.Count > 0) {
@@ -176,15 +328,51 @@ public sealed class Checker {
                 var info = new FuncInfo(fn.Name, fn.IsPublic, fn.File, fn.Pos, fn);
 
                 if (fn.IsGeneric) {
-                    Error(fn.Pos, $"generic functions are not implemented yet ('{fn.Name}[...]')");
+                    if (fn.Receiver != null) {
+                        Error(fn.Pos, "a method cannot declare its own type parameters; put them on the class");
+                        continue;
+                    }
+                    if (!_genericFunctions.TryAdd(fn.Name, fn)) {
+                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_genericFunctions[fn.Name].Pos}");
+                    }
                     continue;
                 }
+
+                // a method whose receiver is a generic class: kept with the template, specialized
+                // for every instantiation of that class
+                if (fn.Receiver != null && _genericClasses.ContainsKey(fn.Receiver.Type.Name)) {
+                    if (fn.Where.Count > 0) {
+                        Error(fn.Pos, "'where' clauses are not implemented yet");
+                        continue;
+                    }
+                    var gcls = _genericClasses[fn.Receiver.Type.Name];
+                    if (fn.Receiver.Type.Args.Count != gcls.TypeParams.Count) {
+                        Error(fn.Receiver.Pos, $"'{gcls.Name}' needs {gcls.TypeParams.Count} type argument(s), got {fn.Receiver.Type.Args.Count}");
+                        continue;
+                    }
+                    for (int i = 0; i < gcls.TypeParams.Count; i++) {
+                        if (fn.Receiver.Type.Args[i].Name != gcls.TypeParams[i].Name) {
+                            Error(fn.Receiver.Type.Args[i].Pos, $"receiver type argument '{fn.Receiver.Type.Args[i]}' must be the class type parameter '{gcls.TypeParams[i].Name}'");
+                        }
+                    }
+                    if (!_genericMethods.TryGetValue(gcls.Name, out var list)) {
+                        list = new List<FuncDecl>();
+                        _genericMethods[gcls.Name] = list;
+                    }
+                    if (list.Any(m => m.Name == fn.Name)) {
+                        Error(fn.Pos, $"class '{gcls.Name}' already has a method named '{fn.Name}'");
+                        continue;
+                    }
+                    list.Add(fn);
+                    continue;
+                }
+
                 if (fn.Where.Count > 0) {
                     Error(fn.Pos, "'where' clauses are not implemented yet");
                     continue;
                 }
                 if (fn.Receiver != null && fn.Receiver.Type.Args.Count > 0) {
-                    Error(fn.Receiver.Pos, $"methods of generic classes are not implemented yet ('{fn.Receiver.Type}')");
+                    Error(fn.Receiver.Pos, $"'{fn.Receiver.Type}' is not a class; methods must be declared on a class");
                     continue;
                 }
 
@@ -287,8 +475,9 @@ public sealed class Checker {
     }
 
     private void CheckFunctionBodies() {
-        foreach (var fn in _result.Functions.Values) CheckFunctionBody(fn);
-        foreach (var m in _result.Methods) CheckFunctionBody(m);
+        // snapshot: instantiation during checking adds new entries to these collections
+        foreach (var fn in _result.Functions.Values.ToList()) CheckFunctionBody(fn);
+        foreach (var m in _result.Methods.ToList()) CheckFunctionBody(m);
     }
 
     private void CheckFunctionBody(FuncInfo fn) {
@@ -868,6 +1057,32 @@ public sealed class Checker {
             }
         }
 
+        // generic function call with explicit type arguments
+        if (_genericFunctions.TryGetValue(name, out var generic)) {
+            if (c.TypeArgs.Count == 0) {
+                string example = name + "[" + string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
+                Error(c.Pos, $"'{name}' is generic: the type arguments must be written explicitly, e.g. {example}(...)");
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            if (c.TypeArgs.Count != generic.TypeParams.Count) {
+                Error(c.Pos, $"'{name}' needs {generic.TypeParams.Count} type argument(s), got {c.TypeArgs.Count}");
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            var argTypes = c.TypeArgs.Select(ResolveType).ToList();
+            if (argTypes.Any(t => t.Kind == TypeKind.Error)) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            if (!generic.IsPublic && generic.File != _currentFile) {
+                Error(id.Pos, $"function '{name}' is private to {generic.File}");
+            }
+            var instance = InstantiateFunction(generic, argTypes, c.TypeArgs, c.Pos);
+            CheckArguments(c, InstanceName(name, argTypes), instance.ParamTypes);
+            return instance.ReturnType;
+        }
+
         // user functions
         if (_result.Functions.TryGetValue(name, out var fn)) {
             if (!fn.IsPublic && fn.File != _currentFile) {
@@ -995,11 +1210,17 @@ public sealed class Checker {
     }
 
     private SgType CheckClassLiteral(ClassLitExpr cl) {
-        if (!_result.Classes.TryGetValue(cl.ClassName, out var cls)) {
-            Error(cl.Pos, $"unknown class '{cl.ClassName}'");
+        var literalType = ResolveType(cl.Type);
+        if (literalType.Kind == TypeKind.Error) {
             foreach (var init in cl.Inits) CheckExpr(init.Value);
             return SgType.Error;
         }
+        if (!literalType.IsClass) {
+            Error(cl.Pos, $"'{cl.Type}' is not a class; only classes, List[T] and Map[K, V] can be built with a literal");
+            foreach (var init in cl.Inits) CheckExpr(init.Value);
+            return SgType.Error;
+        }
+        var cls = _result.Classes[literalType.ClassName!];
         if (!cls.IsPublic && cls.File != _currentFile) {
             Error(cl.Pos, $"class '{cls.Name}' is private to {cls.File}");
         }

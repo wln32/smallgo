@@ -1,0 +1,111 @@
+using SmallGo.Syntax;
+
+namespace SmallGo.Semantics;
+
+/// <summary>
+/// Deep-copies a generic function/method body with its type parameters replaced by concrete
+/// type references. Monomorphization needs real copies: every instance gets its own AST nodes
+/// and therefore its own entry in <see cref="CheckResult.Types"/>, which is what lets the
+/// interpreter coerce values using statically resolved types.
+/// </summary>
+internal sealed class Specializer {
+    private readonly Dictionary<string, TypeRef> _map;
+
+    public Specializer(Dictionary<string, TypeRef> map) {
+        _map = map;
+    }
+
+    /// <summary>Replaces type parameters in a type reference (recursively).</summary>
+    public TypeRef Sub(TypeRef type) {
+        if (type.Args.Count == 0) {
+            return _map.TryGetValue(type.Name, out var replacement) ? replacement : type;
+        }
+        return new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList());
+    }
+
+    public FuncDecl Func(FuncDecl decl, string newName) {
+        var receiver = decl.Receiver == null
+            ? null
+            : new Param(decl.Receiver.Pos, decl.Receiver.Name, Sub(decl.Receiver.Type));
+        var parameters = decl.Params.Select(p => new Param(p.Pos, p.Name, Sub(p.Type))).ToList();
+        var returnType = decl.ReturnType == null ? null : Sub(decl.ReturnType);
+        var copy = new FuncDecl(decl.Pos, newName, decl.IsPublic, decl.File, receiver, parameters, returnType, Block(decl.Body));
+        return copy;
+    }
+
+    public ClassDecl Class(ClassDecl decl, string newName) {
+        var copy = new ClassDecl(decl.Pos, newName, decl.IsPublic, decl.File);
+        foreach (var field in decl.Fields) {
+            copy.Fields.Add(new FieldDecl(field.Pos, field.Name, Sub(field.Type), field.IsPublic));
+        }
+        return copy;
+    }
+
+    private BlockStmt Block(BlockStmt block) =>
+        new BlockStmt(block.Pos, block.Stmts.Select(StmtCopy).ToList());
+
+    private Stmt StmtCopy(Stmt stmt) {
+        switch (stmt) {
+            case BlockStmt b: return Block(b);
+            case LocalVarDecl v:
+                return new LocalVarDecl(v.Pos, v.Name, v.Type == null ? null : Sub(v.Type),
+                    v.Init == null ? null : ExprCopy(v.Init), v.IsConst);
+            case ShortDeclStmt sd:
+                return new ShortDeclStmt(sd.Pos, sd.Name, ExprCopy(sd.Init));
+            case AssignStmt a:
+                return new AssignStmt(a.Pos, a.Op, ExprCopy(a.Target), ExprCopy(a.Value));
+            case IncDecStmt id:
+                return new IncDecStmt(id.Pos, ExprCopy(id.Target), id.IsIncrement);
+            case ExprStmt es:
+                return new ExprStmt(es.Pos, ExprCopy(es.Value));
+            case IfStmt i:
+                return new IfStmt(i.Pos, ExprCopy(i.Cond), Block(i.Then), i.Else == null ? null : StmtCopy(i.Else));
+            case ForStmt f:
+                return new ForStmt(f.Pos,
+                    f.Init == null ? null : StmtCopy(f.Init),
+                    f.Cond == null ? null : ExprCopy(f.Cond),
+                    f.Post == null ? null : StmtCopy(f.Post),
+                    Block(f.Body));
+            case ReturnStmt r:
+                return new ReturnStmt(r.Pos, r.Value == null ? null : ExprCopy(r.Value));
+            case BreakStmt br:
+                return new BreakStmt(br.Pos);
+            case ContinueStmt c:
+                return new ContinueStmt(c.Pos);
+            default:
+                return stmt;
+        }
+    }
+
+    private Expr ExprCopy(Expr expr) {
+        switch (expr) {
+            case IntLit x: return new IntLit(x.Pos, x.Value);
+            case FloatLit x: return new FloatLit(x.Pos, x.Value);
+            case StringLit x: return new StringLit(x.Pos, x.Value);
+            case BoolLit x: return new BoolLit(x.Pos, x.Value);
+            case NilLit x: return new NilLit(x.Pos);
+            case IdentExpr x: return new IdentExpr(x.Pos, x.Name);
+            case UnaryExpr u: return new UnaryExpr(u.Pos, u.Op, ExprCopy(u.Operand));
+            case BinaryExpr b: return new BinaryExpr(b.Pos, b.Op, ExprCopy(b.Left), ExprCopy(b.Right));
+            case CallExpr c: {
+                var copy = new CallExpr(c.Pos, ExprCopy(c.Callee), c.Args.Select(ExprCopy).ToList());
+                copy.TypeArgs = c.TypeArgs.Select(Sub).ToList();
+                return copy;
+            }
+            case SelectorExpr s: return new SelectorExpr(s.Pos, ExprCopy(s.Target), s.Name);
+            case IndexExpr ix: return new IndexExpr(ix.Pos, ExprCopy(ix.Target), ExprCopy(ix.Index));
+            case ClassLitExpr cl:
+                return new ClassLitExpr(cl.Pos, Sub(cl.Type),
+                    cl.Inits.Select(fi => new FieldInit(fi.Pos, fi.Name, ExprCopy(fi.Value))).ToList());
+            case ListLitExpr ll:
+                return new ListLitExpr(ll.Pos, Sub(ll.Type), ll.Items.Select(ExprCopy).ToList());
+            case MapLitExpr ml:
+                return new MapLitExpr(ml.Pos, Sub(ml.Type),
+                    ml.Entries.Select(e => new MapEntry(e.Pos, ExprCopy(e.Key), ExprCopy(e.Value))).ToList());
+            case ComptimeExpr ce:
+                return new ComptimeExpr(ce.Pos, ce.Source);
+            default:
+                return expr;
+        }
+    }
+}
