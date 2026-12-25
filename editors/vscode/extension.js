@@ -4,7 +4,7 @@
 const vscode = require('vscode');
 const path = require('path');
 const cp = require('child_process');
-const { findServer, argsFor, EXE_NAME, SERVER_EXE_NAME } = require('./findServer');
+const { findServer, SERVER_EXE_NAME } = require('./findServer');
 
 let outputChannel = null;
 let diagnostics = null;
@@ -16,9 +16,9 @@ function log(message) {
 }
 
 /**
- * Finds the server: the "knot.path" setting wins, then knot-lsp.exe (and, for older builds,
- * knot.exe) under bin/<config>/<tfm>/ in each root and its parents - so opening a sub-folder of
- * the compiler repo still works - then PATH.
+ * Finds the server: the "knot.path" setting wins, then knot-lsp.exe under lsp/bin/<config>/<tfm>/
+ * in each root and its parents (Release - the native build - before Debug), so opening a
+ * sub-folder of the compiler repo still works, then PATH.
  */
 function resolveServerPath(roots) {
     const configured = vscode.workspace.getConfiguration('knot').get('path');
@@ -35,10 +35,10 @@ class Server {
         this.nextId = 1;
         this.notifications = [];
         this.exited = false;
-        this.args = argsFor(serverPath);
 
-        this.process = cp.spawn(serverPath, this.args, { cwd: rootPath || undefined });
-        log(`started: ${serverPath} ${this.args.join(' ')}`);
+        // knot-lsp takes no arguments: it is the server itself, not "knot lsp"
+        this.process = cp.spawn(serverPath, [], { cwd: rootPath || undefined });
+        log(`started: ${serverPath}`);
 
         let buffer = Buffer.alloc(0);
         this.process.stdout.on('data', (chunk) => {

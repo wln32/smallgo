@@ -1,17 +1,29 @@
 # Knot for VS Code
 
-Zero-dependency client for `knot lsp` (hand-rolled JSON-RPC over stdio, plus a small
-TextMate grammar for syntax highlighting). No npm install, no `vsce` packaging needed.
+Zero-dependency client for the Knot language server `knot-lsp.exe` (hand-rolled JSON-RPC over
+stdio, plus a small TextMate grammar for syntax highlighting). No npm install, no `vsce`
+packaging needed.
 
-## 1. Build the compiler first
+## 1. Build the server first
 
-The extension starts `knot.exe lsp`, so the server must exist:
+The extension starts `knot-lsp.exe`, so the server must exist:
 
 ```powershell
 cd C:\Users\Administrator\Desktop\cs_projects\smallgo-compiler
-dotnet build
-Test-Path .\bin\Debug\net10.0\knot.exe    # must print True
+dotnet build                                   # -> lsp\bin\Debug\net10.0\knot-lsp.exe (JIT build)
+
+# recommended: the native single file, an order of magnitude faster per compile
+dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true
+Test-Path .\lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe   # must print True
 ```
+
+The client looks for, in order: **Release native publish → Release build → Debug build**
+(`lsp\bin\<config>\<tfm>\...\knot-lsp.exe`), and only then `PATH`. `knot.exe` is the compiler CLI
+and is not a candidate: it has no language server in it.
+
+Measured on this machine: the first compile of the 6-file test package takes 135 ms with the
+Debug build and **2 ms** with the native one; a whole client session 291 ms vs 60 ms.
+`tests\bench-release-vs-debug.ps1` reproduces those numbers.
 
 ## 2. Install the extension
 
@@ -71,13 +83,13 @@ The extension activates on the first `.knot` file. To see what the server is doi
 
 | Symptom | Cause / fix |
 |---|---|
-| "Knot: knot.exe not found" | run `dotnet build`, or set `knot.path` in settings to the full path of `knot.exe` |
-| no squiggles, no hover | check the **Knot** output channel for `started: ...`; if it says `server exited with code 1`, run the same command in a terminal: `bin\Debug\net10.0\knot.exe lsp` |
+| "Knot: knot-lsp.exe not found" | run `dotnet build` (or publish the native build), or set `knot.path` in settings to the full path of `knot-lsp.exe` |
+| no squiggles, no hover | check the **Knot** output channel for `started: ...`; if it says `server exited with code 1`, run the same command in a terminal: `lsp\bin\Debug\net10.0\knot-lsp.exe` |
 | extension not listed in `extensions` | VS Code caches the extension list — fully restart it (not just reload window); also confirm the folder name starts with `knot.knot-` |
 | 诊断只在"问题"面板里，编辑器里没有波浪线 | URI 拼写不一致：服务器（.NET）给的是 `file:///C:/...`，VS Code 用的是 `file:///c%3A/...`。客户端已经把每个回来的 URI 用 `fsPath` 重新构造过（`toUri()`），旧版客户端会有这个现象 |
 | after rebuilding the compiler | run the `Knot: Restart Language Server` command (`Ctrl+Shift+P`) |
 | 明明没改文件却报 `'X' is already declared` | 目录里有另一个文件也声明了 `X`：一个目录就是一个包。把 `knot.scope` 设成 `file`，或者把样例外开目录 |
-| `dotnet build` fails with "being used by another process" on `knot.exe` | the language server VS Code started is holding the exe. Reload the window (or kill the `knot.exe lsp` process) **before** building, then `Knot: Restart Language Server` afterwards |
+| `dotnet build` fails with "being used by another process" on `knot-lsp.exe` | the language server VS Code started is holding the exe. Reload the window (or kill the `knot-lsp` process) **before** building, then `Knot: Restart Language Server` afterwards |
 
 ## Two URI gotchas (both fixed, kept here for the record)
 

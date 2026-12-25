@@ -3,18 +3,28 @@
 #
 #   pwsh tests/test-lsp.ps1
 #
-# The server is its own executable (knot-lsp.exe): `knot lsp` is gone, and the compiler CLI
-# does not link System.Text.Json or the LSP loop. Set KNOT_LSP to test another build, e.g.
-# the native one:  $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'
+# The server is its own executable (knot-lsp.exe): `knot lsp` is gone, and the compiler CLI does
+# not link System.Text.Json or the LSP loop. The newest build wins, the same order the VS Code
+# client uses: the native Release publish, then the Release build, then the Debug build.
+# KNOT_LSP overrides the choice.
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = $env:KNOT_LSP
-if (-not $exe) { $exe = Join-Path $repo 'lsp\bin\Debug\net10.0\knot-lsp.exe' }
-if (-not (Test-Path $exe)) {
-    Write-Host "knot-lsp.exe not found: run 'dotnet build' first (looked in $exe)" -ForegroundColor Red
+if (-not $exe) {
+    foreach ($candidate in @(
+            'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe',
+            'lsp\bin\Release\net10.0\knot-lsp.exe',
+            'lsp\bin\Debug\net10.0\knot-lsp.exe')) {
+        $full = Join-Path $repo $candidate
+        if (Test-Path $full) { $exe = $full; break }
+    }
+}
+if (-not $exe -or -not (Test-Path $exe)) {
+    Write-Host "knot-lsp.exe not found: run 'dotnet build' first (or publish: lsp\knot-lsp.csproj)" -ForegroundColor Red
     exit 1
 }
+Write-Host "server: $exe" -ForegroundColor DarkGray
 
 $fixtureDir = Join-Path $PSScriptRoot 'lsp'
 $fixture = Join-Path $fixtureDir 'main.knot'

@@ -51,8 +51,30 @@ dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true   # 
 以前是 `knot lsp` 一个程序干两件事，现在 `knot lsp` 会提示"语言服务器是 `knot-lsp.exe`"。
 分开的直接好处是**裁剪**：NativeAOT 只能裁掉"从入口点不可达"的代码，而 CLI 一旦不链接 LSP，
 System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就都不进 CLI 的二进制了
-（1.90 MB 而不是 2.90 MB）。VS Code 扩展两个都认：优先 `lsp\bin\<config>\<tfm>\knot-lsp.exe`，
-找不到就退回旧布局的 `knot.exe lsp`；`knot.path` 也可以直接指向原生发布的那一个。
+（1.90 MB 而不是 2.90 MB）。
+
+**编辑器只认 `knot-lsp.exe`**（`knot.exe` 是编译器，里面没有语言服务器）。查找顺序（VS Code
+客户端和 `tests/test-lsp.ps1` 一致）：**Release 原生发布 → Release 构建 → Debug 构建**，因为前
+两个是原生 AOT，快一个数量级；Debug 只是"只 `dotnet build` 过、没发布"时的兜底。`knot.path`
+可以覆盖这个选择。
+
+### Release 比 Debug 快多少
+
+`.\tests\bench-release-vs-debug.ps1`（本机实测，数字含 PowerShell 起进程约 28 ms 的底噪）：
+
+| 工作负载 | Debug（框架依赖 + JIT） | Release（NativeAOT） | 快 |
+|---|---|---|---|
+| `knot version`（启动） | 68.8 ms | 37.5 ms | 1.8×（扣底噪后 ~4×） |
+| `knot check traits.knot` | 221.8 ms | 38.3 ms | 5.8×（扣底噪后 ~19×） |
+| `knot check generics.knot` | 211.4 ms | 35.5 ms | 6.0× |
+| `knot check comptime_prelude.knot` | 187.2 ms | 33.2 ms | 5.6× |
+| `knot run loops.knot`（含解释执行） | 180.1 ms | 35.9 ms | 5.0× |
+| LSP：整个会话（spawn→exit） | 291.2 ms | 60.0 ms | 4.9× |
+| LSP：服务器自报的首次编译（6 个文件） | 134.9 ms | **2 ms** | **67×** |
+
+差别几乎全部来自**启动**：Debug 每次都要拉起 .NET 运行时并 JIT 编译整个编译器（这跟工作量无关，
+是固定成本），所以文件越小差距越大——编辑器里"打开文件到出波浪线"那一跳就是 135 ms → 2 ms。
+体积代价：`knot.exe` 478 KB → 1.94 MB，`knot-lsp.exe` 520 KB → 2.63 MB（都是单文件、免运行时）。
 
 ### 原生构建（NativeAOT）
 
@@ -915,9 +937,8 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 
 **用法**（VS Code）：`editors/vscode/` 里有一个零依赖的最小客户端（手写 JSON-RPC + 语法高亮），
 把它拷到 `%USERPROFILE%\.vscode\extensions\knot.knot-0.1.0\` 再重启 VS Code 即可；
-默认从工作区里找 `lsp\bin\Debug\net10.0\knot-lsp.exe`（找不到就退回旧的 `bin\Debug\net10.0\knot.exe`
-并用 `lsp` 参数启动），也可以在设置里用 `knot.path` 直接指定某个 exe——想用原生版就指向
-`lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe`。
+默认从工作区往上找 `lsp\bin\<config>\<tfm>\...\knot-lsp.exe`，**Release（原生）优先，Debug 兜底**，
+也可以在设置里用 `knot.path` 直接指定某个 exe。
 
 设计要点：
 

@@ -42,7 +42,7 @@
         "knot.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the language server: knot-lsp.exe (a knot.exe from an older build also works - it is started with `lsp`). Leave empty to look for lsp/bin/Debug/net10.0/knot-lsp.exe in the workspace."
+          "description": "Path to the language server (knot-lsp.exe). Leave empty to look for lsp/bin/Release/.../knot-lsp.exe (native, fastest) and then lsp/bin/Debug/.../knot-lsp.exe in the workspace."
         },
         "knot.scope": {
           "type": "string",
