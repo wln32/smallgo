@@ -1,0 +1,10 @@
+public trait Show { func show() string }
+
+public class Dog { public n string }
+impl Show for Dog { func show() string { return this.n } }
+
+public func main() {
+    var s Show = Dog{n: "rex"}
+    // a trait value exposes the trait's methods only, not the class's properties
+    println(s.n)
+}

@@ -8,6 +8,8 @@ public enum TypeKind {
     Void,
     Nil,
     Class,
+    /// <summary>A trait used as a type: any value whose class implements it (dynamic dispatch).</summary>
+    Trait,
     List,
     Map,
     Nullable,
@@ -60,6 +62,14 @@ public sealed class SgType {
 
     public static SgType Class(string name) => new SgType(TypeKind.Class, name);
 
+    /// <summary>
+    /// <c>Show</c>: a trait used as a type. The value is some class instance that implements the
+    /// trait; which class it is only matters at run time, so a call through it is dispatched on
+    /// the value's own class. The trait's name lives in <see cref="ClassName"/> (it is a name,
+    /// and the type has the same shape as a class type: a reference that can be nil).
+    /// </summary>
+    public static SgType Trait(string name) => new SgType(TypeKind.Trait, name);
+
     public static SgType ListOf(SgType element) => new SgType(TypeKind.List, null, null, element);
 
     public static SgType MapOf(SgType key, SgType value) => new SgType(TypeKind.Map, null, key, value);
@@ -79,8 +89,11 @@ public sealed class SgType {
 
     public bool IsTuple => Kind == TypeKind.Tuple;
 
-    /// <summary>Class, list and map values all carry a reference and have nil as their zero value.</summary>
-    public bool IsReference => Kind is TypeKind.Class or TypeKind.List or TypeKind.Map;
+    /// <summary>
+    /// Class, trait, list and map values all carry a reference and have nil as their zero value
+    /// (a trait value is a class instance seen through its trait, so it is nil-able too).
+    /// </summary>
+    public bool IsReference => Kind is TypeKind.Class or TypeKind.Trait or TypeKind.List or TypeKind.Map;
 
     /// <summary>True for <c>Nullable[T]</c>.</summary>
     public bool IsNullableType => Kind == TypeKind.Nullable;
@@ -94,6 +107,12 @@ public sealed class SgType {
 
     public bool IsClass => Kind == TypeKind.Class;
 
+    /// <summary>True for a trait used as a type (dynamic dispatch), not for a constraint.</summary>
+    public bool IsTrait => Kind == TypeKind.Trait;
+
+    /// <summary>The trait's name of a trait type, null for every other kind.</summary>
+    public string? TraitName => Kind == TypeKind.Trait ? ClassName : null;
+
     public string Display {
         get {
             switch (Kind) {
@@ -104,6 +123,7 @@ public sealed class SgType {
                 case TypeKind.Void: return "void";
                 case TypeKind.Nil: return "nil";
                 case TypeKind.Class: return ClassName!;
+                case TypeKind.Trait: return ClassName!;
                 case TypeKind.List: return $"List[{ElemType!.Display}]";
                 case TypeKind.Map: return $"Map[{KeyType!.Display}, {ElemType!.Display}]";
                 case TypeKind.Nullable: return $"Nullable[{ElemType!.Display}]";

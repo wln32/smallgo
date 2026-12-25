@@ -1,0 +1,18 @@
+dog:rex/plain
+cat:tom/feline
+dog:fido
+cat:tom
+dog:a cat:b dog:c 
+cat:kit
+dog:buddy
+dog:rex
+cat:tom
+dog:p
+cat:q
+empty is nil
+nil
+dog:late
+true
+false
+cat:t|cat:t
+Cat{n: tom, lives: 1}

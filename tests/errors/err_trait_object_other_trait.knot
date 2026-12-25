@@ -1,0 +1,12 @@
+public trait Show { func show() string }
+public trait Named { func name() string }
+
+public class Dog { public n string }
+impl Show for Dog { func show() string { return this.n } }
+
+public func main() {
+    var s Show = Dog{n: "rex"}
+    // implementing Show says nothing about Named
+    var q Named = s
+    println(q.name())
+}

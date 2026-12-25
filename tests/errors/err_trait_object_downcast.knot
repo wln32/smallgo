@@ -1,0 +1,11 @@
+public trait Show { func show() string }
+
+public class Dog { public n string }
+impl Show for Dog { func show() string { return this.n } }
+
+public func main() {
+    var s Show = Dog{n: "rex"}
+    // 'Show' is not a Dog: the checker cannot know which class is inside
+    var d Dog = s
+    println(d.n)
+}

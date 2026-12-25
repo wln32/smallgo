@@ -1,0 +1,117 @@
+// T3: a trait used as a type — dynamic dispatch.
+//
+// 'Show' is not only a constraint any more: it is a type a variable, parameter, return value,
+// property and container element can have. Which implementation runs is decided by the class of
+// the value at run time, not by the type the variable was declared with.
+
+public trait Show {
+    func show() string
+
+    // a default method: classes that do not write it get this one
+    func tag() string { return "plain" }
+}
+
+public trait Named {
+    func name() string
+}
+
+public class Dog {
+    public n string
+}
+
+public class Cat {
+    public n string
+    public lives int64
+}
+
+// An owner holds a trait-typed property: the class does not have to know which animal it will be.
+public class Owner {
+    public pet Show
+}
+
+impl Show for Dog {
+    func show() string { return "dog:" + this.n }
+}
+
+impl Named for Dog {
+    func name() string { return this.n }
+}
+
+impl Show for Cat {
+    func show() string { return "cat:" + this.n }
+    func tag() string { return "feline" }
+}
+
+// a trait-typed parameter
+func describe(s Show) string {
+    return s.show() + "/" + s.tag()
+}
+
+// a trait-typed return value
+func makeAnimal(kind int64) Show {
+    if kind == 0 {
+        return Dog{n: "rex"}
+    }
+    return Cat{n: "tom", lives: 9}
+}
+
+// a trait type argument on a generic function
+func twice[T: Show](x T) string {
+    return x.show() + "|" + x.show()
+}
+
+public func main() {
+    // 1. a parameter: the same call site runs two different implementations
+    println(describe(Dog{n: "rex"}))            // dog:rex/plain
+    println(describe(Cat{n: "tom", lives: 9}))  // cat:tom/feline
+
+    // 2. a variable
+    var s Show = Dog{n: "fido"}
+    println(s.show())                           // dog:fido
+    s = Cat{n: "tom", lives: 1}
+    println(s.show())                           // cat:tom
+
+    // 3. a heterogeneous container: List[Show] holds either class
+    var zoo List[Show] = List[Show]{Dog{n: "a"}, Cat{n: "b", lives: 2}, Dog{n: "c"}}
+    for _, animal := range zoo {
+        print(animal.show())
+        print(" ")
+    }
+    println("")                                 // dog:a cat:b dog:c
+
+    // 4. a trait-typed property, read through the class
+    owner := Owner{pet: Cat{n: "kit", lives: 7}}
+    println(owner.pet.show())                   // cat:kit
+    owner.pet = Dog{n: "buddy"}                 // the same property now holds the other class
+    println(owner.pet.show())                   // dog:buddy
+
+    // 5. a return value
+    println(makeAnimal(0).show())               // dog:rex
+    println(makeAnimal(1).show())               // cat:tom
+
+    // 6. a Map with trait values
+    var pets Map[string, Show] = Map[string, Show]{"first": Dog{n: "p"}, "second": Cat{n: "q", lives: 3}}
+    println(pets["first"].show())               // dog:p
+    println(pets["second"].show())              // cat:q
+
+    // 7. nil: a trait-typed value has nil as its zero value, and '?.' / '==' see it
+    var empty Show
+    if empty == nil {
+        println("empty is nil")
+    }
+    println(empty?.show())                      // nil
+    empty = Dog{n: "late"}
+    println(empty?.show())                      // dog:late
+
+    // 8. a trait value and the class object behind it are the same reference
+    d := Dog{n: "same"}
+    var p Show = d
+    println(p == d)                             // true
+    println(p == Dog{n: "same"})                // false (two objects, identical contents)
+
+    // 9. a trait type argument: T is bound to Show itself
+    println(twice[Show](Cat{n: "t", lives: 2}))  // cat:t|cat:t
+
+    // 10. the value still prints through its own class
+    println(s)                                  // Cat{n: "tom", lives: 1}
+}

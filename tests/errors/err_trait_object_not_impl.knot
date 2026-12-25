@@ -1,0 +1,14 @@
+public trait Show { func show() string }
+public trait Named { func name() string }
+
+public class Dog { public n string }
+public class Rock { public weight int64 }
+
+impl Show for Dog { func show() string { return this.n } }
+impl Named for Dog { func name() string { return this.n } }
+
+public func main() {
+    // Rock does not implement Show, so it cannot be seen through the trait
+    var s Show = Rock{weight: 1}
+    println(s.show())
+}

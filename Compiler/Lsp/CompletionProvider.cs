@@ -290,6 +290,17 @@ public static class CompletionProvider {
             return;
         }
 
+        // a trait-typed receiver exposes the trait's methods and nothing else: the class behind it
+        // is only known at run time (T3)
+        if (receiver.IsTrait && receiver.TraitName != null &&
+            result.Traits.TryGetValue(receiver.TraitName, out var trait)) {
+            foreach (var method in trait.Methods) {
+                items.Add(Item(method.Name, KindMethod,
+                    $"{method.Name}({string.Join(", ", method.ParamTypes.Select(p => p.Display))}) : {method.ReturnType.Display}"));
+            }
+            return;
+        }
+
         if (receiver.IsNullableType) {
             items.Add(Item("HasValue", KindField, "bool"));
             items.Add(Item("Value", KindField, receiver.Underlying!.Display));

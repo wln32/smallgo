@@ -1,0 +1,12 @@
+public trait Show { func show() string }
+
+public class Dog { public n string }
+impl Show for Dog { func show() string { return this.n } }
+public func (d Dog) bark() string { return "woof" }
+
+public func main() {
+    var s Show = Dog{n: "rex"}
+    println(s.show())
+    // 'bark' is a method of Dog, but not part of what Show promises
+    println(s.bark())
+}

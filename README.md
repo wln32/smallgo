@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 116 个编译器用例
+.\tests\run-tests.ps1                      # 122 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
@@ -902,7 +902,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 80 个错误/诊断用例（共 116 个用例）。
+以及 86 个错误/诊断用例（共 122 个用例）。
 
 ---
 
@@ -1041,8 +1041,32 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
   trait 门，否则还是 `T: numeric?` 那种 lisp 谓词）。实现里的 `this` 是隐式接收者（和访问器同一机制），
   impl 方法进 `ClassInfo.Methods`，所以解释器一行没改。只有 class 能 impl，一个类一个 trait 只 impl 一次。
   反射：`(traits)`、`(traits "Square")`、`(implements? "Rect" "Shape")`、`(trait-methods "Shape")`。
-- **T3 待做**：动态分派（`Shape` 当变量/参数/容器元素类型，运行期按实际类型找方法）；
-  **T4 待做**：泛型 impl（`impl[T] Show for Box[T]`）。
+- **T3 ✅ 动态分派**：trait 现在**也是类型**——变量/参数/返回值/属性/容器元素都能写 `Show`，
+  哪个实现跑由值的**实际类**在运行期决定：
+
+  ```knot
+  var s Show = Dog{n: "fido"}                 // 类 → trait 的隐式转换（编译期查 impl）
+  var zoo List[Show] = List[Show]{Dog{n: "a"}, Cat{n: "b"}}   // 异构容器
+  func describe(s Show) string { return s.show() }
+  func makeAnimal(k: int64) Show { … }        // trait 当返回值
+  println(s?.show())                          // 有 nil 语义：零值是 nil，'?.' / '==' 都能用
+  println(s == d)                             // trait 值和它背后那个类对象是同一个引用
+  println(twice[Show](s))                     // trait 还能当类型实参
+  ```
+
+  **解释器一行没改**：调用路径本来就是 `obj.Class.Methods[name]`，也就是按运行期类找方法，
+  vtable 不需要。检查器侧的四件事：`Types.cs` 加 `TypeKind.Trait`（复用 `ClassName` 存 trait 名，
+  `IsReference` 也包含它，于是 nil / `?.` / `Nullable[T]` 拒绝都自然成立）；`ResolveType` 认得
+  trait 名（含 `shapes.Show` 这种跨包限定名 + private 检查）；`Pin` 里加"类 → 实现的 trait"这条
+  隐式转换（不满足时报 `class 'Rock' does not implement trait 'Show'`）；`CheckMethodCall` /
+  `CheckSelector` 在 receiver 是 trait 时按 **trait 的方法表**解析（所以只有 trait 承诺过的方法
+  可见：`s.bark()` 报 `trait 'Show' has no method 'bark'`，`s.n` 报 `has no property`）。
+
+  连带改的：trait 的**名字要早于 class 收集**（`CollectTraitNames` + `CollectTraits` 两遍，
+  否则 `public pet Show` 这种属性类型会因为 trait 还没登记而报"未知类型"）；LSP 里 hover trait 名
+  显示 `Show : Show`、trait 类型变量 `s : Show`、F12 落到 trait 声明、`s.` 只补全 trait 的方法。
+- **T4 待做**：泛型 impl（`impl[T] Show for Box[T]`）；**T5 待做**：supertrait、关联类型、
+  trait 要求属性/索引器。
 
 其它待办（按价值排序）：
 

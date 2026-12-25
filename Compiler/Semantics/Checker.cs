@@ -193,8 +193,9 @@ public sealed class Checker {
     }
 
     private void Run() {
+        CollectTraitNames();   // names first: a class property can be typed with a trait
         CollectClasses();
-        CollectTraits();
+        CollectTraits();       // ...then the signatures, which may mention classes
         CollectFunctions();
         RegisterImpls();
         RegisterGlobals();
@@ -210,7 +211,13 @@ public sealed class Checker {
     /// methods an impl writes become ordinary methods of the class, and the trait's defaults are
     /// copied in for whichever methods the impl left out.
     /// </summary>
-    private void CollectTraits() {
+    /// <summary>
+    /// Traits are collected in two passes. The names first, before the classes: a class property
+    /// may be typed with a trait (<c>public pet Show</c>), and property types are resolved while
+    /// the classes are collected. The method signatures come afterwards, when the classes they
+    /// mention exist.
+    /// </summary>
+    private void CollectTraitNames() {
         foreach (var file in _files) {
             _currentFile = file.Path;
             _currentPackage = file.Package;
@@ -221,13 +228,34 @@ public sealed class Checker {
                     Error(trait.NamePos, $"trait '{trait.Name}' is already declared at {_result.Traits[name].Pos}");
                     continue;
                 }
-                if (_result.Classes.ContainsKey(name)) {
-                    Error(trait.NamePos, $"'{trait.Name}' is already declared as a class");
-                    continue;
-                }
                 var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
                 info.Symbol = DeclareSymbol(trait.Name, SymbolKind.Trait,
                     trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos, SgType.Error, trait.IsPublic, null, trait.End);
+                _result.Traits[name] = info;
+            }
+        }
+    }
+
+    /// <summary>The method signatures of every trait, once the classes exist to resolve them.</summary>
+    private void CollectTraits() {
+        foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
+            foreach (var decl in file.Program.Decls) {
+                if (decl is not TraitDecl trait) continue;
+                string name = Qualified(trait.Name, trait.File);
+                if (!_result.Traits.TryGetValue(name, out var info)) continue;
+                // a second trait of the same name was already reported: only the first one gets
+                // its signatures resolved (and its symbol owns the name)
+                if (info.Pos.File != trait.Pos.File || info.Pos.Offset != trait.Pos.Offset) continue;
+                if (_result.Classes.TryGetValue(name, out var clash)) {
+                    // the class owns the name: this trait is not a type anybody can name
+                    Error(trait.NamePos, $"'{trait.Name}' is already declared as a class");
+                    _result.Traits.Remove(name);
+                    continue;
+                }
+                // the trait is a type: hover on its name should say so, not "<error>"
+                if (info.Symbol != null) info.Symbol.Type = SgType.Trait(name);
                 foreach (var method in trait.Methods) {
                     var paramTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray();
                     var minfo = new TraitMethodInfo(method.Name, method, method.Pos) {
@@ -244,7 +272,6 @@ public sealed class Checker {
                     info.Methods.Add(minfo);
                     info.MethodByName[method.Name] = minfo;
                 }
-                _result.Traits[name] = info;
             }
         }
     }
@@ -577,7 +604,21 @@ public sealed class Checker {
             return SgType.Class(storedName);
         }
 
-        Error(type.Pos, $"unknown type '{type}' (Knot has int64, float64, bool, string, List[T], Map[K, V] and classes)");
+        // a trait used as a type: 'var s Show = …' holds any class that implements it, and a call
+        // through it is dispatched on the value's own class at run time (T3)
+        if (_result.Traits.TryGetValue(storedName, out var namedTrait)) {
+            UseSymbol(simpleName, type.Pos, namedTrait.Symbol);
+            if (type.Args.Count > 0) {
+                Error(type.Pos, $"trait '{simpleName}' takes no type arguments");
+                return SgType.Error;
+            }
+            if (!Visible(namedTrait.IsPublic, namedTrait.File)) {
+                Error(type.Pos, $"trait '{simpleName}' is private to package '{PackageOf(namedTrait.File)}' (declared in {namedTrait.File})");
+            }
+            return SgType.Trait(storedName);
+        }
+
+        Error(type.Pos, $"unknown type '{type}' (Knot has int64, float64, bool, string, List[T], Map[K, V], classes and traits)");
         return SgType.Error;
     }
 
@@ -653,7 +694,21 @@ public sealed class Checker {
 
     /// <summary>True when the type implements the trait (impls exist for classes only).</summary>
     private bool SatisfiesTrait(SgType type, TraitInfo trait) =>
-        type.IsClass && _result.Classes.TryGetValue(type.ClassName!, out var cls) && cls.ImplOf(trait.Name) != null;
+        ImplementsTrait(type, trait.Name);
+
+    /// <summary>
+    /// True when <paramref name="type"/> may stand in for the trait: a class that implements it,
+    /// or the trait itself (a <c>Show</c> value is already known to implement <c>Show</c>, so
+    /// <c>f[Show](s)</c> is fine).
+    /// </summary>
+    private bool ImplementsTrait(SgType type, string traitName) {
+        if (type.IsTrait) return type.TraitName == traitName;
+        return ImplementsTrait(type.ClassName ?? "", traitName);
+    }
+
+    /// <summary>True when the named class has an impl of the named trait.</summary>
+    private bool ImplementsTrait(string className, string traitName) =>
+        _result.Classes.TryGetValue(className, out var cls) && cls.ImplOf(traitName) != null;
 
     // ------------------------------------------------------------ instantiation
 
@@ -1989,7 +2044,7 @@ public sealed class Checker {
         return false;
     }
 
-    private static bool UnifyEquality(SgType a, SgType b, out SgType pa, out SgType pb) {
+    private bool UnifyEquality(SgType a, SgType b, out SgType pa, out SgType pb) {
         pa = SgType.Error;
         pb = SgType.Error;
         if (a.IsNumeric && b.IsNumeric) {
@@ -2025,6 +2080,18 @@ public sealed class Checker {
         }
         // classes, lists and maps are compared by reference identity (same type required)
         if (a.IsReference && b.IsReference && a.SameAs(b)) {
+            pa = a;
+            pb = b;
+            return true;
+        }
+        // a trait value and a class that implements it are the same reference seen twice, so
+        // 'pet == thatDog' is as meaningful as 'pet == nil'
+        if (a.IsTrait && b.IsClass && ImplementsTrait(b.ClassName!, a.TraitName!)) {
+            pa = a;
+            pb = b;
+            return true;
+        }
+        if (b.IsTrait && a.IsClass && ImplementsTrait(a.ClassName!, b.TraitName!)) {
             pa = a;
             pb = b;
             return true;
@@ -2247,6 +2314,23 @@ public sealed class Checker {
             Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
             return SgType.Error;
         }
+        // a call through a trait-typed value: the signature is the trait's, the implementation is
+        // whatever class the value turns out to be at run time (dynamic dispatch)
+        if (targetType.IsTrait) {
+            var trait = _result.Traits[targetType.TraitName!];
+            if (!trait.MethodByName.TryGetValue(sel.Name, out var signature)) {
+                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, null);
+                Error(sel.Pos, $"trait '{trait.Name}' has no method '{sel.Name}'");
+                return SgType.Error;
+            }
+            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, signature.Symbol);
+            CheckArguments(c, $"{trait.Name}.{sel.Name}", signature.ParamTypes);
+            if (sel.IsNullSafe || targetNullable) {
+                MarkNullable(c);
+                return Lifted(signature.ReturnType);
+            }
+            return signature.ReturnType;
+        }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no method '{sel.Name}'");
             return SgType.Error;
@@ -2420,6 +2504,19 @@ public sealed class Checker {
 
         if (sel.IsNullSafe && !targetType.IsReference) {
             Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
+            return SgType.Error;
+        }
+        // a trait value exposes only the trait's methods: the properties of a class are not part
+        // of the promise the trait makes, so there is nothing to look up here
+        if (targetType.IsTrait) {
+            var trait = _result.Traits[targetType.TraitName!];
+            if (trait.MethodByName.TryGetValue(sel.Name, out var signature)) {
+                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, signature.Symbol);
+                Error(sel.Pos, $"method '{sel.Name}' of trait '{trait.Name}' must be called: '{sel.Name}(...)'");
+                return SgType.Error;
+            }
+            Error(sel.Pos, $"trait '{trait.Name}' has no property '{sel.Name}' " +
+                           $"(a {trait.Name} value only exposes the trait's methods)");
             return SgType.Error;
         }
         if (!targetType.IsClass) {
@@ -2683,6 +2780,16 @@ public sealed class Checker {
         if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
         if (t.SameAs(target)) return;
         if (t.Kind == TypeKind.Nil && (target.IsReference || target.IsNullableType)) return;
+
+        // a class value is usable where a trait type is expected when the class implements it:
+        // 'var s Show = Dog{…}'. Which class it really is only matters at run time, where a call
+        // through the trait is dispatched on the value's own class (T3, dynamic dispatch).
+        if (target.IsTrait && t.IsClass) {
+            if (ImplementsTrait(t.ClassName!, target.TraitName!)) return;
+            Error(usePos, $"cannot use {t.Display} as {target.Display} in {context}: " +
+                          $"class '{t.Display}' does not implement trait '{target.TraitName}'");
+            return;
+        }
 
         // T is implicitly convertible to Nullable[T] (C# implicit lifting)
         if (target.IsNullableType && !t.IsUntyped && t.SameAs(target.Underlying!)) return;
