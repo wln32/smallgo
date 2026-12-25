@@ -108,6 +108,12 @@ public sealed class LspServer {
             case "textDocument/foldingRange":
                 HandleFoldingRange(id, parameters);
                 break;
+            case "textDocument/semanticTokens/full":
+                HandleSemanticTokens(id, parameters);
+                break;
+            case "textDocument/codeAction":
+                HandleCodeAction(id, parameters);
+                break;
             case "textDocument/documentSymbol":
                 HandleDocumentSymbol(id, parameters);
                 break;
@@ -146,6 +152,13 @@ public sealed class LspServer {
             ["referencesProvider"] = true,
             ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
             ["foldingRangeProvider"] = true,
+            ["semanticTokensProvider"] = new JsonObject {
+                ["legend"] = SemanticTokensProvider.Legend(),
+                ["full"] = true,
+            },
+            ["codeActionProvider"] = new JsonObject {
+                ["codeActionKinds"] = new JsonArray { "quickfix" },
+            },
         };
         _connection.Respond(id, new JsonObject {
             ["capabilities"] = capabilities,
@@ -444,6 +457,39 @@ public sealed class LspServer {
         }
         // fold the text the editor shows, not the AST: a half-typed file still folds
         _connection.Respond(id, FoldingRangeProvider.Build(parsed.Source));
+    }
+
+    private void HandleSemanticTokens(JsonNode? id, JsonNode? parameters) {
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        if (parsed == null || _compilation == null) {
+            _connection.Respond(id, new JsonObject { ["data"] = new JsonArray() });
+            return;
+        }
+        _connection.Respond(id, SemanticTokensProvider.Build(_compilation, parsed.Path, parsed.Source));
+    }
+
+    private void HandleCodeAction(JsonNode? id, JsonNode? parameters) {
+        // a code action request carries a range, not a position; the fixes are per line, so the
+        // start of the range is what the cursor is on
+        var document = LspJson.Obj(parameters, "textDocument");
+        string? uri = LspJson.Str(document, "uri");
+        string? path = uri == null ? null : LspJson.ToPath(uri);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        if (parsed == null || _compilation == null) {
+            _connection.Respond(id, new JsonArray());
+            return;
+        }
+
+        var start = LspJson.Obj(LspJson.Obj(parameters, "range"), "start");
+        int line = LspJson.Int(start, "line") ?? 0;
+        int character = LspJson.Int(start, "character") ?? 0;
+        var pos = new LineIndex(parsed.Source).ToSourcePos(AbsolutePath(parsed.Path), line, character);
+
+        var actions = CodeActionProvider.Build(_compilation, parsed.Path, parsed.Source, pos, AbsolutePath, ToLspDiagnostic);
+        _connection.Respond(id, actions);
     }
 
     private void HandleDocumentSymbol(JsonNode? id, JsonNode? parameters) {

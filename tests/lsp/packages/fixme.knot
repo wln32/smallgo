@@ -1,0 +1,11 @@
+package main
+
+import "lpkg/shapes"
+
+// The editor offers fixes for the two errors below: "Make 'hidden' public" (line 5) and
+// "Import package \"lpkg/colours\"" (line 6). This file must not declare main() again.
+func fixme() int64 {
+    println(shapes.hidden())
+    println(colours.Red())
+    return 1
+}

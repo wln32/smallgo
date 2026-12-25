@@ -1,0 +1,7 @@
+package shapes
+
+// Private helper used by the code action fixture: main.knot calls it across the package
+// boundary, so the editor offers "Make 'hidden' public".
+func hidden() int64 {
+    return 7
+}

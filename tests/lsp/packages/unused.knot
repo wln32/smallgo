@@ -1,0 +1,7 @@
+package main
+
+import "lpkg/colours"
+
+public func helper() int64 {
+    return 1
+}

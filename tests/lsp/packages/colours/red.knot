@@ -1,0 +1,5 @@
+package colours
+
+public func Red() int64 {
+    return 1
+}

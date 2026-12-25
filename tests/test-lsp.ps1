@@ -87,6 +87,26 @@ $session += Frame ('{"jsonrpc":"2.0","id":23,"method":"textDocument/definition",
 $session += Frame ('{"jsonrpc":"2.0","id":24,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":2,"character":10}}}')
 # completion inside the import path string offers the module's packages
 $session += Frame ('{"jsonrpc":"2.0","id":25,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":2,"character":8}}}')
+# semantic tokens for the same file
+$session += Frame ('{"jsonrpc":"2.0","id":26,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"' + $packageUri + '"}}}')
+
+# ---- quick fixes: a file with a private call and an unqualified package, plus an unused import
+$fixmeFile = Join-Path $packageDir 'fixme.knot'
+$fixmeUri = 'file:///' + ((Resolve-Path $fixmeFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $fixmeFile).Path.Substring(2).Replace('\', '/'))
+$fixmeText = ([System.IO.File]::ReadAllText($fixmeFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$unusedFile = Join-Path $packageDir 'unused.knot'
+$unusedUri = 'file:///' + ((Resolve-Path $unusedFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $unusedFile).Path.Substring(2).Replace('\', '/'))
+$unusedText = ([System.IO.File]::ReadAllText($unusedFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$extraUri = ([System.Uri](Resolve-Path (Join-Path $packageDir 'shapes\extra.knot')).Path).AbsoluteUri
+$fixmeServerUri = ([System.Uri](Resolve-Path $fixmeFile).Path).AbsoluteUri
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $fixmeUri + '","languageId":"knot","version":1,"text":"' + $fixmeText + '"}}}')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $unusedUri + '","languageId":"knot","version":1,"text":"' + $unusedText + '"}}}')
+# line 7: println(shapes.hidden()) — private, so "Make 'hidden' public" is offered
+$session += Frame ('{"jsonrpc":"2.0","id":30,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"' + $fixmeUri + '"},"range":{"start":{"line":7,"character":19},"end":{"line":7,"character":25}},"context":{"diagnostics":[]}}}')
+# line 8: println(colours.Red()) — no such import yet, so "Import package \"lpkg/colours\"" is offered
+$session += Frame ('{"jsonrpc":"2.0","id":31,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"' + $fixmeUri + '"},"range":{"start":{"line":8,"character":12},"end":{"line":8,"character":19}},"context":{"diagnostics":[]}}}')
+# line 2 of unused.knot: the import is never used, so "Remove unused import colours" is offered
+$session += Frame ('{"jsonrpc":"2.0","id":32,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"' + $unusedUri + '"},"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":8}},"context":{"diagnostics":[]}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -139,6 +159,9 @@ Check ($null -ne $initialize.result.capabilities.completionProvider) "capabiliti
 Check ($initialize.result.capabilities.referencesProvider -eq $true) "capabilities: referencesProvider"
 Check ($initialize.result.capabilities.renameProvider.prepareProvider -eq $true) "capabilities: renameProvider with prepareProvider"
 Check ($initialize.result.capabilities.foldingRangeProvider -eq $true) "capabilities: foldingRangeProvider"
+Check ($initialize.result.capabilities.semanticTokensProvider.full -eq $true) "capabilities: semanticTokensProvider (full)"
+Check (@($initialize.result.capabilities.semanticTokensProvider.legend.tokenTypes).Count -ge 7) "capabilities: semantic token legend"
+Check ($initialize.result.capabilities.codeActionProvider.codeActionKinds -contains 'quickfix') "capabilities: codeActionProvider (quickfix)"
 
 $published = @($messages | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' })
 Check ($published.Count -ge 1) "publishDiagnostics sent after didOpen"
@@ -246,7 +269,7 @@ Check ($packageHover.result.contents.value -like '*package shapes*') "hover on a
 Check ($packageHover.result.contents.value -like '*lpkg/shapes*') "hover on a package name shows its import path"
 
 $packageClause = $messages | Where-Object { $_.id -eq 23 } | Select-Object -First 1
-Check ($packageClause.result.uri -eq $shapesUri) "definition on a package name opens the package"
+Check ($packageClause.result.uri -like '*/packages/shapes/*') "definition on a package name opens the package"
 Check ($packageClause.result.range.start.line -eq 0) "definition on a package name lands on its package clause"
 
 $importHover = $messages | Where-Object { $_.id -eq 24 } | Select-Object -First 1
@@ -256,6 +279,54 @@ $importCompletion = $messages | Where-Object { $_.id -eq 25 } | Select-Object -F
 $importLabels = @($importCompletion.result.items | ForEach-Object { $_.label })
 Check ($importLabels -contains 'lpkg/shapes') "completion inside an import path offers the package"
 Check ($importLabels -contains 'lpkg') "completion inside an import path offers the module's own package"
+
+# semantic tokens: decode the delta-encoded stream from packages/main.knot
+$tokenResponse = $messages | Where-Object { $_.id -eq 26 } | Select-Object -First 1
+$tokenData = @($tokenResponse.result.data)
+Check (($tokenData.Count % 5) -eq 0 -and $tokenData.Count -gt 0) "semanticTokens answered with a well formed stream"
+$tokens = @()
+$tokenLine = 0
+$tokenChar = 0
+for ($i = 0; $i -lt $tokenData.Count; $i += 5) {
+    $deltaLine = $tokenData[$i]
+    $deltaChar = $tokenData[$i + 1]
+    if ($deltaLine -gt 0) { $tokenLine += $deltaLine; $tokenChar = $deltaChar } else { $tokenChar += $deltaChar }
+    $tokens += [pscustomobject]@{
+        Line = $tokenLine; Char = $tokenChar; Length = $tokenData[$i + 2]
+        Type = $tokenData[$i + 3]; Modifiers = $tokenData[$i + 4]
+    }
+}
+# legend: 0 namespace, 1 class, 2 method, 3 property, 4 function, 5 variable, 6 typeParameter
+Check (@($tokens | Where-Object { $_.Line -eq 5 -and $_.Char -eq 9 -and $_.Type -eq 0 }).Count -eq 1) "semanticTokens marks the package qualifier as a namespace"
+Check (@($tokens | Where-Object { $_.Type -eq 0 -and $_.Line -eq 2 }).Count -eq 1) "semanticTokens marks the import path as a namespace"
+Check (@($tokens | Where-Object { $_.Line -eq 5 -and $_.Char -eq 16 -and $_.Type -eq 1 }).Count -eq 1) "semanticTokens marks shapes.Point as a class"
+Check (@($tokens | Where-Object { $_.Type -eq 2 }).Count -ge 1) "semanticTokens marks method names"
+Check (@($tokens | Where-Object { $_.Type -eq 5 -and ($_.Modifiers -band 4) -ne 0 }).Count -ge 1) "semanticTokens marks the constant as readonly"
+
+# quick fixes
+$publicFix = $messages | Where-Object { $_.id -eq 30 } | Select-Object -First 1
+$publicActions = @($publicFix.result)
+Check ($publicActions.Count -ge 1) "codeAction offers a fix for a private call"
+$makePublic = $publicActions | Where-Object { $_.title -like '*Make*public*' } | Select-Object -First 1
+Check ($null -ne $makePublic) "the fix is 'Make hidden public'"
+Check ($makePublic.kind -eq 'quickfix') "the fix is a quickfix"
+$publicEdit = $makePublic.edit.changes.PSObject.Properties | Select-Object -First 1
+Check ($publicEdit.Name -eq $extraUri) "the fix edits the file that declares the private function"
+Check (@($publicEdit.Value)[0].newText -eq 'public ') "the fix inserts 'public' before the declaration"
+
+$importFix = $messages | Where-Object { $_.id -eq 31 } | Select-Object -First 1
+$importActions = @($importFix.result | Where-Object { $_.title -like '*Import package*' })
+Check ($importActions.Count -eq 1) "codeAction offers to import the missing package"
+Check ($importActions[0].title -like '*lpkg/colours*') "the offered import path is the module path of that package"
+$importEdit = $importActions[0].edit.changes.PSObject.Properties | Select-Object -First 1
+Check ($importEdit.Name -eq $fixmeServerUri) "the import is inserted into the file being edited"
+Check (@($importEdit.Value)[0].newText -like '*import "lpkg/colours"*') "the fix inserts an import line"
+
+$unusedFix = $messages | Where-Object { $_.id -eq 32 } | Select-Object -First 1
+$unusedActions = @($unusedFix.result)
+Check (@($unusedActions | Where-Object { $_.title -like '*Remove unused import colours*' }).Count -eq 1) "codeAction offers to remove an unused import"
+$removeEdit = ($unusedActions | Where-Object { $_.title -like '*Remove unused import*' } | Select-Object -First 1).edit.changes.PSObject.Properties | Select-Object -First 1
+Check (@($removeEdit.Value)[0].newText -eq '') "removing the import deletes the line"
 
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"

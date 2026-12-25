@@ -226,6 +226,16 @@ function toUri(uriString) {
     return parsed.scheme === 'file' ? vscode.Uri.file(parsed.fsPath) : parsed;
 }
 
+/** A `{ changes: { uri: [edit] } }` workspace edit as a VS Code WorkspaceEdit. */
+function toWorkspaceEdit(edit) {
+    const workspaceEdit = new vscode.WorkspaceEdit();
+    const changes = edit && edit.changes ? edit.changes : {};
+    for (const [uri, edits] of Object.entries(changes)) {
+        for (const one of edits) workspaceEdit.replace(toUri(uri), toRange(one.range), one.newText);
+    }
+    return workspaceEdit;
+}
+
 function activate(context) {
     outputChannel = vscode.window.createOutputChannel('Knot');
     diagnostics = vscode.languages.createDiagnosticCollection('knot');
@@ -366,11 +376,7 @@ function activate(context) {
                     if (error && error.message) vscode.window.showErrorMessage(`Knot: ${error.message}`);
                     return null;
                 }
-                const edit = new vscode.WorkspaceEdit();
-                for (const [uri, edits] of Object.entries(result.changes)) {
-                    for (const one of edits) edit.replace(toUri(uri), toRange(one.range), one.newText);
-                }
-                return edit;
+                return toWorkspaceEdit(result);
             },
         }));
 
@@ -387,6 +393,43 @@ function activate(context) {
                     range.kind === 'comment' ? vscode.FoldingRangeKind.Comment : vscode.FoldingRangeKind.Region));
             },
         }));
+
+        // semantic highlighting: the server sends the token stream from its symbol table, the
+        // legend below is the same table in the same order (see SemanticTokensProvider)
+        const tokenTypes = ['namespace', 'class', 'method', 'property', 'function', 'variable', 'typeParameter'];
+        const tokenModifiers = ['declaration', 'definition', 'readonly'];
+        const legend = new vscode.SemanticTokensLegend(tokenTypes, tokenModifiers);
+
+        context.subscriptions.push(vscode.languages.registerDocumentSemanticTokensProvider('knot', {
+            async provideDocumentSemanticTokens(document) {
+                if (!server) return new vscode.SemanticTokens(new Uint32Array());
+                const result = await server.request('textDocument/semanticTokens/full', {
+                    textDocument: { uri: document.uri.toString() },
+                });
+                const data = result && Array.isArray(result.data) ? result.data : [];
+                return new vscode.SemanticTokens(new Uint32Array(data));
+            },
+        }, legend));
+
+        context.subscriptions.push(vscode.languages.registerCodeActionsProvider('knot', {
+            async provideCodeActions(document, range) {
+                if (!server) return [];
+                const result = await server.request('textDocument/codeAction', {
+                    textDocument: { uri: document.uri.toString() },
+                    range: {
+                        start: { line: range.start.line, character: range.start.character },
+                        end: { line: range.end.line, character: range.end.character },
+                    },
+                    context: { diagnostics: [] },
+                });
+                if (!Array.isArray(result)) return [];
+                return result.map((action) => {
+                    const fix = new vscode.CodeAction(action.title, vscode.CodeActionKind.QuickFix);
+                    fix.edit = toWorkspaceEdit(action.edit);
+                    return fix;
+                });
+            },
+        }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }));
 
         context.subscriptions.push(vscode.commands.registerCommand('knot.restart', () => {
             if (server) server.stop();
