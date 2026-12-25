@@ -54,6 +54,9 @@ public sealed class DocumentStore {
         _open[Path.GetFullPath(path)] = text;
     }
 
+    /// <summary>True when the server holds a buffer for this file (it was opened in the editor).</summary>
+    public bool IsOpen(string path) => _open.ContainsKey(Path.GetFullPath(path));
+
     public void Close(string path) {
         _open.Remove(Path.GetFullPath(path));
         RebuildOrder();

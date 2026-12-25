@@ -108,6 +108,10 @@ $session += Frame ('{"jsonrpc":"2.0","id":31,"method":"textDocument/codeAction",
 # line 2 of unused.knot: the import is never used, so "Remove unused import colours" is offered
 $session += Frame ('{"jsonrpc":"2.0","id":32,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"' + $unusedUri + '"},"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":8}},"context":{"diagnostics":[]}}}')
 
+# switching tabs sends nothing: a request on a file that is open but no longer the active one
+# must still be answered (the server moves the program to it)
+$session += Frame ('{"jsonrpc":"2.0","id":40,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":4}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -332,6 +336,11 @@ $unusedActions = @($unusedFix.result)
 Check (@($unusedActions | Where-Object { $_.title -like '*Remove unused import colours*' }).Count -eq 1) "codeAction offers to remove an unused import"
 $removeEdit = ($unusedActions | Where-Object { $_.title -like '*Remove unused import*' } | Select-Object -First 1).edit.changes.PSObject.Properties | Select-Object -First 1
 Check (@($removeEdit.Value)[0].newText -eq '') "removing the import deletes the line"
+
+# the request above came after the packages fixture took over as the active document
+$backHover = $messages | Where-Object { $_.id -eq 40 } | Select-Object -First 1
+Check ($null -ne $backHover.result) "a request on another open file is answered after switching tabs"
+Check ($backHover.result.contents.value -like '*Point*') "the answer comes from that file's own program"
 
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"

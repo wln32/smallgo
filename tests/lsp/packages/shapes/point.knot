@@ -1,7 +1,7 @@
 package shapes
 
 public class Point {
-    public x int64
+    public x int64 {get;set;}
     public y int64
 }
 

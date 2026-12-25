@@ -765,7 +765,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，94 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，96 条断言
 ```
 
 **支持的能力（Stage 1 + Stage 2 + 包与编辑器体验）**：

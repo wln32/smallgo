@@ -309,6 +309,26 @@ public sealed class LspServer {
 
     // --------------------------------------------------------------- queries
 
+    /// <summary>
+    /// Makes sure a request's file is part of the current program. The editor never says which tab
+    /// the user switched to (and switching tabs sends nothing at all), so the document a request is
+    /// about becomes the active one and the program is rebuilt around it — otherwise hovering a
+    /// second package would answer "not part of the current program".
+    /// </summary>
+    private bool EnsureCompiled(string? path) {
+        if (path == null) return false;
+        if (InProgram(path)) return true;
+        if (!_documents.IsOpen(path)) return false;        // not a buffer: nothing we can compile for
+        if (_activePath == path) return false;             // already tried this one
+        _activePath = path;
+        Log($"switching the program to {path}");
+        Recompile();
+        return InProgram(path);
+    }
+
+    private bool InProgram(string path) =>
+        _compilation != null && _compilation.Parsed.Any(f => AbsolutePath(f.Path) == path);
+
     /// <summary>Resolves a request's (path, position) into a source position of the current compile.</summary>
     private (string? Path, SourcePos Pos) ResolvePosition(JsonNode? parameters) {
         var document = LspJson.Obj(parameters, "textDocument");
@@ -321,6 +341,7 @@ public sealed class LspServer {
         int character = LspJson.Int(position, "character") ?? 0;
 
         // use the text that was actually compiled: it may be an open buffer, not the file on disk
+        EnsureCompiled(path);
         var parsed = _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
         if (parsed == null) {
             Log($"{path} is not part of the current program ({_compilation?.Parsed.Count ?? 0} file(s))");
@@ -446,11 +467,22 @@ public sealed class LspServer {
         _connection.Respond(id, edit);
     }
 
-    private void HandleFoldingRange(JsonNode? id, JsonNode? parameters) {
+    /// <summary>
+    /// The compiled document a document-level request is about. It also makes that document the
+    /// active one (see <see cref="EnsureCompiled"/>), so a request on a tab the editor never told
+    /// us about still finds its program.
+    /// </summary>
+    private (string? Path, Knot.Syntax.ParsedFile? Parsed) DocumentOf(JsonNode? parameters) {
         var document = LspJson.Obj(parameters, "textDocument");
         string? uri = LspJson.Str(document, "uri");
         string? path = uri == null ? null : LspJson.ToPath(uri);
-        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        if (path == null) return (null, null);
+        EnsureCompiled(path);
+        return (path, _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path));
+    }
+
+    private void HandleFoldingRange(JsonNode? id, JsonNode? parameters) {
+        var (_, parsed) = DocumentOf(parameters);
         if (parsed == null) {
             _connection.Respond(id, new JsonArray());
             return;
@@ -460,10 +492,7 @@ public sealed class LspServer {
     }
 
     private void HandleSemanticTokens(JsonNode? id, JsonNode? parameters) {
-        var document = LspJson.Obj(parameters, "textDocument");
-        string? uri = LspJson.Str(document, "uri");
-        string? path = uri == null ? null : LspJson.ToPath(uri);
-        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        var (_, parsed) = DocumentOf(parameters);
         if (parsed == null || _compilation == null) {
             _connection.Respond(id, new JsonObject { ["data"] = new JsonArray() });
             return;
@@ -474,10 +503,7 @@ public sealed class LspServer {
     private void HandleCodeAction(JsonNode? id, JsonNode? parameters) {
         // a code action request carries a range, not a position; the fixes are per line, so the
         // start of the range is what the cursor is on
-        var document = LspJson.Obj(parameters, "textDocument");
-        string? uri = LspJson.Str(document, "uri");
-        string? path = uri == null ? null : LspJson.ToPath(uri);
-        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        var (_, parsed) = DocumentOf(parameters);
         if (parsed == null || _compilation == null) {
             _connection.Respond(id, new JsonArray());
             return;
@@ -493,10 +519,8 @@ public sealed class LspServer {
     }
 
     private void HandleDocumentSymbol(JsonNode? id, JsonNode? parameters) {
-        var document = LspJson.Obj(parameters, "textDocument");
-        string? uri = LspJson.Str(document, "uri");
-        string? path = uri == null ? null : LspJson.ToPath(uri);
-        if (path == null || _compilation == null) {
+        var (path, parsed) = DocumentOf(parameters);
+        if (path == null || parsed == null || _compilation == null) {
             _connection.Respond(id, new JsonArray());
             return;
         }
