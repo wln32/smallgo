@@ -1,0 +1,13 @@
+module app
+packages (dependencies first):
+  app/shapes  package shapes  (1 file(s))
+    point.knot
+  app  package main  (1 file(s))  <- entry
+    main.knot
+    imports shapes = app/shapes
+7
+5
+100
+42
+3
+4

@@ -26,6 +26,39 @@ public sealed class Interpreter {
         _out = output;
     }
 
+    // --------------------------------------------------------------- packages
+
+    /// <summary>Package of the code being executed: names resolve relative to it.</summary>
+    private string _currentPackage = "";
+
+    private void Enter(string file) => _currentPackage = PackageOf(file);
+
+    private string PackageOf(string file) =>
+        _info.PackageOfFile.TryGetValue(file, out var package) ? package : "";
+
+    /// <summary>
+    /// The name a source-level identifier is stored under. Declarations of the entry package keep
+    /// their simple names (nothing can import it); the rest are qualified as 'package.Name'.
+    /// </summary>
+    private string MapName(string name) =>
+        _currentPackage.Length == 0 || _currentPackage == _info.EntryPackage
+            ? name
+            : _currentPackage + "." + name;
+
+    /// <summary>An identifier: a local (simple name), else a program-level name of this package.</summary>
+    private SgValue LookupIdent(string name, Env env, SourcePos pos) {
+        string mapped = MapName(name);
+        if (mapped != name && _root.TryGet(mapped, out var global)) return global;
+        if (env.TryGet(name, out var value)) return value;
+        throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+    }
+
+    private FuncInfo? LookupFunction(string name) {
+        string mapped = MapName(name);
+        if (mapped != name && _info.Functions.TryGetValue(mapped, out var qualified)) return qualified;
+        return _info.Functions.TryGetValue(name, out var fn) ? fn : null;
+    }
+
     private sealed class Env {
         private readonly Dictionary<string, SgValue> _vars = new();
         private readonly Env? _parent;
@@ -41,6 +74,14 @@ public sealed class Interpreter {
                 if (env._vars.TryGetValue(name, out var v)) return v;
             }
             throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+        }
+
+        public bool TryGet(string name, out SgValue value) {
+            for (var env = this; env != null; env = env._parent) {
+                if (env._vars.TryGetValue(name, out value!)) return true;
+            }
+            value = SgValue.Nil;
+            return false;
         }
 
         public void Set(string name, SgValue value, SourcePos pos) {
@@ -87,6 +128,7 @@ public sealed class Interpreter {
 
     private void InitializeGlobals() {
         foreach (var g in _info.GlobalOrder) {
+            Enter(g.File);
             SgValue value = g.Init != null ? Eval(g.Init, _root) : SgValue.Zero(g.Type);
             _root.Define(g.Name, value);
         }
@@ -348,7 +390,7 @@ public sealed class Interpreter {
             case NilLit: return SgValue.Nil;
             case ErrorExpr:
                 throw new SgRuntimeError(expr.Pos, "internal error: an expression failed to parse");
-            case IdentExpr id: return env.Get(id.Name, id.Pos);
+            case IdentExpr id: return LookupIdent(id.Name, env, id.Pos);
             case UnaryExpr u: return EvalUnary(u, env);
             case BinaryExpr b: return EvalBinary(b, env);
             case CallExpr c: return EvalCall(c, env);
@@ -456,6 +498,11 @@ public sealed class Interpreter {
     }
 
     private SgValue EvalSelector(SelectorExpr sel, Env env) {
+        // 'shapes.Limit': the package name is not a value, the checker recorded what it resolved to
+        if (_info.PackageRefs.TryGetValue(sel, out var packageGlobal)) {
+            return _root.Get(packageGlobal, sel.Pos);
+        }
+
         var target = Eval(sel.Target, env);
 
         // tuple element access: the checker recorded which element this selector means
@@ -494,8 +541,10 @@ public sealed class Interpreter {
     }
 
     private SgValue EvalClassLiteral(ClassLitExpr cl, Env env) {
-        if (!_info.Classes.TryGetValue(cl.ClassName, out var cls)) {
-            throw new SgRuntimeError(cl.Pos, $"internal error: unknown class '{cl.ClassName}'");
+        // the checker recorded which class the literal builds (its name may be package-qualified)
+        string className = _info.PackageRefs.TryGetValue(cl, out var resolved) ? resolved : MapName(cl.ClassName);
+        if (!_info.Classes.TryGetValue(className, out var cls)) {
+            throw new SgRuntimeError(cl.Pos, $"internal error: unknown class '{className}'");
         }
         var fields = new SgValue[cls.Fields.Count];
         for (int i = 0; i < fields.Length; i++) fields[i] = SgValue.Zero(cls.Fields[i].Type);
@@ -677,14 +726,15 @@ public sealed class Interpreter {
                 return Eval(call.Args[0], env);
             }
 
-            if (_info.Functions.TryGetValue(id.Name, out var fn)) {
-                return CallFunction(fn, EvalArgs(call.Args, env), call.Pos);
+            var direct = LookupFunction(id.Name);
+            if (direct != null) {
+                return CallFunction(direct, EvalArgs(call.Args, env), call.Pos);
             }
 
             // generic function call: the checker registered the monomorphized instance under
             // its instantiation name, e.g. "First[int64]"
             if (call.TypeArgs.Count > 0) {
-                string instanceName = id.Name + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
+                string instanceName = MapName(id.Name) + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
                 if (_info.Functions.TryGetValue(instanceName, out var instance)) {
                     return CallFunction(instance, EvalArgs(call.Args, env), call.Pos);
                 }
@@ -694,6 +744,14 @@ public sealed class Interpreter {
         }
 
         if (call.Callee is SelectorExpr sel) {
+            // 'shapes.Distance(a, b)': a function of an imported package
+            if (_info.PackageRefs.TryGetValue(call, out var packageFunction)) {
+                if (_info.Functions.TryGetValue(packageFunction, out var imported)) {
+                    return CallFunction(imported, EvalArgs(call.Args, env), call.Pos);
+                }
+                throw new SgRuntimeError(call.Pos, $"internal error: no function '{packageFunction}'");
+            }
+
             var target = Eval(sel.Target, env);
             if (target.Kind == SgKind.Nil) {
                 if (sel.IsNullSafe || _info.Nullable.Contains(call)) return SgValue.Nil;
@@ -737,6 +795,8 @@ public sealed class Interpreter {
         }
         _depth++;
         _frames.Add(fn.DisplayName);
+        string savedPackage = _currentPackage;
+        Enter(fn.File);
         try {
             ExecBlock(fn.Decl.Body, env);
             return SgValue.Nil;
@@ -745,6 +805,7 @@ public sealed class Interpreter {
         } finally {
             _frames.RemoveAt(_frames.Count - 1);
             _depth--;
+            _currentPackage = savedPackage;
         }
     }
 

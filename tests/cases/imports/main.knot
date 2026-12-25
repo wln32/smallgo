@@ -1,0 +1,23 @@
+// Importing another package: "app/shapes" is the module path plus the directory,
+// and code refers to its declarations through the package name (shapes.Point).
+package main
+
+import "app/shapes"
+
+public func main() {
+    p := shapes.Point{x: 3, y: 4}
+    q := shapes.Point{x: 1, y: 1}
+
+    // method on an imported class
+    println(p.Sum())
+    // function of the imported package
+    println(shapes.Distance(p, q))
+    // public constant of the imported package
+    println(shapes.Limit)
+    println(shapes.Mystery())
+
+    // the imported type in a declaration
+    var s shapes.Point = p
+    println(s.x)
+    println(s.y)
+}

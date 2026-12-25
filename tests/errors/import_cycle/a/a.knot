@@ -1,0 +1,7 @@
+package a
+
+import "app/b"
+
+public func A() int64 {
+    return b.B()
+}

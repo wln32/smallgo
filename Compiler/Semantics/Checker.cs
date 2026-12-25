@@ -26,6 +26,16 @@ public sealed class Checker {
 
     /// <summary>Package of every file in this compilation, keyed by path.</summary>
     private readonly Dictionary<string, string> _packageOf = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Package the program starts in: names there are stored unqualified.</summary>
+    private readonly string _entryPackage = "main";
+
+    /// <summary>Import bindings per file: the name a file writes → the package it names.</summary>
+    private readonly Dictionary<string, Dictionary<string, Knot.Modules.ResolvedImport>> _importsOf =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Every import of the program, for the unused-import warning at the end.</summary>
+    private readonly List<Knot.Modules.ResolvedImport> _allImports = new();
     private int _loopDepth;
 
     // ---- generics
@@ -51,11 +61,29 @@ public sealed class Checker {
     /// <summary>Runs comptime expansion on every monomorphized copy (Phase C).</summary>
     private readonly Knot.Comptime.ComptimeExpander? _expander;
 
-    private Checker(List<ParsedFile> files, DiagnosticBag diags, Knot.Comptime.ComptimeExpander? expander) {
+    private Checker(List<ParsedFile> files, DiagnosticBag diags, Knot.Comptime.ComptimeExpander? expander,
+        Knot.Modules.PackageGraph? graph) {
         _files = files;
         _diags = diags;
         _expander = expander;
         foreach (var file in files) _packageOf[file.Path] = file.Package;
+        _entryPackage = graph?.Entry?.Name ?? files.FirstOrDefault()?.Package ?? "main";
+        _result.EntryPackage = _entryPackage;
+        foreach (var (path, package) in _packageOf) _result.PackageOfFile[path] = package;
+
+        // import bindings are file-scoped: two files of one package may import differently
+        if (graph == null) return;
+        foreach (var package in graph.Order) {
+            foreach (var import in package.Imports) {
+                string file = graph.Display(import.File);
+                if (!_importsOf.TryGetValue(file, out var bindings)) {
+                    bindings = new Dictionary<string, Knot.Modules.ResolvedImport>(StringComparer.Ordinal);
+                    _importsOf[file] = bindings;
+                }
+                bindings[import.Binding] = import;
+                _allImports.Add(import);
+            }
+        }
     }
 
     /// <summary>
@@ -67,9 +95,43 @@ public sealed class Checker {
 
     private string PackageOf(string file) => _packageOf.TryGetValue(file, out var package) ? package : "";
 
+    /// <summary>
+    /// The name a declaration is stored under. The entry package keeps its names simple (nothing
+    /// can import it, so they cannot clash); every other package is qualified as
+    /// <c>package.Name</c>, which is also how the type system displays it.
+    /// </summary>
+    private string Qualified(string simpleName, string file) {
+        string package = PackageOf(file);
+        return package == _entryPackage || package.Length == 0 ? simpleName : package + "." + simpleName;
+    }
+
+    /// <summary>The stored name an unqualified reference in the file being checked means.</summary>
+    private string LocalRef(string simpleName) =>
+        _currentPackage == _entryPackage || _currentPackage.Length == 0 ? simpleName : _currentPackage + "." + simpleName;
+
+    /// <summary>The import a file bound to <paramref name="name"/>, if any.</summary>
+    private Knot.Modules.ResolvedImport? ImportBinding(string name) =>
+        _importsOf.TryGetValue(_currentFile, out var bindings) && bindings.TryGetValue(name, out var import)
+            ? import
+            : null;
+
+    /// <summary>
+    /// Turns <c>shapes.Point</c> into the name it is stored under. The qualifier must be an import
+    /// of the current file; returns null after reporting when it is not.
+    /// </summary>
+    private string? QualifiedFromImport(string qualifier, string member, SourcePos pos) {
+        var import = ImportBinding(qualifier);
+        if (import == null) {
+            Error(pos, $"undefined: {qualifier} (no package named '{qualifier}' is imported in this file)");
+            return null;
+        }
+        import.Used = true;
+        return (import.Target.Name ?? import.Target.DefaultName) + "." + member;
+    }
+
     public static CheckResult Check(List<ParsedFile> files, DiagnosticBag diags,
-        Knot.Comptime.ComptimeExpander? expander = null) {
-        var checker = new Checker(files, diags, expander);
+        Knot.Comptime.ComptimeExpander? expander = null, Knot.Modules.PackageGraph? graph = null) {
+        var checker = new Checker(files, diags, expander, graph);
         checker.Run();
         return checker._result;
     }
@@ -81,7 +143,17 @@ public sealed class Checker {
         CheckGlobalInitializers();
         CheckFunctionBodies();
         DrainPendingInstances();
+        ReportUnusedImports();
         SortOccurrences();
+    }
+
+    /// <summary>An import nobody referenced is worth a warning, never an error (user request).</summary>
+    private void ReportUnusedImports() {
+        foreach (var import in _allImports) {
+            if (import.Used) continue;
+            _diags.Warning(import.Decl.Pos.Line > 0 ? import.Decl.Pos : SourcePos.None,
+                $"imported package '{import.Binding}' is not used");
+        }
     }
 
     /// <summary>Checks the bodies of every instantiation that was requested while checking.</summary>
@@ -205,10 +277,26 @@ public sealed class Checker {
             }
         }
 
-        if (_genericClasses.TryGetValue(type.Name, out var generic)) {
-            UseSymbol(type.Name, type.Pos, _genericClassSymbols.TryGetValue(type.Name, out var gsym) ? gsym : null);
+        // 'shapes.Point': a type of an imported package, named through the package
+        string storedName = type.Name;
+        string simpleName = type.Name;
+        int dot = type.Name.IndexOf('.');
+        if (dot > 0) {
+            string? qualified = QualifiedFromImport(type.Name.Substring(0, dot), type.Name.Substring(dot + 1), type.Pos);
+            if (qualified == null) return SgType.Error;
+            storedName = qualified;
+            simpleName = type.Name.Substring(dot + 1);
+        } else {
+            storedName = LocalRef(type.Name);
+        }
+
+        if (_genericClasses.TryGetValue(storedName, out var generic)) {
+            UseSymbol(simpleName, type.Pos, _genericClassSymbols.TryGetValue(storedName, out var gsym) ? gsym : null);
+            if (!Visible(generic.IsPublic, generic.File)) {
+                Error(type.Pos, $"class '{simpleName}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
+            }
             if (type.Args.Count != generic.TypeParams.Count) {
-                Error(type.Pos, $"'{generic.Name}' needs {generic.TypeParams.Count} type argument(s), got {type.Args.Count}");
+                Error(type.Pos, $"'{simpleName}' needs {generic.TypeParams.Count} type argument(s), got {type.Args.Count}");
                 return SgType.Error;
             }
             var argTypes = type.Args.Select(ResolveType).ToList();
@@ -217,13 +305,16 @@ public sealed class Checker {
             return instanceName == null ? SgType.Error : SgType.Class(instanceName);
         }
 
-        if (_result.Classes.TryGetValue(type.Name, out var namedClass)) {
-            UseSymbol(type.Name, type.Pos, namedClass.Symbol);
+        if (_result.Classes.TryGetValue(storedName, out var namedClass)) {
+            UseSymbol(simpleName, type.Pos, namedClass.Symbol);
             if (type.Args.Count > 0) {
-                Error(type.Pos, $"'{type.Name}' takes no type arguments");
+                Error(type.Pos, $"'{simpleName}' takes no type arguments");
                 return SgType.Error;
             }
-            return SgType.Class(type.Name);
+            if (!Visible(namedClass.IsPublic, namedClass.File)) {
+                Error(type.Pos, $"class '{simpleName}' is private to package '{PackageOf(namedClass.File)}' (declared in {namedClass.File})");
+            }
+            return SgType.Class(storedName);
         }
 
         Error(type.Pos, $"unknown type '{type}' (Knot has int64, float64, bool, string, List[T], Map[K, V] and classes)");
@@ -296,11 +387,11 @@ public sealed class Checker {
     /// <c>class Node[T] { next Node[T] }</c> terminate.
     /// </summary>
     private string? InstantiateClass(ClassDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
-        string instanceName = InstanceName(generic.Name, argTypes);
+        string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Classes.ContainsKey(instanceName)) return instanceName;
 
         // the constraint is a gate: if it fails, this instantiation does not exist at all
-        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, generic.Name, usePos)) return null;
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, Qualified(generic.Name, generic.File), usePos)) return null;
 
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
@@ -363,10 +454,10 @@ public sealed class Checker {
 
     /// <summary>Creates (or returns) the monomorphized instance of a generic function.</summary>
     private FuncInfo? InstantiateFunction(FuncDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
-        string instanceName = InstanceName(generic.Name, argTypes);
+        string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Functions.TryGetValue(instanceName, out var existing)) return existing;
 
-        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, generic.Name, usePos)) return null;
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, Qualified(generic.Name, generic.File), usePos)) return null;
 
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
@@ -455,39 +546,45 @@ public sealed class Checker {
 
     private void CollectClasses() {
         foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ClassDecl cls) continue;
+                string name = Qualified(cls.Name, cls.File);
                 if (cls.IsGeneric) {
                     // generic classes are templates: no ClassInfo exists until an instance is requested
-                    if (!_genericClassSymbols.ContainsKey(cls.Name)) {
-                        _genericClassSymbols[cls.Name] = DeclareSymbol(cls.Name, SymbolKind.Class,
+                    if (!_genericClassSymbols.ContainsKey(name)) {
+                        _genericClassSymbols[name] = DeclareSymbol(cls.Name, SymbolKind.Class,
                             cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Error, cls.IsPublic, null, cls.End);
                     }
-                    if (!_genericClasses.TryAdd(cls.Name, cls)) {
-                        Error(cls.Pos, $"class '{cls.Name}' is already declared at {_genericClasses[cls.Name].Pos}");
+                    if (!_genericClasses.TryAdd(name, cls)) {
+                        Error(cls.Pos, $"class '{cls.Name}' is already declared at {_genericClasses[name].Pos}");
                     }
-                    if (_result.Classes.ContainsKey(cls.Name)) {
-                        Error(cls.Pos, $"'{cls.Name}' is already declared as a non-generic class at {_result.Classes[cls.Name].Pos}");
+                    if (_result.Classes.ContainsKey(name)) {
+                        Error(cls.Pos, $"'{cls.Name}' is already declared as a non-generic class at {_result.Classes[name].Pos}");
                     }
                     continue;
                 }
 
-                if (_result.Classes.ContainsKey(cls.Name)) {
-                    Error(cls.Pos, $"class '{cls.Name}' is already declared at {_result.Classes[cls.Name].Pos}");
+                if (_result.Classes.ContainsKey(name)) {
+                    Error(cls.Pos, $"class '{cls.Name}' is already declared at {_result.Classes[name].Pos}");
                     continue;
                 }
-                var info = new ClassInfo(cls.Name, cls.IsPublic, cls.File, cls.Pos);
+                var info = new ClassInfo(name, cls.IsPublic, cls.File, cls.Pos);
                 info.Symbol = DeclareSymbol(cls.Name, SymbolKind.Class,
-                    cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(cls.Name), cls.IsPublic, null, cls.End);
-                _result.Classes[cls.Name] = info;
+                    cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(name), cls.IsPublic, null, cls.End);
+                _result.Classes[name] = info;
                 _result.ClassOrder.Add(info);
             }
         }
 
         foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ClassDecl cls) continue;
-                if (!_result.Classes.TryGetValue(cls.Name, out var info)) continue;
+                string name = Qualified(cls.Name, cls.File);
+                if (!_result.Classes.TryGetValue(name, out var info)) continue;
                 if (info.Pos.File != cls.Pos.File || info.Pos.Offset != cls.Pos.Offset) continue;
                 int index = 0;
                 foreach (var field in cls.Fields) {
@@ -508,34 +605,40 @@ public sealed class Checker {
 
     private void CollectFunctions() {
         foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
             foreach (var decl in file.Program.Decls) {
                 if (decl is not FuncDecl fn) continue;
 
-                var info = new FuncInfo(fn.Name, fn.IsPublic, fn.File, fn.Pos, fn);
+                // plain functions are keyed by their (possibly qualified) name; methods stay simple
+                // because they are found through their class
+                var info = new FuncInfo(fn.Receiver == null ? Qualified(fn.Name, fn.File) : fn.Name, fn.IsPublic, fn.File, fn.Pos, fn);
 
                 if (fn.IsGeneric) {
                     if (fn.Receiver != null) {
                         Error(fn.Pos, "a method cannot declare its own type parameters; put them on the class");
                         continue;
                     }
-                    if (!_genericFunctionSymbols.ContainsKey(fn.Name)) {
-                        _genericFunctionSymbols[fn.Name] = DeclareSymbol(fn.Name, SymbolKind.Function,
+                    string genericName = Qualified(fn.Name, fn.File);
+                    if (!_genericFunctionSymbols.ContainsKey(genericName)) {
+                        _genericFunctionSymbols[genericName] = DeclareSymbol(fn.Name, SymbolKind.Function,
                             fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, SgType.Error, fn.IsPublic, null, fn.End);
                     }
-                    if (!_genericFunctions.TryAdd(fn.Name, fn)) {
-                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_genericFunctions[fn.Name].Pos}");
+                    if (!_genericFunctions.TryAdd(genericName, fn)) {
+                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_genericFunctions[genericName].Pos}");
                     }
                     continue;
                 }
 
                 // a method whose receiver is a generic class: kept with the template, specialized
                 // for every instantiation of that class
-                if (fn.Receiver != null && _genericClasses.ContainsKey(fn.Receiver.Type.Name)) {
+                string receiverName = fn.Receiver == null ? "" : LocalRef(fn.Receiver.Type.Name);
+                if (fn.Receiver != null && _genericClasses.ContainsKey(receiverName)) {
                     if (fn.Where != null) {
                         Error(fn.Pos, "a method cannot have its own 'where' clause; put it on the class");
                         continue;
                     }
-                    var gcls = _genericClasses[fn.Receiver.Type.Name];
+                    var gcls = _genericClasses[receiverName];
                     if (fn.Receiver.Type.Args.Count != gcls.TypeParams.Count) {
                         Error(fn.Receiver.Pos, $"'{gcls.Name}' needs {gcls.TypeParams.Count} type argument(s), got {fn.Receiver.Type.Args.Count}");
                         continue;
@@ -545,9 +648,9 @@ public sealed class Checker {
                             Error(fn.Receiver.Type.Args[i].Pos, $"receiver type argument '{fn.Receiver.Type.Args[i]}' must be the class type parameter '{gcls.TypeParams[i].Name}'");
                         }
                     }
-                    if (!_genericMethods.TryGetValue(gcls.Name, out var list)) {
+                    if (!_genericMethods.TryGetValue(receiverName, out var list)) {
                         list = new List<FuncDecl>();
-                        _genericMethods[gcls.Name] = list;
+                        _genericMethods[receiverName] = list;
                     }
                     if (list.Any(m => m.Name == fn.Name)) {
                         Error(fn.Pos, $"class '{gcls.Name}' already has a method named '{fn.Name}'");
@@ -574,11 +677,12 @@ public sealed class Checker {
                 info.ReturnType = fn.ReturnType == null ? SgType.Void : ResolveType(fn.ReturnType);
 
                 if (fn.Receiver == null) {
-                    if (_result.Functions.ContainsKey(fn.Name)) {
-                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_result.Functions[fn.Name].Pos}");
+                    string functionName = Qualified(fn.Name, fn.File);
+                    if (_result.Functions.ContainsKey(functionName)) {
+                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_result.Functions[functionName].Pos}");
                         continue;
                     }
-                    if (_result.Classes.ContainsKey(fn.Name)) {
+                    if (_result.Classes.ContainsKey(functionName)) {
                         Error(fn.Pos, $"'{fn.Name}' is already declared as a class");
                         continue;
                     }
@@ -589,11 +693,11 @@ public sealed class Checker {
                         info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,
                             p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol, p.Type.End));
                     }
-                    _result.Functions[fn.Name] = info;
+                    _result.Functions[functionName] = info;
                     continue;
                 }
 
-                if (fn.Receiver.Type.Args.Count > 0 || !_result.Classes.TryGetValue(fn.Receiver.Type.Name, out var owner)) {
+                if (fn.Receiver.Type.Args.Count > 0 || !_result.Classes.TryGetValue(receiverName, out var owner)) {
                     Error(fn.Receiver.Pos, $"unknown receiver type '{fn.Receiver.Type}' (methods must be declared on a class)");
                     continue;
                 }
@@ -629,20 +733,23 @@ public sealed class Checker {
 
     private void RegisterGlobals() {
         foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ValueDecl vd) continue;
-                if (_result.Globals.ContainsKey(vd.Name)) {
-                    Error(vd.Pos, $"'{vd.Name}' is already declared at {_result.Globals[vd.Name].Pos}");
+                string globalName = Qualified(vd.Name, vd.File);
+                if (_result.Globals.ContainsKey(globalName)) {
+                    Error(vd.Pos, $"'{vd.Name}' is already declared at {_result.Globals[globalName].Pos}");
                     continue;
                 }
-                if (_result.Functions.ContainsKey(vd.Name) || _result.Classes.ContainsKey(vd.Name)) {
+                if (_result.Functions.ContainsKey(globalName) || _result.Classes.ContainsKey(globalName)) {
                     Error(vd.Pos, $"'{vd.Name}' is already declared as a {(vd.IsConst ? "constant" : "variable")} name that collides with another declaration");
                     continue;
                 }
-                var info = new VarInfo(vd.Name, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
+                var info = new VarInfo(globalName, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
                 info.Symbol = DeclareSymbol(vd.Name, vd.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
                     vd.NamePos.Line > 0 ? vd.NamePos : vd.Pos, vd.Pos, SgType.Error, vd.IsPublic, null, vd.Init?.End ?? vd.Type?.End ?? vd.NamePos);
-                _result.Globals[vd.Name] = info;
+                _result.Globals[globalName] = info;
                 _result.GlobalOrder.Add(info);
             }
         }
@@ -1110,17 +1217,18 @@ public sealed class Checker {
             return local.Type;
         }
 
-        if (_result.Globals.TryGetValue(id.Name, out var g)) {
+        string localName = LocalRef(id.Name);
+        if (_result.Globals.TryGetValue(localName, out var g)) {
             UseSymbol(id.Name, id.Pos, g.Symbol);
             CheckGlobalVisibility(g, id.Pos);
             return g.Type;
         }
         UseSymbol(id.Name, id.Pos, null);
-        if (_result.Functions.ContainsKey(id.Name)) {
+        if (_result.Functions.ContainsKey(localName)) {
             Error(id.Pos, $"function '{id.Name}' cannot be used as a value in Knot v1; call it instead");
             return SgType.Error;
         }
-        if (_result.Classes.ContainsKey(id.Name)) {
+        if (_result.Classes.ContainsKey(localName)) {
             Error(id.Pos, $"class '{id.Name}' is not a value; construct one with '{id.Name}{{...}}'");
             return SgType.Error;
         }
@@ -1476,8 +1584,9 @@ public sealed class Checker {
         }
 
         // generic function call with explicit type arguments
-        if (_genericFunctions.TryGetValue(name, out var generic)) {
-            UseSymbol(name, id.Pos, _genericFunctionSymbols.TryGetValue(name, out var genericSymbol) ? genericSymbol : null);
+        string localName = LocalRef(name);
+        if (_genericFunctions.TryGetValue(localName, out var generic)) {
+            UseSymbol(name, id.Pos, _genericFunctionSymbols.TryGetValue(localName, out var genericSymbol) ? genericSymbol : null);
             if (c.TypeArgs.Count == 0) {
                 string example = name + "[" + string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
                 Error(c.Pos, $"'{name}' is generic: the type arguments must be written explicitly, e.g. {example}(...)");
@@ -1502,18 +1611,18 @@ public sealed class Checker {
                 foreach (var a in c.Args) CheckExpr(a);
                 return SgType.Error;
             }
-            CheckArguments(c, InstanceName(name, argTypes), instance.ParamTypes);
+            CheckArguments(c, InstanceName(LocalRef(name), argTypes), instance.ParamTypes);
             return instance.ReturnType;
         }
 
         // user functions
-        if (_result.Functions.TryGetValue(name, out var fn)) {
+        if (_result.Functions.TryGetValue(localName, out var fn)) {
             // an instantiation name (First[int64]) refers to the template's symbol
             var callSymbol = fn.Symbol;
             if (callSymbol == null) {
                 int bracket = name.IndexOf('[');
                 string templateName = bracket > 0 ? name.Substring(0, bracket) : name;
-                if (_genericFunctionSymbols.TryGetValue(templateName, out var templateSymbol)) callSymbol = templateSymbol;
+                if (_genericFunctionSymbols.TryGetValue(LocalRef(templateName), out var templateSymbol)) callSymbol = templateSymbol;
             }
             UseSymbol(name, id.Pos, callSymbol);
             if (!Visible(fn.IsPublic, fn.File)) {
@@ -1523,11 +1632,11 @@ public sealed class Checker {
             return fn.ReturnType;
         }
 
-        if (_result.Globals.TryGetValue(name, out var g)) {
+        if (_result.Globals.TryGetValue(localName, out var g)) {
             Error(id.Pos, $"'{name}' is a {(g.IsConst ? "constant" : "variable")}, not a function");
             return SgType.Error;
         }
-        if (_result.Classes.ContainsKey(name)) {
+        if (_result.Classes.ContainsKey(localName)) {
             Error(id.Pos, $"class '{name}' cannot be called; use '{name}{{...}}' to construct one");
             return SgType.Error;
         }
@@ -1548,6 +1657,12 @@ public sealed class Checker {
     }
 
     private SgType CheckMethodCall(CallExpr c, SelectorExpr sel) {
+        // 'shapes.Distance(a, b)': calling a function of an imported package
+        if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
+            var import = ImportBinding(qualifier.Name);
+            if (import != null) return CheckPackageCall(c, sel, qualifier, import);
+        }
+
         var targetType = CheckExpr(sel.Target);
         bool targetNullable = IsNullable(sel.Target);
         if (targetType.Kind == TypeKind.Error) return SgType.Error;
@@ -1586,7 +1701,107 @@ public sealed class Checker {
         return SgType.NullableOf(type);
     }
 
+    /// <summary>
+    /// <c>shapes.Limit</c>: a global of an imported package, named through the package. Only
+    /// <c>public</c> declarations cross a package boundary.
+    /// </summary>
+    private SgType CheckPackageMember(SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
+        import.Used = true;
+        string packageName = import.Target.Name ?? import.Target.DefaultName;
+        string qualified = packageName + "." + sel.Name;
+        var namePos = sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos;
+
+        if (_result.Globals.TryGetValue(qualified, out var global)) {
+            UseSymbol(sel.Name, namePos, global.Symbol);
+            _result.PackageRefs[sel] = qualified;
+            if (!Visible(global.IsPublic, global.File)) {
+                Error(sel.Pos, $"'{sel.Name}' is private to package '{PackageOf(global.File)}' (declared in {global.File})");
+                return SgType.Error;
+            }
+            return global.Type;
+        }
+        UseSymbol(sel.Name, namePos, null);
+        if (_result.Functions.ContainsKey(qualified) || _genericFunctions.ContainsKey(qualified)) {
+            Error(sel.Pos, $"'{sel.Name}' is a function of package '{packageName}': call it as {qualifier.Name}.{sel.Name}(...)");
+            return SgType.Error;
+        }
+        if (_result.Classes.ContainsKey(qualified) || _genericClasses.ContainsKey(qualified)) {
+            Error(sel.Pos, $"'{sel.Name}' is a class of package '{packageName}': use '{qualifier.Name}.{sel.Name}' as a type");
+            return SgType.Error;
+        }
+        Error(sel.Pos, $"package '{packageName}' has no name '{sel.Name}'");
+        return SgType.Error;
+    }
+
+    /// <summary><c>shapes.Distance(a, b)</c> / <c>shapes.First[int64](xs, 0)</c>: a function of an imported package.</summary>
+    private SgType CheckPackageCall(CallExpr c, SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
+        import.Used = true;
+        string packageName = import.Target.Name ?? import.Target.DefaultName;
+        string qualified = packageName + "." + sel.Name;
+        var namePos = sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos;
+
+        if (_genericFunctions.TryGetValue(qualified, out var generic)) {
+            UseSymbol(sel.Name, namePos, _genericFunctionSymbols.TryGetValue(qualified, out var symbol) ? symbol : null);
+            if (c.TypeArgs.Count == 0) {
+                string example = $"{qualifier.Name}.{sel.Name}[" +
+                                 string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
+                Error(c.Pos, $"'{qualified}' is generic: the type arguments must be written explicitly, e.g. {example}(...)");
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            if (c.TypeArgs.Count != generic.TypeParams.Count) {
+                Error(c.Pos, $"'{qualified}' needs {generic.TypeParams.Count} type argument(s), got {c.TypeArgs.Count}");
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            var argTypes = c.TypeArgs.Select(ResolveType).ToList();
+            if (argTypes.Any(t => t.Kind == TypeKind.Error)) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            if (!Visible(generic.IsPublic, generic.File)) {
+                Error(sel.Pos, $"function '{sel.Name}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
+            }
+            var instance = InstantiateFunction(generic, argTypes, c.TypeArgs, c.Pos);
+            if (instance == null) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            CheckArguments(c, InstanceName(qualified, argTypes), instance.ParamTypes);
+            _result.PackageRefs[c] = instance.Name;
+            return instance.ReturnType;
+        }
+
+        if (_result.Functions.TryGetValue(qualified, out var fn)) {
+            UseSymbol(sel.Name, namePos, fn.Symbol);
+            _result.PackageRefs[c] = fn.Name;
+            if (!Visible(fn.IsPublic, fn.File)) {
+                Error(sel.Pos, $"function '{sel.Name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
+            }
+            CheckArguments(c, qualified, fn.ParamTypes);
+            return fn.ReturnType;
+        }
+
+        UseSymbol(sel.Name, namePos, null);
+        if (_result.Globals.ContainsKey(qualified)) {
+            Error(sel.Pos, $"'{qualified}' is a value, not a function");
+            return SgType.Error;
+        }
+        if (_result.Classes.ContainsKey(qualified) || _genericClasses.ContainsKey(qualified)) {
+            Error(sel.Pos, $"class '{qualified}' cannot be called; use '{qualified}{{...}}' to construct one");
+            return SgType.Error;
+        }
+        Error(sel.Pos, $"package '{packageName}' has no function '{sel.Name}'");
+        return SgType.Error;
+    }
+
     private SgType CheckSelector(SelectorExpr sel) {
+        // 'pkg.Name': a constant or variable of an imported package, named through the package
+        if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
+            var import = ImportBinding(qualifier.Name);
+            if (import != null) return CheckPackageMember(sel, qualifier, import);
+        }
+
         var targetType = CheckExpr(sel.Target);
         bool targetNullable = IsNullable(sel.Target);
         if (targetType.Kind == TypeKind.Error) return SgType.Error;
@@ -1768,6 +1983,7 @@ public sealed class Checker {
             return SgType.Error;
         }
         var cls = _result.Classes[literalType.ClassName!];
+        _result.PackageRefs[cl] = cls.Name;      // the literal builds this class, whatever its local name
         if (!Visible(cls.IsPublic, cls.File)) {
             Error(cl.Pos, $"class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
         }

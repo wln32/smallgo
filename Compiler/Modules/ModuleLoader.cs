@@ -1,18 +1,22 @@
+using Knot.Diagnostics;
+using Knot.Syntax;
+
 namespace Knot.Modules;
 
 /// <summary>
-/// Finds the module a compilation belongs to and turns the files it was given into packages.
+/// Finds the module a compilation belongs to and loads the packages it needs.
 ///
 /// The model is Go's: a module is the directory tree under a <c>knot.mod</c>, a package is one
 /// directory, and import paths are the module path plus the directory relative to the module root.
-/// Phase 1 (this file today) handles the entry package only; following <c>import</c> declarations
-/// comes next and lives here too, so there is exactly one place that decides what gets loaded.
+/// The package the program starts in is whatever the command line names (a bare <c>knot run
+/// main.knot</c> compiles exactly that file); every other package is pulled in by following
+/// <c>import</c> declarations and takes all <c>.knot</c> files of its directory.
 /// </summary>
 public static class ModuleLoader {
     public const string ModFileName = "knot.mod";
 
-    /// <summary>Loads the given source files and builds the package graph around them.</summary>
-    public static LoadResult Load(IEnumerable<string> paths) {
+    /// <summary>Loads the given source files and everything they import.</summary>
+    public static LoadResult Load(IEnumerable<string> paths, DiagnosticBag diagnostics) {
         var result = new LoadResult();
         var files = new List<string>();
         var spelling = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -47,16 +51,36 @@ public static class ModuleLoader {
         }
         if (result.Errors.Count > 0) return result;
 
-        var module = FindModule(entryDir, result);
-        if (module == null) return result;
+        return Build(files, spelling, entryDir, diagnostics, null, result);
+    }
 
-        var graph = new PackageGraph(module);
-        var unit = new PackageUnit(entryDir, ImportPathFor(module, entryDir));
-        unit.SourcePaths.AddRange(files);
-        graph.Order.Add(unit);
-        foreach (var (full, given) in spelling) graph.DisplayPaths[full] = given;
-        result.Graph = graph;
-        return result;
+    /// <summary>
+    /// Loads the files a caller already holds in memory (the language server compiles open
+    /// buffers), following their imports from disk.
+    /// </summary>
+    public static LoadResult LoadFromSources(IEnumerable<SourceFile> sources, DiagnosticBag diagnostics) {
+        var result = new LoadResult();
+        var files = new List<string>();
+        var spelling = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var source in sources) {
+            string full;
+            try {
+                full = Path.GetFullPath(source.Path);
+            } catch (Exception ex) {
+                result.Errors.Add((source.Path, $"cannot use this path: {ex.Message}"));
+                continue;
+            }
+            if (!files.Contains(full, StringComparer.OrdinalIgnoreCase)) files.Add(full);
+            spelling[full] = source.Path;
+            overrides[full] = source.Text;
+        }
+        if (result.Errors.Count > 0) return result;
+        if (files.Count == 0) return result;       // nothing to compile is not an error here
+
+        string entryDir = Path.GetDirectoryName(files[0])!;
+        return Build(files, spelling, entryDir, diagnostics, overrides, result);
     }
 
     /// <summary>The import path of a directory: module path + path relative to the module root.</summary>
@@ -66,19 +90,139 @@ public static class ModuleLoader {
         return module.Path + "/" + relative;
     }
 
-    /// <summary>
-    /// How to print a path in a diagnostic: relative to the working directory when that is shorter
-    /// than an absolute path, so golden test output stays portable.
-    /// </summary>
-    private static string Display(string fullPath) {
-        try {
-            string relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), fullPath).Replace('\\', '/');
-            if (!relative.StartsWith("..", StringComparison.Ordinal)) return relative;
-        } catch (Exception) {
-            // fall through to the absolute path
-        }
-        return fullPath;
+    // --------------------------------------------------------------- the graph
+
+    private static LoadResult Build(List<string> entryFiles, Dictionary<string, string> spelling, string entryDir,
+        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        var module = FindModule(entryDir, result);
+        if (module == null) return result;
+
+        var graph = new PackageGraph(module);
+        foreach (var (full, given) in spelling) graph.DisplayPaths[full] = given;
+
+        var cache = new Dictionary<string, PackageUnit>(StringComparer.OrdinalIgnoreCase);
+        var stack = new List<string>();
+        var entry = LoadPackage(entryDir, entryFiles, isEntry: true, module, graph, cache, stack,
+            diagnostics, overrides, result);
+        if (entry == null) return result;
+        graph.EntryUnit = entry;
+        if (result.Errors.Count == 0) result.Graph = graph;
+        return result;
     }
+
+    /// <summary>
+    /// Loads one package: parses its files, then follows every import (depth first, so the result
+    /// is in dependency order). A package is cached before its imports are followed, which is what
+    /// makes a cycle visible instead of an infinite recursion.
+    /// </summary>
+    private static PackageUnit? LoadPackage(string dir, List<string>? explicitFiles, bool isEntry, KnotModule module,
+        PackageGraph graph, Dictionary<string, PackageUnit> cache, List<string> stack,
+        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        if (cache.TryGetValue(dir, out var cached)) return cached;
+
+        var files = explicitFiles;
+        if (files == null) {
+            files = Directory.EnumerateFiles(dir, "*.knot", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        var unit = new PackageUnit(dir, ImportPathFor(module, dir)) { IsEntry = isEntry };
+        cache[dir] = unit;                       // visible to nested loads: cycles show up here
+        stack.Add(unit.ImportPath);
+
+        var parsedHere = new List<ParsedFile>();
+        foreach (var file in files) {
+            string? text = ReadSource(file, overrides, result);
+            if (text == null) continue;
+            unit.SourcePaths.Add(file);
+            var parsed = Parser.Parse(graph.Display(file), text, diagnostics);
+            if (parsed == null) continue;        // a file that could not be parsed at all
+            parsedHere.Add(parsed);
+            if (parsed.PackageName != null && unit.Name == null) unit.Name = parsed.PackageName;
+            foreach (var import in parsed.Imports) unit.ImportDecls.Add((file, import));
+        }
+        unit.Name ??= "main";
+
+        foreach (var (file, decl) in unit.ImportDecls) {
+            var target = ResolveImport(unit, file, decl, module, graph, cache, stack, diagnostics, overrides, result);
+            if (target == null) continue;
+            string binding = decl.Alias ?? target.Name ?? target.DefaultName;
+            if (unit.Imports.Any(i => i.File == file && i.Binding == binding)) {
+                result.Errors.Add((Location(graph, file, decl), $"'{binding}' is already the name of another import in this file (use an alias)"));
+                continue;
+            }
+            unit.Imports.Add(new ResolvedImport(decl, file, target, binding));
+        }
+
+        stack.RemoveAt(stack.Count - 1);
+        foreach (var parsed in parsedHere) result.Parsed.Add(parsed);
+        graph.Order.Add(unit);
+        return unit;
+    }
+
+    /// <summary>Follows one import declaration to the package it names.</summary>
+    private static PackageUnit? ResolveImport(PackageUnit unit, string file, ImportDecl decl, KnotModule module,
+        PackageGraph graph, Dictionary<string, PackageUnit> cache, List<string> stack,
+        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        string where = Location(graph, file, decl);
+        string importPath = decl.Path.TrimEnd('/');
+
+        string? relative;
+        if (importPath == module.Path) {
+            relative = ".";
+        } else if (importPath.StartsWith(module.Path + "/", StringComparison.Ordinal)) {
+            relative = importPath.Substring(module.Path.Length + 1);
+        } else {
+            result.Errors.Add((where,
+                $"import path \"{decl.Path}\" must start with the module path \"{module.Path}\" (e.g. \"{module.Path}/shapes\")"));
+            return null;
+        }
+
+        string depDir;
+        try {
+            depDir = Path.GetFullPath(Path.Combine(module.Root, relative));
+        } catch (Exception ex) {
+            result.Errors.Add((where, $"cannot resolve import path \"{decl.Path}\": {ex.Message}"));
+            return null;
+        }
+        if (!Directory.Exists(depDir)) {
+            result.Errors.Add((where, $"cannot find package \"{decl.Path}\": no directory {Display(depDir)}"));
+            return null;
+        }
+
+        if (cache.TryGetValue(depDir, out var known)) {
+            // a package still on the stack is an import cycle
+            if (stack.Contains(known.ImportPath)) {
+                int from = stack.IndexOf(known.ImportPath);
+                var cycle = string.Join(" -> ", stack.Skip(from).Append(known.ImportPath));
+                result.Errors.Add((where, $"import cycle: {cycle}"));
+                return null;
+            }
+            return known;
+        }
+
+        if (!Directory.EnumerateFiles(depDir, "*.knot", SearchOption.TopDirectoryOnly).Any()) {
+            result.Errors.Add((where, $"package \"{decl.Path}\" has no .knot files (looked in {Display(depDir)})"));
+            return null;
+        }
+        return LoadPackage(depDir, null, isEntry: false, module, graph, cache, stack, diagnostics, overrides, result);
+    }
+
+    private static string? ReadSource(string fullPath, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        if (overrides != null && overrides.TryGetValue(fullPath, out var text)) return text;
+        try {
+            return File.ReadAllText(fullPath);
+        } catch (Exception ex) {
+            result.Errors.Add((Display(fullPath), $"cannot read source file: {ex.Message}"));
+            return null;
+        }
+    }
+
+    private static string Location(PackageGraph graph, string file, ImportDecl decl) =>
+        decl.Pos.Line > 0 ? $"{graph.Display(file)}:{decl.Pos.Line}:{decl.Pos.Column}" : graph.Display(file);
+
+    // --------------------------------------------------------------- module
 
     /// <summary>
     /// Walks up from <paramref name="startDir"/> looking for <c>knot.mod</c>. Without one, the
@@ -135,5 +279,19 @@ public static class ModuleLoader {
             return null;
         }
         return modulePath.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// How to print a path in a diagnostic: relative to the working directory when it is inside it,
+    /// so golden test output stays portable.
+    /// </summary>
+    private static string Display(string fullPath) {
+        try {
+            string relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), fullPath).Replace('\\', '/');
+            if (!relative.StartsWith("..", StringComparison.Ordinal)) return relative;
+        } catch (Exception) {
+            // fall through to the absolute path
+        }
+        return fullPath;
     }
 }

@@ -1,0 +1,27 @@
+// Package `shapes`, imported as "app/shapes" (see ../knot.mod).
+package shapes
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+// a public constant crosses the package boundary
+public const Limit = 100
+
+public func (p Point) Sum() int64 {
+    return p.x + p.y
+}
+
+public func Distance(a Point, b Point) int64 {
+    return (a.x - b.x) + (a.y - b.y)
+}
+
+// private: visible inside package shapes only
+func secret() int64 {
+    return 42
+}
+
+public func Mystery() int64 {
+    return secret()
+}

@@ -1,0 +1,8 @@
+package main
+
+// there is no shapes directory next to this file
+import "app/shapes"
+
+public func main() {
+    println(1)
+}

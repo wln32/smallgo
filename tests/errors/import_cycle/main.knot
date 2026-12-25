@@ -1,0 +1,7 @@
+package main
+
+import "app/a"
+
+public func main() {
+    println(a.A())
+}

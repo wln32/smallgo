@@ -1,0 +1,8 @@
+package main
+
+// import paths start with the module path from knot.mod ("module app")
+import "shapes"
+
+public func main() {
+    println(1)
+}

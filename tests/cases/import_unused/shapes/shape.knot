@@ -1,0 +1,5 @@
+package shapes
+
+public func Area() int64 {
+    return 1
+}

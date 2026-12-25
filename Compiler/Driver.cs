@@ -35,19 +35,32 @@ public sealed class CompileOptions {
 public static class Driver {
     /// <summary>
     /// The library entry point: compile in-memory sources and return everything that was
-    /// produced. Writes nothing to the console; callers decide what to print.
+    /// produced. Writes nothing to the console; callers decide what to print. Imports are
+    /// followed from disk, since the caller only hands us the entry program.
     /// </summary>
     public static Compilation Compile(IEnumerable<SourceFile> sources, CompileOptions opts) {
         var diagnostics = new DiagnosticBag();
+        var list = sources.ToList();
 
-        // ---- lex + parse
-        var parsedFiles = new List<ParsedFile>();
-        foreach (var source in sources) {
-            if (opts.DumpTokens) DumpTokensFor(source.Path, source.Text, opts.Out);
-            var parsed = Parser.Parse(source.Path, source.Text, diagnostics);
-            if (parsed != null) parsedFiles.Add(parsed);
+        if (opts.DumpTokens) {
+            foreach (var source in list) DumpTokensFor(source.Path, source.Text, opts.Out);
         }
 
+        // the module decides what else belongs to the program: import declarations are followed
+        var load = Knot.Modules.ModuleLoader.LoadFromSources(list, diagnostics);
+        foreach (var (where, message) in load.Errors) {
+            diagnostics.Error(SourcePos.None, $"{where}: {message}");
+        }
+        return RunPipeline(load.Parsed, load.Graph, diagnostics, opts);
+    }
+
+    /// <summary>
+    /// Everything that happens once the files are parsed: package names, comptime expansion, type
+    /// checking and the dumps. The module loader has usually parsed the files already, so this is
+    /// where a compilation really starts.
+    /// </summary>
+    private static Compilation RunPipeline(List<ParsedFile> parsedFiles, Knot.Modules.PackageGraph? graph,
+        DiagnosticBag diagnostics, CompileOptions opts) {
         // one package per directory: every file there must agree on the package name
         ResolvePackages(parsedFiles, diagnostics);
 
@@ -73,7 +86,7 @@ public static class Driver {
         expander.ExpandAll(files);
 
         // ---- type checking (with the expander, so each generic instantiation re-runs comptime)
-        var info = Checker.Check(files, diagnostics, expander);
+        var info = Checker.Check(files, diagnostics, expander, graph);
 
         if (opts.DumpAst) {
             foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file));
@@ -134,27 +147,18 @@ public static class Driver {
     /// <summary>CLI entry point: read files, compile, report diagnostics, optionally run.</summary>
     public static int CompileAndRun(List<string> paths, CompileOptions opts) {
         // which files make up the program is decided by the module, not by the command line
-        var load = Knot.Modules.ModuleLoader.Load(paths);
+        var diagnostics = new DiagnosticBag();
+        var load = Knot.Modules.ModuleLoader.Load(paths, diagnostics);
         if (load.Errors.Count > 0) {
             foreach (var (where, message) in load.Errors) opts.Err.WriteLine($"{where}: error: {message}");
+            diagnostics.ReportAll(opts.Err);
             return 1;
         }
-        var sources = new List<SourceFile>();
-        foreach (var package in load.Graph!.Order) {
-            foreach (var path in package.SourcePaths) {
-                try {
-                    sources.Add(new SourceFile(load.Graph.Display(path), File.ReadAllText(path)));
-                } catch (Exception ex) {
-                    opts.Err.WriteLine($"{load.Graph.Display(path)}: error: cannot read source file: {ex.Message}");
-                    return 1;
-                }
-            }
-        }
 
-        var compilation = Compile(sources, opts);
+        var compilation = RunPipeline(load.Parsed, load.Graph, diagnostics, opts);
 
         // after parsing, so the dump can show the package names the files declare
-        if (opts.DumpPackages) {
+        if (opts.DumpPackages && load.Graph != null) {
             load.Graph.AssignNames(compilation.Parsed);
             load.Graph.Describe(opts.Out);
         }
@@ -163,7 +167,12 @@ public static class Driver {
             compilation.Diagnostics.ReportAll(opts.Err);
             return 1;
         }
-        if (!opts.Run) return 0;
+        if (!opts.Run) {
+            // warnings still explain themselves, but they do not fail the build
+            compilation.Diagnostics.ReportAll(opts.Err);
+            return 0;
+        }
+        compilation.Diagnostics.ReportAll(opts.Err);
 
         var interpreter = new Interpreter(compilation.Result, opts.Out) { MaxSteps = opts.MaxRunSteps };
         try {

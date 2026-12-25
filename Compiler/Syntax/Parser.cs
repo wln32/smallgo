@@ -174,13 +174,20 @@ public sealed class Parser {
             Fail(Current.Pos, $"expected a type {context}, found {Describe(Current)}");
         }
         var nameToken = Advance();
+        string typeName = nameToken.Text;
+        // 'shapes.Point': a type of another package, named through the package
+        if (Check(TokenKind.Dot)) {
+            Advance();
+            string member = ExpectIdent("a type name after '.'");
+            typeName = $"{typeName}.{member}";
+        }
         var args = new List<TypeRef>();
         List<string?>? argNames = null;
         if (Check(TokenKind.LBracket)) {
             Advance();
             if (!Check(TokenKind.RBracket)) {
                 while (true) {
-                    if (nameToken.Text == "Tuple") {
+                    if (typeName == "Tuple") {
                         // Tuple[sum int64, rest int64]: names are allowed for tuples only
                         var (elementName, elementType) = ParseTupleElement("in a tuple type");
                         argNames ??= new List<string?>();
@@ -195,7 +202,7 @@ public sealed class Parser {
             }
             Expect(TokenKind.RBracket, "']' to close the type arguments");
         }
-        var result = new TypeRef(nameToken.Pos, nameToken.Text, args);
+        var result = new TypeRef(nameToken.Pos, typeName, args);
         if (argNames != null) {
             while (argNames.Count < args.Count) argNames.Add(null);
             result.ArgNames.AddRange(argNames);
@@ -779,8 +786,9 @@ public sealed class Parser {
     private Expr ParsePostfix() {
         var expr = Finish(ParsePrimary());
         while (true) {
-            // generic function call with explicit type arguments: First[int64](xs, 0)
-            if (Check(TokenKind.LBracket) && expr is IdentExpr && BracketFollowedBy(_i, TokenKind.LParen)) {
+            // generic function call with explicit type arguments: First[int64](xs, 0).
+            // A qualified call (shapes.First[int64](xs, 0)) arrives here as a selector.
+            if (Check(TokenKind.LBracket) && (expr is IdentExpr || expr is SelectorExpr) && BracketFollowedBy(_i, TokenKind.LParen)) {
                 var pos = Current.Pos;
                 var typeArgs = ParseTypeArgList();
                 var callArgs = ParseArgs();
@@ -880,6 +888,7 @@ public sealed class Parser {
                 if (!_noLiteral && Peek(1).Kind == TokenKind.LBracket && BracketFollowedBy(_i + 1, TokenKind.LBrace)) {
                     return ParseCompositeLiteral();
                 }
+                if (!_noLiteral && QualifiedLiteralAhead()) return ParseCompositeLiteral();
                 Advance();
                 return new IdentExpr(token.Pos, token.Text);
             }
@@ -944,6 +953,17 @@ public sealed class Parser {
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// True when the identifier at the cursor begins a qualified composite literal, <c>pkg.Type{</c>
+    /// or <c>pkg.Type[int64]{</c>. Same rule as the unqualified case: inside an if/for header a
+    /// name followed by <c>{</c> is a value and the brace opens a block.
+    /// </summary>
+    private bool QualifiedLiteralAhead() {
+        if (Peek(1).Kind != TokenKind.Dot || Peek(2).Kind != TokenKind.Identifier) return false;
+        if (Peek(3).Kind == TokenKind.LBrace) return true;
+        return Peek(3).Kind == TokenKind.LBracket && BracketFollowedBy(_i + 3, TokenKind.LBrace);
     }
 
     /// <summary>

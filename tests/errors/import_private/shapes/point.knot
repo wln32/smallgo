@@ -1,0 +1,10 @@
+// 'secret' has no 'public': it stays inside package shapes.
+package shapes
+
+func secret() int64 {
+    return 1
+}
+
+public func Visible() int64 {
+    return secret()
+}

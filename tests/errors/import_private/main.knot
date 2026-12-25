@@ -1,0 +1,9 @@
+package main
+
+import "app/shapes"
+
+public func main() {
+    println(shapes.Visible())
+    // shapes.secret is private to package shapes
+    println(shapes.secret())
+}

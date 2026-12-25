@@ -133,6 +133,13 @@ public sealed class CheckResult {
     /// <summary>For a <c>t.sum</c> / <c>t.Item2</c> node: which tuple element it selects.</summary>
     public Dictionary<Node, int> TupleIndices { get; } = new();
 
+    /// <summary>
+    /// For a package-qualified node (<c>shapes.Distance(..)</c>, <c>shapes.Limit</c>): the name it
+    /// resolves to inside the program, e.g. <c>shapes.Distance</c>. The interpreter needs it
+    /// because "shapes" itself is not a value.
+    /// </summary>
+    public Dictionary<Node, string> PackageRefs { get; } = new();
+
     // ---- symbol table (for editors: definition / references / rename / completion)
 
     /// <summary>Every declared name, in declaration order.</summary>
@@ -160,6 +167,12 @@ public sealed class CheckResult {
         result.Sort((a, b) => a.File == b.File ? a.Offset.CompareTo(b.Offset) : string.CompareOrdinal(a.File, b.File));
         return result;
     }
+
+    /// <summary>The package the program starts in: its declarations are stored unqualified.</summary>
+    public string EntryPackage { get; set; } = "main";
+
+    /// <summary>Package of every file, so a runtime can resolve a name relative to where it is used.</summary>
+    public Dictionary<string, string> PackageOfFile { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public Dictionary<string, ClassInfo> Classes { get; } = new();
     public List<ClassInfo> ClassOrder { get; } = new();

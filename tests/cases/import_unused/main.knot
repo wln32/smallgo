@@ -1,0 +1,8 @@
+// An import nobody uses is a warning, not an error: the program still compiles and runs.
+package main
+
+import "app/shapes"
+
+public func main() {
+    println("no shapes here")
+}

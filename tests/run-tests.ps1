@@ -87,6 +87,7 @@ $fail = 0
 foreach ($case in Get-Cases 'cases') {
     if ($case.Name -like '*.part.knot') { continue }
     $expectedFile = [IO.Path]::ChangeExtension($case.FullName, '.out')
+    $warnFile = [IO.Path]::ChangeExtension($case.FullName, '.warn')
     Invoke-Knot (Get-ArgList $case.FullName) (Get-CaseMode $case.FullName)
 
     if ($Update) {
@@ -106,11 +107,27 @@ foreach ($case in Get-Cases 'cases') {
         $fail++
         continue
     }
-    if ($lastStderr -ne '') {
-        Write-Host "FAIL $($case.Name): unexpected output on stderr" -ForegroundColor Red
-        Write-Host $lastStderr
-        $fail++
-        continue
+    if (-not (Test-Path $warnFile)) {
+        if ($lastStderr -ne '') {
+            Write-Host "FAIL $($case.Name): unexpected output on stderr" -ForegroundColor Red
+            Write-Host $lastStderr
+            $fail++
+            continue
+        }
+    } else {
+        # <name>.warn: the case compiles, but these warnings must appear on stderr
+        $missingWarn = @()
+        foreach ($needle in (Get-Content $warnFile | Where-Object { $_.Trim() -ne '' })) {
+            if (-not $lastStderr.Contains($needle.Trim())) { $missingWarn += $needle.Trim() }
+        }
+        if ($missingWarn.Count -gt 0) {
+            Write-Host "FAIL $($case.Name): missing expected warning(s)" -ForegroundColor Red
+            foreach ($m in $missingWarn) { Write-Host "  expected: $m" }
+            Write-Host "--- actual stderr ---"
+            Write-Host $lastStderr
+            $fail++
+            continue
+        }
     }
     if (-not (Test-Path $expectedFile)) {
         Write-Host "FAIL $($case.Name): missing $($case.BaseName).out" -ForegroundColor Red
