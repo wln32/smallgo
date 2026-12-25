@@ -20,4 +20,11 @@ public func main() {
     var s shapes.Point = p
     println(s.x)
     println(s.y)
+
+    // compile-time reflection knows about packages: (packages), (classes-of "shapes"),
+    // (functions-of "shapes") and (package-of "Point")
+    println(comptime (string-join (packages) ","))
+    println(comptime (string-join (classes-of "shapes") ","))
+    println(comptime (string-join (functions-of "shapes") ","))
+    println(comptime (package-of "Point"))
 }

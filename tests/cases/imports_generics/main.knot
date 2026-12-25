@@ -1,0 +1,21 @@
+// Instantiating another package's generics.
+package main
+
+import "app/box"
+
+public func main() {
+    b := box.Box[int64]{value: 7}
+    println(b.Get())
+
+    // a generic function of the imported package, with explicit type arguments
+    w := box.Wrap[string]("hi")
+    println(w.Get())
+
+    // the imported package's own class, used through the box package
+    n := box.MakeNote()
+    println(n.text)
+
+    // the instantiated type in a declaration
+    var other box.Box[int64] = b
+    println(other.value)
+}

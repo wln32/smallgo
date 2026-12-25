@@ -32,6 +32,24 @@ public interface IComptimeHost {
     /// </summary>
     string? TypeKind(string typeName);
 
+    // ---- packages: reflection looks at the whole program, but a name only means something
+    // inside its package, so the package of a declaration is queryable and filterable
+
+    /// <summary>Package names of the program, in the order they were loaded.</summary>
+    IReadOnlyList<string> PackageNames { get; }
+
+    /// <summary>Classes declared in one package (empty when the package is unknown).</summary>
+    IReadOnlyList<string> ClassNamesOf(string package);
+
+    /// <summary>Functions (not methods) declared in one package.</summary>
+    IReadOnlyList<string> FunctionNamesOf(string package);
+
+    /// <summary>The package a class is declared in, or null.</summary>
+    string? PackageOfClass(string className);
+
+    /// <summary>The package a function is declared in, or null.</summary>
+    string? PackageOfFunction(string function);
+
     /// <summary>
     /// Removes a declaration from the reflection view. Used when a <c>where</c> clause drops a
     /// declaration at compile time, so that later comptime forms no longer see it.
@@ -104,6 +122,16 @@ public static class HostBuiltins {
         Define(g, "consts", 0, 0, (e, a) => LValOps.ListFrom(host.ConstNames.ToArray()));
         Define(g, "source-files", 0, 0, (e, a) => LValOps.ListFrom(host.SourceFiles.ToArray()));
         Define(g, "compiler-version", 0, 0, (e, a) => new LString(host.Version));
+
+        // ---- packages
+        Define(g, "packages", 0, 0, (e, a) => LValOps.ListFrom(host.PackageNames.ToArray()));
+        Define(g, "classes-of", 1, 1, (e, a) => LValOps.ListFrom(host.ClassNamesOf(Str(a[0], "classes-of")).ToArray()));
+        Define(g, "functions-of", 1, 1, (e, a) => LValOps.ListFrom(host.FunctionNamesOf(Str(a[0], "functions-of")).ToArray()));
+        Define(g, "package-of", 1, 1, (e, a) => {
+            string name = Str(a[0], "package-of");
+            string? package = host.PackageOfClass(name) ?? host.PackageOfFunction(name);
+            return package == null ? LBool.False : new LString(package);
+        });
     }
 
     private static void Define(LispEnv g, string name, int min, int max, LispBuiltinFn fn) =>

@@ -19,16 +19,32 @@ public sealed class ComptimeHost : IComptimeHost {
     private readonly List<string> _constNames = new();
     private readonly List<string> _sourceFiles = new();
 
+    // packages: reflection sees the whole program, so it also has to say where a name lives
+    private readonly List<string> _packageNames = new();
+    private readonly Dictionary<string, string> _packageOfClass = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _packageOfFunction = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _classesOfPackage = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _functionsOfPackage = new(StringComparer.Ordinal);
+
     public ComptimeHost(List<ParsedFile> files) {
         foreach (var file in files) {
             _sourceFiles.Add(file.Path);
+            NotePackage(file.Package);
             foreach (var decl in file.Program.Decls) {
                 switch (decl) {
                     case ClassDecl cls:
-                        if (_classes.TryAdd(cls.Name, cls)) _classNames.Add(cls.Name);
+                        if (_classes.TryAdd(cls.Name, cls)) {
+                            _classNames.Add(cls.Name);
+                            _packageOfClass[cls.Name] = file.Package;
+                            Of(_classesOfPackage, file.Package).Add(cls.Name);
+                        }
                         break;
                     case FuncDecl fn when fn.Receiver == null:
-                        if (_functions.TryAdd(fn.Name, fn)) _functionNames.Add(fn.Name);
+                        if (_functions.TryAdd(fn.Name, fn)) {
+                            _functionNames.Add(fn.Name);
+                            _packageOfFunction[fn.Name] = file.Package;
+                            Of(_functionsOfPackage, file.Package).Add(fn.Name);
+                        }
                         break;
                     case FuncDecl method when method.Receiver != null: {
                         string owner = method.Receiver.Type.ToString();
@@ -57,6 +73,31 @@ public sealed class ComptimeHost : IComptimeHost {
     public IReadOnlyList<string> FunctionNames => _functionNames;
     public IReadOnlyList<string> GlobalNames => _globalNames;
     public IReadOnlyList<string> ConstNames => _constNames;
+    public IReadOnlyList<string> PackageNames => _packageNames;
+
+    public IReadOnlyList<string> ClassNamesOf(string package) =>
+        _classesOfPackage.TryGetValue(package, out var names) ? names : Array.Empty<string>();
+
+    public IReadOnlyList<string> FunctionNamesOf(string package) =>
+        _functionsOfPackage.TryGetValue(package, out var names) ? names : Array.Empty<string>();
+
+    public string? PackageOfClass(string className) =>
+        _packageOfClass.TryGetValue(className, out var package) ? package : null;
+
+    public string? PackageOfFunction(string function) =>
+        _packageOfFunction.TryGetValue(function, out var package) ? package : null;
+
+    private void NotePackage(string package) {
+        if (!_packageNames.Contains(package)) _packageNames.Add(package);
+    }
+
+    private static List<string> Of(Dictionary<string, List<string>> map, string key) {
+        if (!map.TryGetValue(key, out var list)) {
+            list = new List<string>();
+            map[key] = list;
+        }
+        return list;
+    }
 
     public bool HasClass(string className) => _classes.ContainsKey(className);
 

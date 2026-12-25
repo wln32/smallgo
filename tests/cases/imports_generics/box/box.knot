@@ -1,0 +1,24 @@
+// A generic class and a generic function that another package instantiates.
+package box
+
+public class Note {
+    public text string
+}
+
+public class Box[T] {
+    public value T
+}
+
+public func (b Box[T]) Get() T {
+    return b.value
+}
+
+// the body uses a class of this package: instantiation must be checked here, not at the
+// place that asked for Box[int64]
+public func MakeNote() Note {
+    return Note{text: "from box"}
+}
+
+public func Wrap[T](v T) Box[T] {
+    return Box[T]{value: v}
+}

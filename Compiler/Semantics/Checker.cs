@@ -406,6 +406,13 @@ public sealed class Checker {
 
         var saved = _typeSubstitution;
         _typeSubstitution = substitution;
+        // instantiation happens where the type is DECLARED, not where it is requested: the field
+        // and method types must resolve against the declaring package
+        string savedFile = _currentFile;
+        string savedPackage = _currentPackage;
+        _currentFile = generic.File;
+        _currentPackage = PackageOf(generic.File);
+        string templateName = Qualified(generic.Name, generic.File);
         try {
             int index = 0;
             foreach (var field in generic.Fields) {
@@ -419,13 +426,13 @@ public sealed class Checker {
                 info.FieldByName[field.Name] = fi;
             }
 
-            if (_genericMethods.TryGetValue(generic.Name, out var methods)) {
+            if (_genericMethods.TryGetValue(templateName, out var methods)) {
                 var typeParamValues = TypeParamValues(generic.TypeParams, argTypes);
                 foreach (var method in methods) {
                     var specialized = new Specializer(substitution).Func(method, method.Name);
                     // the receiver type of a generic method names the template class
                     if (method.Receiver != null) {
-                        UseSymbol(generic.Name, method.Receiver.Type.Pos, _genericClassSymbols.TryGetValue(generic.Name, out var receiverSymbol) ? receiverSymbol : null);
+                        UseSymbol(generic.Name, method.Receiver.Type.Pos, _genericClassSymbols.TryGetValue(templateName, out var receiverSymbol) ? receiverSymbol : null);
                     }
                     // Phase C: expand comptime forms of this copy with the type parameters bound
                     _expander?.ExpandFunctionBody(specialized, typeParamValues);
@@ -440,7 +447,7 @@ public sealed class Checker {
                     minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
                         method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
                         minfo.ReturnType, method.IsPublic,
-                        _genericClassSymbols.TryGetValue(generic.Name, out var templateSymbol) ? templateSymbol : null, method.End);
+                        _genericClassSymbols.TryGetValue(templateName, out var templateSymbol) ? templateSymbol : null, method.End);
                     info.Methods[method.Name] = minfo;
                     info.MethodOrder.Add(minfo);
                     _pendingInstances.Enqueue(() => CheckFunctionBody(minfo));
@@ -448,6 +455,8 @@ public sealed class Checker {
             }
         } finally {
             _typeSubstitution = saved;
+            _currentFile = savedFile;
+            _currentPackage = savedPackage;
         }
         return instanceName;
     }
@@ -478,11 +487,18 @@ public sealed class Checker {
 
         var saved = _typeSubstitution;
         _typeSubstitution = substitution;
+        // resolve in the declaring package, exactly like a class instantiation
+        string savedFile = _currentFile;
+        string savedPackage = _currentPackage;
+        _currentFile = generic.File;
+        _currentPackage = PackageOf(generic.File);
         try {
             info.ParamTypes = specialized.Params.Select(p => ResolveType(p.Type)).ToArray();
             info.ReturnType = specialized.ReturnType == null ? SgType.Void : ResolveType(specialized.ReturnType);
         } finally {
             _typeSubstitution = saved;
+            _currentFile = savedFile;
+            _currentPackage = savedPackage;
         }
         _pendingInstances.Enqueue(() => CheckFunctionBody(info));
         return info;
