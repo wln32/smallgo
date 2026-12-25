@@ -30,33 +30,72 @@ knot run examples\hello.knot          # CLI 就是 knot
 
 ```powershell
 dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
+                                           #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
 .\tests\run-tests.ps1                      # 116 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
-dotnet publish -c Release -r win-x64 -p:KnotNative=true
-.\bin\Release\net10.0\win-x64\publish\knot.exe version
+dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      1.90 MB
+dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true   # -> knot-lsp.exe  2.57 MB
 ```
+
+### 两个可执行文件
+
+| 程序 | 是什么 | 为什么分开 |
+|---|---|---|
+| `knot.exe` | 编译器 CLI（`run`/`check`/`ast`/`types`/`symbols`/`tokens`/`lisp`） | 不需要 System.Text.Json、不需要正则引擎、不需要 LSP 循环 |
+| `knot-lsp.exe` | 语言服务器（LSP over stdin/stdout） | 把同一份 `Compiler/` 源码编进另一个 exe |
+
+以前是 `knot lsp` 一个程序干两件事，现在 `knot lsp` 会提示"语言服务器是 `knot-lsp.exe`"。
+分开的直接好处是**裁剪**：NativeAOT 只能裁掉"从入口点不可达"的代码，而 CLI 一旦不链接 LSP，
+System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就都不进 CLI 的二进制了
+（1.90 MB 而不是 2.90 MB）。VS Code 扩展两个都认：优先 `lsp\bin\<config>\<tfm>\knot-lsp.exe`，
+找不到就退回旧布局的 `knot.exe lsp`；`knot.path` 也可以直接指向原生发布的那一个。
 
 ### 原生构建（NativeAOT）
 
-`knot.csproj` 里 `<PublishAot>true</PublishAot>` 是常开的：`dotnet build` 仍然产出普通的
-`bin\Debug\net10.0\knot.exe`（测试脚本和 VS Code 扩展指的就是这个路径），而 `dotnet publish`
-产出不依赖 .NET 运行时的原生 exe。加 `-p:KnotNative=true` 会再打开一整套"按体积优化"的开关
-（关掉调试器支持、BCL 资源字符串、堆栈元数据，`OptimizationPreference=Size` 等）。
+`Directory.Build.props` 里 `<PublishAot>true</PublishAot>` 是常开的：`dotnet build` 仍产出普通的
+框架依赖版本（上面的 `bin\...` 路径，测试脚本和 VS Code 扩展用的就是它），`dotnet publish` 产出
+不依赖 .NET 运行时的原生 exe。加 `-p:KnotNative=true` 再打开一整套"按体积优化"的开关
+（关调试器支持、BCL 资源字符串、堆栈元数据、`OptimizationPreference=Size` 等）。
 
 | 构建 | 体积 | 依赖 | `knot version` | `knot check traits.knot` |
 |---|---|---|---|---|
-| `dotnet build`（Debug） | 529 KB / 5 个文件 | 需要 .NET 10 运行时 | 76 ms | 226 ms |
-| `dotnet publish -c Release -r win-x64` | 4.21 MB / 1 个文件 | 无 | — | — |
-| 同上 + `-p:KnotNative=true` | **2.90 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
+| `dotnet build`（Debug，框架依赖） | 529 KB / 5 个文件 | 需要 .NET 10 运行时 | 76 ms | 226 ms |
+| `knot.exe` 原生 + `KnotNative` | **1.90 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
+| `knot-lsp.exe` 原生 + `KnotNative` | **2.57 MB** / 1 个文件 | 无 | — | 首次编译 **1 ms** |
 | 参照：hello world 的 NativeAOT exe | 0.75 MB | 无 | — | — |
 
-两边的数字都含 PowerShell 起进程的约 31 ms 底噪，所以真实开销是"启动 ~45 ms → ~12 ms"、
+两边的数字都含 PowerShell 起进程约 31 ms 的底噪，所以真实开销是"启动 ~45 ms → ~12 ms"、
 "编译 ~195 ms → ~11 ms"；语言服务器日志里的首次编译更直观：**109 ms → 1 ms**（JIT 预热没了）。
-2.90 MB 里只有 0.75 MB 是运行时底座，剩下约 2.2 MB 是编译器自己。
+
+### 那两个可执行文件里到底装了什么
+
+`.\tests\size-report.ps1` 解析 ILC 的 `--map` 输出（`obj\...\native\*.map.xml`，每个节点带长度），
+按来源汇总——这是唯一能诚实回答"这 1.9 MB 是什么"的办法（`--mstat` 是二进制 blob，符号名混在
+里面，没法按节点拆）：
+
+| | `knot.exe` 1.90 MB | `knot-lsp.exe` 2.57 MB |
+|---|---|---|
+| 我们自己的编译器代码 | 400 KB | 426 KB |
+| System.Private.CoreLib | 499 KB | 787 KB |
+| 运行期数据/互操作（`__dehydrated_data`、冻结对象、元数据、分派表） | 595 KB | 913 KB |
+| 其它（EEType、静态区、字符串等） | 361 KB | 547 KB |
+| System.Text.Json | — | 84 KB（含连带依赖约 470 KB） |
+| System.Text.RegularExpressions | — | 删掉之前 132 KB + 20 KB 冻结表 |
+
+结论很直白：**真正的编译器只占 20%**，其余是运行时底座（0.75 MB 起步）+ 任何库的连带依赖。
+所以"还能更小吗"的答案是：能动的只有两处——
+
+1. **把 CLI 和 LSP 分开**（已做，-1.0 MB）。
+2. **去掉最后一个 `Regex` 用法**（已做，LSP -267 KB）：CompletionProvider 里原本用
+   `Regex.Match("^\\s*import\\s+(?:alias\\s+)?\"([^\"]*)$")` 判断光标是否在 import 路径里，
+   手写 20 行扫描就顶掉了整个正则引擎。`System.Text.Json` 保留（用户决定）：它在 LSP 里 84 KB 本体
+   + 连带约 470 KB，改成手写 JSON 能省这么多，但那是 7 个文件、几百处 JSON 构造的重写。
+3. 再往下就只能动 `our compiler code` 那 400 KB 了（Checker 最大，`CollectFunctions` 12 KB、
+   `CheckStmt` 11 KB 是单个最大的方法）——也就是砍功能，不值得。
 
 两个只有 AOT 才会暴露的坑（都已经修好，留在 `Compiler/Lsp/*.cs` 里当注释）：
 
@@ -82,8 +121,10 @@ knot types  <files...>                打印 AST + 每个表达式的解析类�
 knot symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 knot tokens <file>                    打印 token 流
 knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
-knot lsp                              语言服务器（stdin/stdout，给编辑器用）
 knot version | help
+
+语言服务器是另一个程序 knot-lsp：没有参数就直接在 stdin/stdout 上说 LSP
+```
 
 选项：
   --dump-ast / --dump-parse-ast / --dump-types / --dump-symbols / --dump-tokens
@@ -845,11 +886,14 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ## 语言服务器（LSP）
 
-`knot lsp` 就是一个 LSP 服务器（stdin/stdout，`Content-Length` 帧），零第三方依赖：
+`knot-lsp.exe` 就是一个 LSP 服务器（stdin/stdout，`Content-Length` 帧），零第三方依赖
+（`System.Text.Json` 是 .NET 自带的，除此之外什么都没用）。它是独立的程序，不是
+`knot lsp` 子命令——这样编译器 CLI 不必背 JSON 库和 LSP 循环：
 
 ```powershell
-.\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，121 条断言
+.\lsp\bin\Debug\net10.0\knot-lsp.exe       # 编辑器启动它，而不是人手动跑
+.\tests\test-lsp.ps1                       # 脚本化驱动一次完整会话，121 条断言
+$env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\test-lsp.ps1   # 测原生版
 ```
 
 **支持的能力（Stage 1 + Stage 2 + 包与编辑器体验）**：
@@ -871,7 +915,9 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 **用法**（VS Code）：`editors/vscode/` 里有一个零依赖的最小客户端（手写 JSON-RPC + 语法高亮），
 把它拷到 `%USERPROFILE%\.vscode\extensions\knot.knot-0.1.0\` 再重启 VS Code 即可；
-默认从工作区里找 `bin/Debug/net10.0/knot.exe`，也可以在设置里用 `knot.path` 指定。
+默认从工作区里找 `lsp\bin\Debug\net10.0\knot-lsp.exe`（找不到就退回旧的 `bin\Debug\net10.0\knot.exe`
+并用 `lsp` 参数启动），也可以在设置里用 `knot.path` 直接指定某个 exe——想用原生版就指向
+`lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe`。
 
 设计要点：
 

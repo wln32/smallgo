@@ -1,0 +1,59 @@
+<Project>
+
+  <!--
+    Shared by knot.csproj (the compiler CLI) and lsp/knot-lsp.csproj (the language server).
+    They are two separate executables on purpose: the CLI has no business carrying
+    System.Text.Json, the regex engine or an LSP loop, and NativeAOT can only trim
+    what is not reachable from an entry point.
+
+    dotnet build            -> bin\Debug\net10.0\knot.exe        + lsp\bin\Debug\net10.0\knot-lsp.exe
+    dotnet publish -c Release -r win-x64 [-p:KnotNative=true]   -> native single-file exes
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Knot</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!--
+      NativeAOT stays on for plain builds too, because that is what turns the AOT/trim
+      analyzers on: they are the only thing that catches "worked on the JIT, threw after
+      publish" bugs at build time (see the JsonArray.Add casts in Compiler/Lsp).
+    -->
+    <PublishAot>true</PublishAot>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <!-- size reports next to the binary: knot.mstat, knot.*.dgml.xml -->
+    <IlcGenerateMstatFile>true</IlcGenerateMstatFile>
+    <IlcGenerateDgmlFile>true</IlcGenerateDgmlFile>
+  </PropertyGroup>
+
+  <!--
+    Aggressive size trimming: -p:KnotNative=true. Removes the runtime features knot never uses
+    (debugger support, BCL resource strings, stack trace metadata, long argument messages) and
+    asks ILC to optimize for size instead of speed. Cost: BCL exception messages become resource
+    keys instead of text and ex.ToString() has no frames - drop the flag when debugging knot.
+  -->
+  <PropertyGroup Condition="'$(KnotNative)' == 'true'">
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StackTraceSupport>false</StackTraceSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <AutoreleasePoolSupport>false</AutoreleasePoolSupport>
+    <StartupHookSupport>false</StartupHookSupport>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <IlcMaxVectorTBitWidth>128</IlcMaxVectorTBitWidth>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+</Project>

@@ -2,7 +2,7 @@
   "name": "knot",
   "publisher": "knot",
   "displayName": "Knot",
-  "description": "Knot language support: diagnostics, hover, go-to-definition, document symbols, completion, references, rename and folding (via `knot lsp`)",
+  "description": "Knot language support: diagnostics, hover, go-to-definition, document symbols, completion, references, rename and folding (via knot-lsp)",
   "version": "0.1.0",
   "license": "MIT",
   "engines": {
@@ -42,7 +42,7 @@
         "knot.path": {
           "type": "string",
           "default": "",
-          "description": "Path to knot.exe (the language server is started as `<path> lsp`). Leave empty to look for bin/Debug/net10.0/knot.exe in the workspace."
+          "description": "Path to the language server: knot-lsp.exe (a knot.exe from an older build also works - it is started with `lsp`). Leave empty to look for lsp/bin/Debug/net10.0/knot-lsp.exe in the workspace."
         },
         "knot.scope": {
           "type": "string",

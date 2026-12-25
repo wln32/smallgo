@@ -1,13 +1,18 @@
-# Scripted LSP test: drives `knot lsp` with a recorded session and asserts on the
+# Scripted LSP test: drives the language server with a recorded session and asserts on the
 # JSON-RPC answers. No editor required.
 #
 #   pwsh tests/test-lsp.ps1
+#
+# The server is its own executable (knot-lsp.exe): `knot lsp` is gone, and the compiler CLI
+# does not link System.Text.Json or the LSP loop. Set KNOT_LSP to test another build, e.g.
+# the native one:  $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repo 'bin\Debug\net10.0\knot.exe'
+$exe = $env:KNOT_LSP
+if (-not $exe) { $exe = Join-Path $repo 'lsp\bin\Debug\net10.0\knot-lsp.exe' }
 if (-not (Test-Path $exe)) {
-    Write-Host "knot.exe not found: run 'dotnet build' first" -ForegroundColor Red
+    Write-Host "knot-lsp.exe not found: run 'dotnet build' first (looked in $exe)" -ForegroundColor Red
     exit 1
 }
 
@@ -149,7 +154,7 @@ $outFile = Join-Path $temp 'knot-lsp-out.txt'
 $errFile = Join-Path $temp 'knot-lsp-err.txt'
 [System.IO.File]::WriteAllBytes($inFile, [System.Text.Encoding]::UTF8.GetBytes(($session -join '')))
 
-$proc = Start-Process -FilePath $exe -ArgumentList 'lsp' -WorkingDirectory $repo -NoNewWindow -PassThru `
+$proc = Start-Process -FilePath $exe -WorkingDirectory $repo -NoNewWindow -PassThru `
     -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
 $exited = $proc.WaitForExit(20000)
 if (-not $exited) {

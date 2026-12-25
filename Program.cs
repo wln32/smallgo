@@ -36,7 +36,11 @@ internal static class Program {
             case "lisp":
                 return EvalLisp(rest);
             case "lsp":
-                return RunLsp();
+                // the server is a separate executable: this CLI has no LSP loop in it, and
+                // saying so beats a confusing "unknown command"
+                Console.Error.WriteLine("knot: the language server is knot-lsp.exe (run it with no arguments); " +
+                                        "'knot lsp' used to start it");
+                return 2;
             case "version":
             case "--version":
                 Console.WriteLine(Version);
@@ -135,16 +139,6 @@ internal static class Program {
         return true;
     }
 
-    /// <summary>Runs the language server on stdin/stdout (Content-Length framed JSON-RPC).</summary>
-    private static int RunLsp() {
-        // stdout carries the protocol: nothing else may write to it
-        var input = Console.OpenStandardInput();
-        var output = Console.OpenStandardOutput();
-        var connection = new Knot.Lsp.JsonRpcConnection(input, output);
-        var server = new Knot.Lsp.LspServer(connection, Console.Error);
-        return server.Run();
-    }
-
     /// <summary>Evaluates a lisp expression with the compiler's comptime library.</summary>
     private static int EvalLisp(List<string> args) {
         var programFiles = new List<string>();
@@ -231,8 +225,9 @@ internal static class Program {
               knot symbols <files...>            print the symbol table and name occurrences
               knot tokens <file>                 print the token stream
               knot lisp   <expr> [--program <files...>]   evaluate a lisp expression
-              knot lsp                           language server on stdin/stdout (LSP)
               knot version | help
+
+            the language server is a separate program: knot-lsp.exe (LSP on stdin/stdout)
 
             options:
               --dump-ast              print the AST

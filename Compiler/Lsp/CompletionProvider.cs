@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Knot.Semantics;
 using Knot.Syntax;
 
@@ -71,16 +70,51 @@ public static class CompletionProvider {
     /// <summary>
     /// True when the cursor sits inside the quoted path of an <c>import</c> line, with
     /// <paramref name="pathStart"/> at the first character inside the quotes.
+    /// <para>
+    /// Scanned by hand rather than with <c>Regex</c>: this is the only regular expression in the
+    /// compiler, and linking System.Text.RegularExpressions into the language server for it costs
+    /// 150 KB of native code (the engine plus its frozen tables) - more than the whole completion
+    /// provider that uses it. The grammar is <c>import [alias] "path</c>, with the cursor after
+    /// the closing quote absent (the path is still being typed).
+    /// </para>
     /// </summary>
     private static bool ImportPathAt(string source, int offset, out int pathStart) {
         pathStart = offset;
         int lineStart = offset > 0 ? source.LastIndexOf('\n', offset - 1) + 1 : 0;
-        string line = source.Substring(lineStart, offset - lineStart);
-        var match = Regex.Match(line, "^\\s*import\\s+(?:[A-Za-z_][A-Za-z0-9_]*\\s+)?\"([^\"]*)$");
-        if (!match.Success) return false;
-        pathStart = lineStart + match.Groups[0].Length - match.Groups[1].Length;
+        int i = lineStart;
+        while (i < offset && (source[i] == ' ' || source[i] == '\t')) i++;
+        if (!SkipWord(source, ref i, offset, "import")) return false;
+        if (i >= offset || source[i] != ' ' && source[i] != '\t') return false;
+        while (i < offset && (source[i] == ' ' || source[i] == '\t')) i++;
+
+        // an optional alias, then the opening quote
+        if (i < offset && source[i] != '"') {
+            if (!IsNameStart(source[i])) return false;
+            while (i < offset && IsNameChar(source[i])) i++;
+            if (i >= offset || source[i] != ' ' && source[i] != '\t') return false;
+            while (i < offset && (source[i] == ' ' || source[i] == '\t')) i++;
+        }
+        if (i >= offset || source[i] != '"') return false;
+        i++;
+        pathStart = i;
+        // nothing but the path may follow: the quote after the cursor is not typed yet
+        while (i < offset && source[i] != '"') i++;
+        return i == offset;
+    }
+
+    /// <summary>True when the text at <paramref name="i"/> is <paramref name="word"/> as a whole word.</summary>
+    private static bool SkipWord(string source, ref int i, int limit, string word) {
+        if (i + word.Length > limit) return false;
+        for (int k = 0; k < word.Length; k++) {
+            if (source[i + k] != word[k]) return false;
+        }
+        int end = i + word.Length;
+        if (end < limit && IsNameChar(source[end])) return false;
+        i = end;
         return true;
     }
+
+    private static bool IsNameStart(char c) => char.IsLetter(c) || c == '_';
 
     /// <summary>Every package of the module as an import path ("app/shapes"), for an import line.</summary>
     private static bool AddImportPaths(JsonArray items, Compilation compilation, string source, int start, int end) {

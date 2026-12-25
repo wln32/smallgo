@@ -1,12 +1,10 @@
-// Minimal VS Code client for `knot lsp`.
+// Minimal VS Code client for the Knot language server (knot-lsp).
 // No npm dependencies: JSON-RPC over stdio is hand rolled, so installing the extension is just
 // "copy this folder into ~/.vscode/extensions/knot.knot-0.1.0".
 const vscode = require('vscode');
 const path = require('path');
 const cp = require('child_process');
-const { findServer, EXE_NAME } = require('./findServer');
-
-const SERVER_ARGS = ['lsp'];
+const { findServer, argsFor, EXE_NAME, SERVER_EXE_NAME } = require('./findServer');
 
 let outputChannel = null;
 let diagnostics = null;
@@ -18,8 +16,9 @@ function log(message) {
 }
 
 /**
- * Finds knot.exe: the "knot.path" setting wins, then bin/<config>/<tfm>/knot.exe in each
- * root and its parents (so opening a sub-folder of the compiler repo still works), then PATH.
+ * Finds the server: the "knot.path" setting wins, then knot-lsp.exe (and, for older builds,
+ * knot.exe) under bin/<config>/<tfm>/ in each root and its parents - so opening a sub-folder of
+ * the compiler repo still works - then PATH.
  */
 function resolveServerPath(roots) {
     const configured = vscode.workspace.getConfiguration('knot').get('path');
@@ -28,7 +27,7 @@ function resolveServerPath(roots) {
     return found;
 }
 
-/** One running `knot lsp` process with a tiny JSON-RPC client on top of stdio. */
+/** One running language server process with a tiny JSON-RPC client on top of stdio. */
 class Server {
     constructor(serverPath, rootPath) {
         this.pending = new Map();
@@ -36,9 +35,10 @@ class Server {
         this.nextId = 1;
         this.notifications = [];
         this.exited = false;
+        this.args = argsFor(serverPath);
 
-        this.process = cp.spawn(serverPath, SERVER_ARGS, { cwd: rootPath || undefined });
-        log(`started: ${serverPath} ${SERVER_ARGS.join(' ')}`);
+        this.process = cp.spawn(serverPath, this.args, { cwd: rootPath || undefined });
+        log(`started: ${serverPath} ${this.args.join(' ')}`);
 
         let buffer = Buffer.alloc(0);
         this.process.stdout.on('data', (chunk) => {
@@ -148,7 +148,7 @@ function startServer(context, documentHint) {
     if (!serverPath) {
         log(`not found. Looked from: ${workspaceRoot || '(no workspace) ' + (documentHint ? documentHint.uri.fsPath : '')}`);
         vscode.window.showErrorMessage(
-            'Knot: knot.exe not found. Run "dotnet build" in the compiler repo, ' +
+            'Knot: knot-lsp.exe not found. Run "dotnet build" in the compiler repo, ' +
             'or locate the executable.', 'Locate…', 'Open Output').then((choice) => {
             if (choice === 'Open Output') {
                 outputChannel.show(true);
@@ -157,7 +157,7 @@ function startServer(context, documentHint) {
             if (choice !== 'Locate…') return;
             vscode.window.showOpenDialog({
                 canSelectMany: false,
-                openLabel: 'Use this knot.exe',
+                openLabel: 'Use this knot-lsp.exe',
                 filters: process.platform === 'win32' ? { Knot: ['exe'] } : undefined,
             }).then((files) => {
                 if (!files || files.length === 0) return;

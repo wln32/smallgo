@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Knot language server. A separate executable so that the compiler CLI does not have to
+    carry System.Text.Json, System.Text.RegularExpressions and the LSP loop around (and so that
+    NativeAOT trims them out of the CLI). Shared settings are in ..\Directory.Build.props.
+
+      dotnet build                         -> lsp\bin\Debug\net10.0\knot-lsp.exe
+      dotnet publish -c Release -r win-x64 -p:KnotNative=true
+                                           -> lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe
+
+    The compiler itself is compiled into this binary from the sibling sources: an LSP needs the
+    same parser, checker and interpreter the CLI uses, and sharing the files keeps one copy of
+    the truth (a separate class library would just add an assembly).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>knot-lsp</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Compiler\**\*.cs" LinkBase="Compiler" />
+  </ItemGroup>
+
+</Project>
