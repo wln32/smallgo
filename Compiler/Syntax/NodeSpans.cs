@@ -27,7 +27,7 @@ public static class NodeSpans {
         var result = new Dictionary<string, Dictionary<int, Span>>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files) {
             var spans = new Dictionary<int, Span>();
-            var walker = new Walker(spans);
+            var walker = new Walker(spans, file.Source);
             walker.Program(file.Program);
             result[file.Path] = spans;
         }
@@ -36,9 +36,33 @@ public static class NodeSpans {
 
     private sealed class Walker {
         private readonly Dictionary<int, Span> _spans;
+        private readonly string _source;
 
-        public Walker(Dictionary<int, Span> spans) {
+        public Walker(Dictionary<int, Span> spans, string source) {
             _spans = spans;
+            _source = source;
+        }
+
+        /// <summary>
+        /// A declaration's body is not part of "the declaration" as far as an error message is
+        /// concerned: a duplicate name or a missing return is about the header, so the span stops at
+        /// the end of the line the declaration starts on.
+        /// </summary>
+        private void NoteDeclaration(Node node) {
+            var end = node.End;
+            if (end.Line > node.Pos.Line) {
+                int offset = node.Pos.Offset;
+                while (offset > 0 && offset <= _source.Length && _source[offset - 1] != '\n') offset--;
+                int lineEnd = offset;
+                while (lineEnd < _source.Length && _source[lineEnd] != '\n') lineEnd++;
+                // the header line, minus the trailing whitespace
+                while (lineEnd > node.Pos.Offset && char.IsWhiteSpace(_source[lineEnd - 1])) lineEnd--;
+                if (lineEnd > node.Pos.Offset) {
+                    Note(node.Pos, new SourcePos(node.Pos.File, node.Pos.Line, 1, lineEnd));
+                    return;
+                }
+            }
+            Note(node);
         }
 
         private void Note(Node? node, SourcePos? start = null) {
@@ -72,23 +96,23 @@ public static class NodeSpans {
         }
 
         private void Decl(Decl decl) {
-            Note(decl);
+            NoteDeclaration(decl);
             switch (decl) {
                 case ClassDecl cls:
                     foreach (var property in cls.Properties) {
-                        Note(property);
+                        NoteDeclaration(property);
                         Block(property.Getter);
                         Block(property.Setter);
                     }
                     if (cls.Indexer != null) {
-                        Note(cls.Indexer);
+                        NoteDeclaration(cls.Indexer);
                         Block(cls.Indexer.Getter);
                         Block(cls.Indexer.Setter);
                     }
                     break;
                 case TraitDecl trait:
                     foreach (var method in trait.Methods) {
-                        Note(method);
+                        NoteDeclaration(method);
                         Block(method.Body);
                     }
                     break;

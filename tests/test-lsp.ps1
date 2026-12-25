@@ -357,6 +357,11 @@ $fixmeDiagnostics = @($fixmePublished.params.diagnostics)
 $privateDiag = $fixmeDiagnostics | Where-Object { $_.message -like '*is private*' } | Select-Object -First 1
 Check ($null -ne $privateDiag) "the private access is reported in fixme.knot"
 Check (($privateDiag.range.end.character - $privateDiag.range.start.character) -eq 'shapes.hidden'.Length) "the range covers the whole 'shapes.hidden', not just the dot"
+$duplicateDiag = $fixmeDiagnostics | Where-Object { $_.message -like '*already declared*' } | Select-Object -First 1
+Check ($null -ne $duplicateDiag) "a duplicate declaration is reported"
+Check ($duplicateDiag.range.end.line -eq $duplicateDiag.range.start.line) "a duplicate declaration marks one line, not the whole function"
+Check (($duplicateDiag.range.end.character - $duplicateDiag.range.start.character) -eq 'fixme'.Length) "a duplicate declaration marks only the name"
+
 $missingDiag = $fixmeDiagnostics | Where-Object { $_.message -like '*undefined*' } | Select-Object -First 1
 Check (($missingDiag.range.end.character - $missingDiag.range.start.character) -eq 'colours'.Length) "an undefined package underlines the whole name"
 

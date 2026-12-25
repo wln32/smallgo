@@ -201,11 +201,11 @@ public sealed class Checker {
                 if (decl is not TraitDecl trait) continue;
                 string name = Qualified(trait.Name, trait.File);
                 if (_result.Traits.ContainsKey(name)) {
-                    Error(trait.Pos, $"trait '{trait.Name}' is already declared at {_result.Traits[name].Pos}");
+                    Error(trait.NamePos, $"trait '{trait.Name}' is already declared at {_result.Traits[name].Pos}");
                     continue;
                 }
                 if (_result.Classes.ContainsKey(name)) {
-                    Error(trait.Pos, $"'{trait.Name}' is already declared as a class");
+                    Error(trait.NamePos, $"'{trait.Name}' is already declared as a class");
                     continue;
                 }
                 var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
@@ -218,7 +218,7 @@ public sealed class Checker {
                         ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType),
                     };
                     if (info.MethodByName.ContainsKey(method.Name)) {
-                        Error(method.Pos, $"trait '{trait.Name}' already has a method named '{method.Name}'");
+                        Error(method.NamePos.Line > 0 ? method.NamePos : method.Pos, $"trait '{trait.Name}' already has a method named '{method.Name}'");
                         continue;
                     }
                     minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
@@ -646,7 +646,7 @@ public sealed class Checker {
             foreach (var property in generic.Properties) {
                 var type = ResolveType(property.Type);
                 if (info.PropertyByName.ContainsKey(property.Name)) {
-                    Error(property.Pos, $"class '{generic.Name}' already has a property named '{property.Name}'");
+                    Error(property.NamePos, $"class '{generic.Name}' already has a property named '{property.Name}'");
                     continue;
                 }
 
@@ -860,16 +860,16 @@ public sealed class Checker {
                             SgType.Error, property.IsPublic, _genericClassSymbols[name], property.End);
                     }
                     if (!_genericClasses.TryAdd(name, cls)) {
-                        Error(cls.Pos, $"class '{cls.Name}' is already declared at {_genericClasses[name].Pos}");
+                        Error(cls.NamePos, $"class '{cls.Name}' is already declared at {_genericClasses[name].Pos}");
                     }
                     if (_result.Classes.ContainsKey(name)) {
-                        Error(cls.Pos, $"'{cls.Name}' is already declared as a non-generic class at {_result.Classes[name].Pos}");
+                        Error(cls.NamePos, $"'{cls.Name}' is already declared as a non-generic class at {_result.Classes[name].Pos}");
                     }
                     continue;
                 }
 
                 if (_result.Classes.ContainsKey(name)) {
-                    Error(cls.Pos, $"class '{cls.Name}' is already declared at {_result.Classes[name].Pos}");
+                    Error(cls.NamePos, $"class '{cls.Name}' is already declared at {_result.Classes[name].Pos}");
                     continue;
                 }
                 var info = new ClassInfo(name, cls.IsPublic, cls.File, cls.Pos);
@@ -893,7 +893,7 @@ public sealed class Checker {
                 foreach (var property in cls.Properties) {
                     var type = ResolveType(property.Type);
                     if (info.PropertyByName.ContainsKey(property.Name)) {
-                        Error(property.Pos, $"class '{cls.Name}' already has a property named '{property.Name}'");
+                        Error(property.NamePos, $"class '{cls.Name}' already has a property named '{property.Name}'");
                         continue;
                     }
 
@@ -1073,7 +1073,7 @@ public sealed class Checker {
                             fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, SgType.Error, fn.IsPublic, null, fn.End);
                     }
                     if (!_genericFunctions.TryAdd(genericName, fn)) {
-                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_genericFunctions[genericName].Pos}");
+                        Error(fn.NamePos, $"function '{fn.Name}' is already declared at {_genericFunctions[genericName].Pos}");
                     }
                     continue;
                 }
@@ -1101,7 +1101,7 @@ public sealed class Checker {
                         _genericMethods[receiverName] = list;
                     }
                     if (list.Any(m => m.Name == fn.Name)) {
-                        Error(fn.Pos, $"class '{gcls.Name}' already has a method named '{fn.Name}'");
+                        Error(fn.NamePos, $"class '{gcls.Name}' already has a method named '{fn.Name}'");
                         continue;
                     }
                     list.Add(fn);
@@ -1118,7 +1118,7 @@ public sealed class Checker {
                 info.ParamNames = fn.Params.Select(p => p.Name).ToArray();
                 var seen = new HashSet<string>();
                 foreach (var p in fn.Params) {
-                    if (!seen.Add(p.Name)) Error(p.Pos, $"duplicate parameter '{p.Name}'");
+                    if (!seen.Add(p.Name)) Error(p.NamePos.Line > 0 ? p.NamePos : p.Pos, $"duplicate parameter '{p.Name}'");
                     paramTypes.Add(ResolveType(p.Type));
                 }
                 info.ParamTypes = paramTypes.ToArray();
@@ -1127,11 +1127,11 @@ public sealed class Checker {
                 if (fn.Receiver == null) {
                     string functionName = Qualified(fn.Name, fn.File);
                     if (_result.Functions.ContainsKey(functionName)) {
-                        Error(fn.Pos, $"function '{fn.Name}' is already declared at {_result.Functions[functionName].Pos}");
+                        Error(fn.NamePos, $"function '{fn.Name}' is already declared at {_result.Functions[functionName].Pos}");
                         continue;
                     }
                     if (_result.Classes.ContainsKey(functionName)) {
-                        Error(fn.Pos, $"'{fn.Name}' is already declared as a class");
+                        Error(fn.NamePos, $"'{fn.Name}' is already declared as a class");
                         continue;
                     }
                     info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Function,
@@ -1150,11 +1150,11 @@ public sealed class Checker {
                     continue;
                 }
                 if (owner.PropertyByName.ContainsKey(fn.Name)) {
-                    Error(fn.Pos, $"class '{owner.Name}' already has a property named '{fn.Name}'");
+                    Error(fn.NamePos, $"class '{owner.Name}' already has a property named '{fn.Name}'");
                     continue;
                 }
                 if (owner.Methods.ContainsKey(fn.Name)) {
-                    Error(fn.Pos, $"class '{owner.Name}' already has a method named '{fn.Name}' at {owner.Methods[fn.Name].Pos}");
+                    Error(fn.NamePos, $"class '{owner.Name}' already has a method named '{fn.Name}' at {owner.Methods[fn.Name].Pos}");
                     continue;
                 }
                 if (seen.Contains(fn.Receiver.Name)) {
@@ -1187,11 +1187,11 @@ public sealed class Checker {
                 if (decl is not ValueDecl vd) continue;
                 string globalName = Qualified(vd.Name, vd.File);
                 if (_result.Globals.ContainsKey(globalName)) {
-                    Error(vd.Pos, $"'{vd.Name}' is already declared at {_result.Globals[globalName].Pos}");
+                    Error(vd.NamePos, $"'{vd.Name}' is already declared at {_result.Globals[globalName].Pos}");
                     continue;
                 }
                 if (_result.Functions.ContainsKey(globalName) || _result.Classes.ContainsKey(globalName)) {
-                    Error(vd.Pos, $"'{vd.Name}' is already declared as a {(vd.IsConst ? "constant" : "variable")} name that collides with another declaration");
+                    Error(vd.NamePos, $"'{vd.Name}' is already declared as a {(vd.IsConst ? "constant" : "variable")} name that collides with another declaration");
                     continue;
                 }
                 var info = new VarInfo(globalName, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
@@ -1351,7 +1351,7 @@ public sealed class Checker {
                 var localSymbol = DeclareSymbol(v.Name, v.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
                     v.NamePos.Line > 0 ? v.NamePos : v.Pos, v.Pos, type, false, _currentCallableSymbol, v.Init?.End ?? v.Type?.End ?? v.NamePos);
                 if (!_scope.Define(v.Name, type, v.IsConst, localSymbol)) {
-                    Error(v.Pos, $"'{v.Name}' is already declared in this block");
+                    Error(v.NamePos.Line > 0 ? v.NamePos : v.Pos, $"'{v.Name}' is already declared in this block");
                 }
                 _result.Types[v] = type;
                 break;

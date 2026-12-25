@@ -365,10 +365,11 @@ public sealed class LspServer {
         int length = 1;
         var occurrence = _compilation?.Result.OccurrenceAt(pos);
         if (occurrence != null) length = occurrence.Length;
+        string? fileSource = _sources.TryGetValue(pos.File, out var fileText) ? fileText : null;
 
         if (_spans.TryGetValue(pos.File, out var spans) && spans.TryGetValue(pos.Offset, out var span) &&
             span.End.Offset > pos.Offset) {
-            string? source = _sources.TryGetValue(pos.File, out var text) ? text : null;
+            string? source = fileSource;
             int endOffset = span.End.Offset;
             if (source != null) {
                 // a span ends where the next token starts, which may be a newline away
@@ -386,6 +387,15 @@ public sealed class LspServer {
                     ["end"] = new JsonObject { ["line"] = endLine, ["character"] = endCharacter },
                 };
             }
+        }
+        // no node and no recorded name (a duplicate declaration never got a symbol): the identifier
+        // written at that position is still the thing the message is about
+        if (fileSource != null) {
+            int end = pos.Offset;
+            while (end < fileSource.Length && (char.IsLetterOrDigit(fileSource[end]) || fileSource[end] == '_' || fileSource[end] == '?')) {
+                end++;
+            }
+            if (end > pos.Offset) length = end - pos.Offset;
         }
         return LspJson.Range(Math.Max(0, pos.Line - 1), Math.Max(0, pos.Column - 1), length);
     }

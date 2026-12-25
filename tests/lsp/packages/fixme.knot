@@ -9,3 +9,8 @@ func fixme() int64 {
     println(colours.Red())
     return 1
 }
+
+// a second 'fixme': a duplicate declaration marks the name, not the whole function
+func fixme() int64 {
+    return 2
+}
