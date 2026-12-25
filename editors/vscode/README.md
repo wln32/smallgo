@@ -61,7 +61,8 @@ The extension activates on the first `.knot` file. To see what the server is doi
 | **Find references** | `Shift+F12` on a name → every place it is used, declaration included |
 | **Rename** | `F2` on a name → renames the declaration and every use (even across files); reserved words like `class` are refused with a message |
 | **Folding** | the `{ }` blocks of classes/functions/`if`/`for` fold (`Ctrl+Shift+[`), plus multi-line `/* */` comments |
-| **Syntax highlighting** | `.knot` files get keywords/types/comments/strings |
+| **Syntax highlighting** | `.knot` files get keywords/types/comments/strings — `package` / `import` are keywords, the package name after `package` and an import alias are highlighted as namespaces, the import path as a string |
+| **Packages** | hover `shapes` (or the path on an `import` line) → `package shapes`, its import path, file count and where its `package` clause is; F12 on `shapes` → that clause; `shapes.` → what the package exports (`public` only); inside `import "` → the module's package paths |
 | **Live updating** | fix an error → the squiggle disappears on save/typing |
 
 ## 5. If something does not work

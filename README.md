@@ -483,6 +483,8 @@ public func main() {
 - **comptime 反射**能查包：`(packages)`、`(classes-of "shapes")`、`(functions-of "shapes")`、
   `(package-of "Point")`；`(classes)` / `(functions)` 仍然是整个程序的名字（同名时用 `package-of` 区分）。
 - **`knot --dump-packages`** 打印模块、包列表和加载顺序（依赖在前，入口最后）。
+- **编辑器**：语法高亮认得 `package` / `import` 与包名；hover 包名和 import 路径有说明，F12 跳到
+  那个包的 `package` 子句，`shapes.` 与 `import "` 后面都有补全（见"语言服务器"一节）。
 - CLI 一次给多个**不同目录**的文件会报错：`a package is one directory`——多文件属于同一个包时把目录写对即可。
 
 ---
@@ -725,7 +727,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，49 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，71 条断言
 ```
 
 **支持的能力（Stage 1 + Stage 2）**：
@@ -739,6 +741,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
+| **包的支持** | `package` / `import` 关键字和包名有语法高亮；hover 包名（`shapes` 或 import 路径）显示包名、导入路径、文件数与 `package` 子句所在行；F12 跳到那个包的 `package` 子句；`import "` 里补全本模块的包路径 |
 | **文档大纲** | class → 字段/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |
 | **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
 
