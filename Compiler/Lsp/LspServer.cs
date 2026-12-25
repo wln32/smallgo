@@ -173,7 +173,10 @@ public sealed class LspServer {
         _documents.SetWorkspace(rootPath);
         var settings = LspJson.Obj(parameters, "initializationOptions");
         string? scope = LspJson.Str(settings, "scope");
-        if (scope != null) _documents.Scope = scope;
+        if (scope != null) {
+            // a client says "package"; the store calls that "directory"
+            _documents.Scope = scope == "package" ? "directory" : scope;
+        }
 
         var capabilities = new JsonObject {
             // 1 = full sync: Knot compiles the whole program on every change

@@ -193,6 +193,11 @@ function startServer(context, documentHint) {
     current.request('initialize', {
         processId: process.pid,
         rootUri: workspaceRoot ? vscode.Uri.file(workspaceRoot).toString() : null,
+        // what counts as one program: the document's folder (default), the whole workspace, or
+        // only the document itself (for a folder of unrelated snippets)
+        initializationOptions: {
+            scope: vscode.workspace.getConfiguration('knot').get('scope') || 'package',
+        },
         capabilities: {
             textDocument: {
                 hover: { contentFormat: ['markdown'] },

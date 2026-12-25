@@ -1,8 +1,8 @@
 // A trait is a set of method signatures a class can promise to provide. A method with a body is a
-// default: implementing classes get it unless they override it. 'T: Shape' is the gate: a generic
+// default: implementing classes get it unless they override it. 'T: Measurable' is the gate: a generic
 // body may call the trait's methods because T promised them.
 
-trait Shape {
+trait Measurable {
     func area() float64                          // required: signature only
     func name() string {                         // default: used unless the impl overrides it
         return "shape"
@@ -16,7 +16,7 @@ public class Square {
     public side float64
 }
 
-impl Shape for Square {
+impl Measurable for Square {
     func area() float64 {
         return this.side * this.side
     }
@@ -30,14 +30,14 @@ public class Rect {
     public h float64
 }
 
-impl Shape for Rect {
+impl Measurable for Rect {
     func area() float64 {
         return this.w * this.h
     }
 }
 
-// T: Shape — the constraint is a gate, and inside the body the trait's methods are available
-func Total[T: Shape](xs List[T]) float64 {
+// T: Measurable — the constraint is a gate, and inside the body the trait's methods are available
+func Total[T: Measurable](xs List[T]) float64 {
     var sum float64 = 0
     for _, x := range xs {
         sum += x.area()
@@ -60,6 +60,6 @@ func main() {
 
     // reflection sees the promises
     println(comptime (string-join (traits "Square") ","))
-    println(comptime (implements? "Rect" "Shape"))
-    println(comptime (string-join (trait-methods "Shape") ","))
+    println(comptime (implements? "Rect" "Measurable"))
+    println(comptime (string-join (trait-methods "Measurable") ","))
 }

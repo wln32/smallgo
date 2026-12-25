@@ -43,6 +43,16 @@
           "type": "string",
           "default": "",
           "description": "Path to knot.exe (the language server is started as `<path> lsp`). Leave empty to look for bin/Debug/net10.0/knot.exe in the workspace."
+        },
+        "knot.scope": {
+          "type": "string",
+          "enum": [
+            "package",
+            "folder",
+            "file"
+          ],
+          "default": "package",
+          "description": "What counts as one program: 'package' compiles the document's folder plus everything its imports pull in (one directory is one package), 'folder' compiles the whole workspace, 'file' compiles only the document itself (use it in a folder of unrelated snippets, e.g. test cases that each declare main)."
         }
       }
     },

@@ -15,10 +15,18 @@ public sealed class DocumentStore {
     public IReadOnlyCollection<string> OpenPaths => _open.Keys;
     public IReadOnlyCollection<string> WorkspacePaths => _workspace;
 
-    /// <summary>"directory" (default) or "folder".</summary>
+    /// <summary>
+    /// What counts as one program: "directory" (default — the document's folder plus open buffers,
+    /// and everything the imports pull in), "folder" (the whole workspace) or "file" (only the
+    /// document itself).
+    /// </summary>
     public string Scope {
         get => _scope;
-        set => _scope = value == "folder" ? "folder" : "directory";
+        set => _scope = value switch {
+            "folder" => "folder",
+            "file" => "file",
+            _ => "directory",
+        };
     }
 
     /// <summary>Scans a workspace folder for Knot sources.</summary>
@@ -72,7 +80,9 @@ public sealed class DocumentStore {
 
     /// <summary>
     /// The files that form one program, given the document being worked on: its directory (or the
-    /// whole workspace in "folder" scope) plus every open buffer.
+    /// whole workspace in "folder" scope) plus every open buffer. In "file" scope only the document
+    /// itself is compiled — which is what a directory of unrelated snippets (a folder of test
+    /// cases) needs, since there every file declares its own <c>main</c>.
     /// </summary>
     public List<string> ProgramPaths(string? activePath) {
         var paths = new List<string>();
@@ -81,6 +91,11 @@ public sealed class DocumentStore {
         void Add(string path) {
             string full = Path.GetFullPath(path);
             if (seen.Add(full)) paths.Add(full);
+        }
+
+        if (_scope == "file") {
+            if (!string.IsNullOrEmpty(activePath)) Add(activePath);
+            return paths;
         }
 
         if (_scope == "folder") {
