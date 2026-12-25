@@ -185,7 +185,7 @@ public sealed class LspServer {
             ["definitionProvider"] = true,
             ["documentSymbolProvider"] = true,
             ["completionProvider"] = new JsonObject {
-                ["triggerCharacters"] = new JsonArray { ".", "?" },
+                ["triggerCharacters"] = new JsonArray { (JsonNode)".", (JsonNode)"?" },
                 ["resolveProvider"] = false,
             },
             ["referencesProvider"] = true,
@@ -196,7 +196,7 @@ public sealed class LspServer {
                 ["full"] = true,
             },
             ["codeActionProvider"] = new JsonObject {
-                ["codeActionKinds"] = new JsonArray { "quickfix" },
+                ["codeActionKinds"] = new JsonArray { (JsonNode)"quickfix" },
             },
         };
         _connection.Respond(id, new JsonObject {
@@ -419,7 +419,7 @@ public sealed class LspServer {
         return (line, offset - lineStart);
     }
 
-    private JsonObject ToLspDiagnostic(Diagnostic diagnostic) {
+    private JsonNode ToLspDiagnostic(Diagnostic diagnostic) {
         SourcePos pos = diagnostic.Pos;
         int line = Math.Max(0, pos.Line - 1);
         int character = Math.Max(0, pos.Column - 1);
@@ -681,7 +681,7 @@ public sealed class LspServer {
         _connection.Respond(id, result);
     }
 
-    private JsonObject SymbolNode(Symbol symbol, Dictionary<Symbol, List<Symbol>> children) {
+    private JsonNode SymbolNode(Symbol symbol, Dictionary<Symbol, List<Symbol>> children) {
         // the declaration's full span makes the outline range sensible; the identifier itself is
         // the selection range
         var node = new JsonObject {

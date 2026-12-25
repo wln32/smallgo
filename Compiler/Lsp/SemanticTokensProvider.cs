@@ -80,11 +80,13 @@ public static class SemanticTokensProvider {
             int deltaLine = first ? line : line - previousLine;
             int deltaStart = deltaLine == 0 ? character - previousCharacter : character;
             if (!first && deltaLine == 0 && deltaStart < 0) continue;   // out of order: skip rather than break the stream
-            data.Add(deltaLine);
-            data.Add(deltaStart);
-            data.Add(Math.Max(token.Length, 1));
-            data.Add(token.Type);
-            data.Add(token.Modifiers);
+            // the cast picks JsonArray.Add(JsonNode); Add<T> would need serializer metadata,
+            // which NativeAOT trims away
+            data.Add((JsonNode)deltaLine);
+            data.Add((JsonNode)deltaStart);
+            data.Add((JsonNode)Math.Max(token.Length, 1));
+            data.Add((JsonNode)token.Type);
+            data.Add((JsonNode)token.Modifiers);
             previousLine = line;
             previousCharacter = character;
             first = false;

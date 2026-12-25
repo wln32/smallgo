@@ -12,7 +12,7 @@ namespace Knot.Lsp;
 /// </summary>
 public static class CodeActionProvider {
     public static JsonArray Build(Compilation compilation, string path, string source, SourcePos pos,
-        Func<string, string> absolutePath, Func<Diagnostic, JsonObject> toLspDiagnostic) {
+        Func<string, string> absolutePath, Func<Diagnostic, JsonNode> toLspDiagnostic) {
         var actions = new JsonArray();
         if (pos.Line <= 0) return actions;
 
@@ -28,7 +28,7 @@ public static class CodeActionProvider {
 
         // ---- the three fixes -------------------------------------------------------------
 
-        JsonObject? RemoveUnusedImport(Compilation c, string file, string text, Diagnostic diagnostic, string target) {
+        JsonNode? RemoveUnusedImport(Compilation c, string file, string text, Diagnostic diagnostic, string target) {
             if (!diagnostic.Message.StartsWith("imported package '", StringComparison.Ordinal)) return null;
             string name = ImportNameOf(diagnostic.Message);
             if (name.Length == 0) return null;
@@ -43,7 +43,7 @@ public static class CodeActionProvider {
             return Action($"Remove unused import {name}", diagnostic, target, Range(text, start, end), "");
         }
 
-        JsonObject? MakePublic(Compilation c, string file, string text, Diagnostic diagnostic, SourcePos cursor, string target) {
+        JsonNode? MakePublic(Compilation c, string file, string text, Diagnostic diagnostic, SourcePos cursor, string target) {
             if (!diagnostic.Message.Contains("is private to package", StringComparison.Ordinal)) return null;
 
             var occurrence = c.Result.OccurrenceAt(cursor) ?? c.Result.OccurrenceAt(diagnostic.Pos);
@@ -69,7 +69,7 @@ public static class CodeActionProvider {
                 Range(declarationSource, start, start + replaceLength), replacement);
         }
 
-        JsonObject? AddMissingImport(Compilation c, string file, string text, Diagnostic diagnostic, string target) {
+        JsonNode? AddMissingImport(Compilation c, string file, string text, Diagnostic diagnostic, string target) {
             string name = UndefinedNameOf(diagnostic.Message);
             if (name.Length == 0) return null;
             string? importPath = FindPackagePath(c, name);
@@ -92,14 +92,14 @@ public static class CodeActionProvider {
                 Range(text, insertAt, insertAt), $"{prefix}import \"{importPath}\"\n");
         }
 
-        JsonObject Action(string title, Diagnostic diagnostic, string target, JsonObject range, string newText) => new() {
+        JsonNode Action(string title, Diagnostic diagnostic, string target, JsonObject range, string newText) => new JsonObject {
             ["title"] = title,
             ["kind"] = "quickfix",
             ["diagnostics"] = new JsonArray { toLspDiagnostic(diagnostic) },
             ["edit"] = new JsonObject {
                 ["changes"] = new JsonObject {
                     [target] = new JsonArray {
-                        new JsonObject { ["range"] = range, ["newText"] = newText },
+                        (JsonNode)new JsonObject { ["range"] = range, ["newText"] = newText },
                     },
                 },
             },

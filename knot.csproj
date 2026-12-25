@@ -8,7 +8,55 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
+
     <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!--
+    NativeAOT: `dotnet publish -c Release -r win-x64` produces a standalone native knot.exe
+    (no .NET runtime needed). `dotnet build` still produces the usual framework-dependent
+    bin\Debug\net10.0\knot.exe that the tests and the VS Code extension use, unchanged.
+
+    PublishAot also turns the AOT/trim analyzers on during a plain build, which is the point:
+    the LSP once built clean and then threw NotSupportedException at runtime because
+    JsonArray.Add<T> needs serializer metadata that AOT trims away (see the casts in
+    Compiler/Lsp/*.cs). Without the analyzer that class of bug is invisible.
+  -->
+  <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <!-- size reports next to the binary: knot.mstat (per-node sizes), knot.dgml (dependency graph) -->
+    <IlcGenerateMstatFile>true</IlcGenerateMstatFile>
+    <IlcGenerateDgmlFile>true</IlcGenerateDgmlFile>
+  </PropertyGroup>
+
+  <!--
+    Aggressive size trimming: `dotnet publish -c Release -r win-x64 -p:KnotNative=true`.
+    The build works without this; the flag removes the runtime features knot never uses
+    (debugger support, BCL resource strings, stack trace metadata, long argument messages)
+    and asks ILC to optimize for size instead of speed.
+    The cost: BCL exception messages become resource keys instead of text, and
+    ex.ToString() has no frames. Turn it off when debugging the compiler itself.
+  -->
+  <PropertyGroup Condition="'$(KnotNative)' == 'true'">
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StackTraceSupport>false</StackTraceSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <AutoreleasePoolSupport>false</AutoreleasePoolSupport>
+    <StartupHookSupport>false</StartupHookSupport>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <IlcMaxVectorTBitWidth>128</IlcMaxVectorTBitWidth>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
 </Project>

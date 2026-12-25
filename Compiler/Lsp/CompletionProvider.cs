@@ -327,7 +327,11 @@ public static class CompletionProvider {
         }
     }
 
-    private static JsonObject Item(string label, int kind, string detail) => new JsonObject {
+    // NOTE: returns JsonNode, not JsonObject, on purpose. JsonArray.Add<T>(T) is the reflection
+    // overload (it calls JsonSerializer and needs JsonTypeInfo metadata), and overload resolution
+    // picks it whenever the argument's static type is a *derived* JsonNode. NativeAOT trims that
+    // metadata away, so every Add() argument has to be typed JsonNode to bind the plain overload.
+    private static JsonNode Item(string label, int kind, string detail) => new JsonObject {
         ["label"] = label,
         ["kind"] = kind,
         ["detail"] = detail,

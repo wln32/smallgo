@@ -80,7 +80,7 @@ public static class FoldingRangeProvider {
 
         var result = new JsonArray();
         foreach (var (start, end, kind) in ranges) {
-            var range = new JsonObject {
+            JsonNode range = new JsonObject {
                 ["startLine"] = start,
                 ["endLine"] = end,
             };

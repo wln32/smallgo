@@ -158,7 +158,7 @@ public static class LspJson {
         ["end"] = new JsonObject { ["line"] = line, ["character"] = character + Math.Max(length, 1) },
     };
 
-    public static JsonObject Location(string uri, int line, int character, int length) => new JsonObject {
+    public static JsonNode Location(string uri, int line, int character, int length) => new JsonObject {
         ["uri"] = uri,
         ["range"] = Range(line, character, length),
     };

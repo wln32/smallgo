@@ -32,9 +32,44 @@ knot run examples\hello.knot          # CLI 就是 knot
 dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 75 个编译器用例
+.\tests\run-tests.ps1                      # 116 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
+
+# 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
+dotnet publish -c Release -r win-x64 -p:KnotNative=true
+.\bin\Release\net10.0\win-x64\publish\knot.exe version
 ```
+
+### 原生构建（NativeAOT）
+
+`knot.csproj` 里 `<PublishAot>true</PublishAot>` 是常开的：`dotnet build` 仍然产出普通的
+`bin\Debug\net10.0\knot.exe`（测试脚本和 VS Code 扩展指的就是这个路径），而 `dotnet publish`
+产出不依赖 .NET 运行时的原生 exe。加 `-p:KnotNative=true` 会再打开一整套"按体积优化"的开关
+（关掉调试器支持、BCL 资源字符串、堆栈元数据，`OptimizationPreference=Size` 等）。
+
+| 构建 | 体积 | 依赖 | `knot version` | `knot check traits.knot` |
+|---|---|---|---|---|
+| `dotnet build`（Debug） | 529 KB / 5 个文件 | 需要 .NET 10 运行时 | 76 ms | 226 ms |
+| `dotnet publish -c Release -r win-x64` | 4.21 MB / 1 个文件 | 无 | — | — |
+| 同上 + `-p:KnotNative=true` | **2.90 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
+| 参照：hello world 的 NativeAOT exe | 0.75 MB | 无 | — | — |
+
+两边的数字都含 PowerShell 起进程的约 31 ms 底噪，所以真实开销是"启动 ~45 ms → ~12 ms"、
+"编译 ~195 ms → ~11 ms"；语言服务器日志里的首次编译更直观：**109 ms → 1 ms**（JIT 预热没了）。
+2.90 MB 里只有 0.75 MB 是运行时底座，剩下约 2.2 MB 是编译器自己。
+
+两个只有 AOT 才会暴露的坑（都已经修好，留在 `Compiler/Lsp/*.cs` 里当注释）：
+
+- **`JsonArray.Add<T>(T)` 是反射重载**。参数静态类型只要是 `JsonObject` / `string` / `int`
+  这种"JsonNode 的派生类型或基元类型"，重载决议就会选到泛型版，它内部走 `JsonSerializer` 要
+  `JsonTypeInfo` 元数据——AOT 把这套元数据裁掉了，运行时直接 `NotSupportedException`
+  （`initialize` 和 `semanticTokens` 全挂）。修法是让每个 `Add(...)` 的实参静态类型就是
+  `JsonNode`（`Item()` 之类改成返回 `JsonNode`，基元值加 `(JsonNode)` 转换）。
+  **`<PublishAot>true</PublishAot>` 常开正是为了让这个分析器在普通 `dotnet build` 里就跑**：
+  把 `Item()` 的返回类型改回 `JsonObject`，`dotnet build` 立刻报 IL2026/IL3050——这类 bug 不再
+  只能等到发布后才发现。
+- **`UseSystemResourceKeys=true` 的代价**是 BCL 异常消息变成资源 key（不再是英文原句），
+  `ex.ToString()` 也没有栈帧。调编译器自身时把 `-p:KnotNative=true` 去掉就行。
 
 CLI：
 
@@ -804,7 +839,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 80 个错误/诊断用例（共 115 个用例）。
+以及 80 个错误/诊断用例（共 116 个用例）。
 
 ---
 
@@ -814,7 +849,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，106 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，121 条断言
 ```
 
 **支持的能力（Stage 1 + Stage 2 + 包与编辑器体验）**：

@@ -79,7 +79,7 @@ public static class ReferencesProvider {
                 edits = new JsonArray();
                 byFile[pos.File] = edits;
             }
-            edits.Add(new JsonObject {
+            edits.Add((JsonNode)new JsonObject {
                 ["range"] = LspJson.Range(Line(pos), Column(pos), symbol.Name.Length),
                 ["newText"] = newName,
             });
