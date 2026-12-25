@@ -262,7 +262,7 @@ public sealed class Parser {
                 $"'where' must be followed by a lisp form, e.g. where (numeric? T), found {Describe(Current)}");
         }
         var form = Advance();
-        return new ComptimeExpr(form.Pos, form.Text);
+        return Finish(new ComptimeExpr(form.Pos, form.Text));
     }
 
     private bool ParseVisibility() {
@@ -377,7 +377,8 @@ public sealed class Parser {
                     Fail(Current.Pos, "'comptime' must be followed by a lisp form, e.g. comptime (define (f x) x)");
                 }
                 var form = Advance();
-                program.Decls.Add(new TopLevelComptime(new ComptimeExpr(start, form.Text)));
+                var comptimeForm = Finish(new ComptimeExpr(start, form.Text));
+                program.Decls.Add(Finish(new TopLevelComptime(comptimeForm)));
             } else if (Check(TokenKind.Package)) {
                 Fail(Current.Pos, "'package' must be the first declaration in a file");
             } else if (Check(TokenKind.Import)) {
@@ -1101,7 +1102,8 @@ public sealed class Parser {
                     Fail(Current.Pos, "'comptime' must be followed by a lisp form, e.g. comptime (cond ((== N 1) #t) (else #f))");
                 }
                 var form = Advance();
-                return new ComptimeExpr(token.Pos, form.Text);
+                // the whole 'comptime (…)' is the span: an editor underlines all of it
+                return Finish(new ComptimeExpr(token.Pos, form.Text));
             }
 
             case TokenKind.Identifier: {

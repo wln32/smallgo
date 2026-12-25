@@ -28,6 +28,13 @@ public sealed class LspServer {
     /// <summary>Compile results of programs that did not change, and the parse trees behind them.</summary>
     private readonly CompilationCache _cache;
 
+    /// <summary>Every node's span per file, so a diagnostic can mark the whole construct.</summary>
+    private Dictionary<string, Dictionary<int, Knot.Syntax.NodeSpans.Span>> _spans =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The text of each compiled file: spans are trimmed against it.</summary>
+    private Dictionary<string, string> _sources = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Wait this long after the last keystroke before compiling again.</summary>
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(200);
 
@@ -255,6 +262,7 @@ public sealed class LspServer {
         if (cached != null) {
             Log("reusing the cached compilation");
             _compilation = cached;
+            BuildSpans();
             PublishDiagnostics();
             return;
         }
@@ -272,7 +280,18 @@ public sealed class LspServer {
             return;
         }
         _cache.Remember(_activePath, _compilation);
+        BuildSpans();
         PublishDiagnostics();
+    }
+
+    /// <summary>Indexes every node's source span, so a diagnostic can underline a whole construct.</summary>
+    private void BuildSpans() {
+        _spans = _compilation == null
+            ? new Dictionary<string, Dictionary<int, Knot.Syntax.NodeSpans.Span>>(StringComparer.OrdinalIgnoreCase)
+            : Knot.Syntax.NodeSpans.Build(_compilation.Parsed);
+        _sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (_compilation == null) return;
+        foreach (var file in _compilation.Parsed) _sources[file.Path] = file.Source;
     }
 
     // ---------------------------------------------------------- diagnostics
@@ -336,21 +355,71 @@ public sealed class LspServer {
         });
     }
 
+    /// <summary>
+    /// The editor range of a diagnostic. The tightest AST node that starts at the diagnostic's
+    /// position wins (that is the construct the message talks about); a node's span is trimmed of
+    /// the trailing whitespace it inherited from "the next token", and a diagnostic with no node at
+    /// all keeps the identifier it points at, or one character.
+    /// </summary>
+    private JsonObject DiagnosticRange(SourcePos pos) {
+        int length = 1;
+        var occurrence = _compilation?.Result.OccurrenceAt(pos);
+        if (occurrence != null) length = occurrence.Length;
+
+        if (_spans.TryGetValue(pos.File, out var spans) && spans.TryGetValue(pos.Offset, out var span) &&
+            span.End.Offset > pos.Offset) {
+            string? source = _sources.TryGetValue(pos.File, out var text) ? text : null;
+            int endOffset = span.End.Offset;
+            if (source != null) {
+                // a span ends where the next token starts, which may be a newline away
+                while (endOffset > span.Start.Offset && endOffset <= source.Length && char.IsWhiteSpace(source[endOffset - 1])) {
+                    endOffset--;
+                }
+            }
+            if (endOffset > span.Start.Offset) {
+                // the span may reach back past the reported position: 'b.secret' for a message about
+                // the member, which is reported at the dot
+                var (startLine, startCharacter) = OffsetToLineCharacter(source, span.Start, Math.Min(span.Start.Offset, pos.Offset));
+                var (endLine, endCharacter) = OffsetToLineCharacter(source, span.End, endOffset);
+                return new JsonObject {
+                    ["start"] = new JsonObject { ["line"] = startLine, ["character"] = startCharacter },
+                    ["end"] = new JsonObject { ["line"] = endLine, ["character"] = endCharacter },
+                };
+            }
+        }
+        return LspJson.Range(Math.Max(0, pos.Line - 1), Math.Max(0, pos.Column - 1), length);
+    }
+
+    /// <summary>
+    /// An offset as a 0-based (line, character). The hint is the position the compiler recorded, so
+    /// no scanning is needed unless the span was trimmed back off its own end.
+    /// </summary>
+    private static (int Line, int Character) OffsetToLineCharacter(string? source, SourcePos hint, int offset) {
+        if (offset == hint.Offset) return (Math.Max(0, hint.Line - 1), Math.Max(0, hint.Column - 1));
+        int line = 0;
+        int lineStart = 0;
+        for (int i = 0; i < offset && source != null && i < source.Length; i++) {
+            if (source[i] != '\n') continue;
+            line++;
+            lineStart = i + 1;
+        }
+        return (line, offset - lineStart);
+    }
+
     private JsonObject ToLspDiagnostic(Diagnostic diagnostic) {
         SourcePos pos = diagnostic.Pos;
         int line = Math.Max(0, pos.Line - 1);
         int character = Math.Max(0, pos.Column - 1);
 
-        // highlight the identifier that starts here when we know one, otherwise one character
-        int length = 1;
-        var occurrence = _compilation?.Result.OccurrenceAt(pos);
-        if (occurrence != null) length = occurrence.Length;
+        // underline the construct the message is about: the whole `comptime (…)`, the whole
+        // `p.hidden`, the whole offending expression — not just its first character
+        var range = DiagnosticRange(pos);
 
         var message = diagnostic.Message;
         if (!string.IsNullOrEmpty(diagnostic.Context)) message += $"\n({diagnostic.Context})";
 
         return new JsonObject {
-            ["range"] = LspJson.Range(line, character, length),
+            ["range"] = range,
             ["severity"] = diagnostic.Severity == Severity.Error ? 1 : 2,
             ["source"] = "knot",
             ["message"] = message!,

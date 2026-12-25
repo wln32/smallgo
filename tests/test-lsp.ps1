@@ -351,6 +351,15 @@ $editHover = $messages | Where-Object { $_.id -eq 41 } | Select-Object -First 1
 Check ($null -ne $editHover.result) "a request after a change sees the new text (debounce flushes on demand)"
 Check ($editHover.result.contents.value -like '*added*') "the hover describes the symbol that was just typed"
 
+# a diagnostic underlines the whole construct, not just its first character
+$fixmePublished = $published | Where-Object { $_.params.uri -eq $fixmeServerUri -and @($_.params.diagnostics).Count -gt 0 } | Select-Object -Last 1
+$fixmeDiagnostics = @($fixmePublished.params.diagnostics)
+$privateDiag = $fixmeDiagnostics | Where-Object { $_.message -like '*is private*' } | Select-Object -First 1
+Check ($null -ne $privateDiag) "the private access is reported in fixme.knot"
+Check (($privateDiag.range.end.character - $privateDiag.range.start.character) -eq 'shapes.hidden'.Length) "the range covers the whole 'shapes.hidden', not just the dot"
+$missingDiag = $fixmeDiagnostics | Where-Object { $_.message -like '*undefined*' } | Select-Object -First 1
+Check (($missingDiag.range.end.character - $missingDiag.range.start.character) -eq 'colours'.Length) "an undefined package underlines the whole name"
+
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"
 
