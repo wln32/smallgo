@@ -32,7 +32,7 @@ public static class AstCloner {
                     TypeParams = cls.TypeParams.Select(TypeParam).ToList(),
                     Where = cls.Where,
                 };
-                foreach (var field in cls.Fields) copy.Fields.Add(Field(field));
+                foreach (var property in cls.Properties) copy.Properties.Add(Property(property));
                 return copy;
             }
             case FuncDecl fn: {
@@ -62,8 +62,14 @@ public static class AstCloner {
     private static TypeParamDecl TypeParam(TypeParamDecl param) =>
         new TypeParamDecl(param.Pos, param.Name, param.Bound);
 
-    private static FieldDecl Field(FieldDecl field) =>
-        new FieldDecl(field.Pos, field.Name, Type(field.Type), field.IsPublic) { NamePos = field.NamePos };
+    private static PropertyDecl Property(PropertyDecl property) =>
+        new PropertyDecl(property.Pos, property.Name, Type(property.Type), property.IsPublic) {
+            NamePos = property.NamePos,
+            HasGetter = property.HasGetter,
+            HasSetter = property.HasSetter,
+            Getter = property.Getter == null ? null : Block(property.Getter),
+            Setter = property.Setter == null ? null : Block(property.Setter),
+        };
 
     private static Param Param(Param param) =>
         new Param(param.Pos, param.Name, Type(param.Type)) { NamePos = param.NamePos };

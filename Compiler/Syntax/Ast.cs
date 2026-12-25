@@ -85,7 +85,7 @@ public sealed class ClassDecl : Decl {
 
     public bool IsPublic { get; }
     public string File { get; }
-    public List<FieldDecl> Fields { get; } = new();
+    public List<PropertyDecl> Properties { get; } = new();
     public List<TypeParamDecl> TypeParams { get; set; } = new();
 
     /// <summary>Optional <c>where (...)</c> condition: one lisp form, ANDed with the inline bounds.</summary>
@@ -100,17 +100,43 @@ public sealed class ClassDecl : Decl {
     public bool IsGeneric => TypeParams.Count > 0;
 }
 
-public sealed class FieldDecl : Node {
+/// <summary>
+/// A member that holds or computes a value — Knot has no fields: every member with storage is a
+/// property with a compiler-owned backing value.
+///
+/// <code>
+/// public x int64                      // auto: { get; set; }
+/// public x int64 { get; }             // auto, read-only
+/// public x int64 { get { … } }        // computed, read-only
+/// public x int64 { get { … } set { … } }   // computed
+/// </code>
+/// </summary>
+public sealed class PropertyDecl : Node {
     public string Name { get; }
     public SourcePos NamePos { get; set; }
     public TypeRef Type { get; }
     public bool IsPublic { get; }
 
-    public FieldDecl(SourcePos pos, string name, TypeRef type, bool isPublic) : base(pos) {
+    /// <summary>True when a <c>get</c> accessor was written (bare declarations get both).</summary>
+    public bool HasGetter { get; set; }
+
+    /// <summary>True when a <c>set</c> accessor was written.</summary>
+    public bool HasSetter { get; set; }
+
+    /// <summary>Body of <c>get</c>; null for <c>get;</c> (compiler-generated access).</summary>
+    public BlockStmt? Getter { get; set; }
+
+    /// <summary>Body of <c>set</c>; null for <c>set;</c>.</summary>
+    public BlockStmt? Setter { get; set; }
+
+    public PropertyDecl(SourcePos pos, string name, TypeRef type, bool isPublic) : base(pos) {
         Name = name;
         Type = type;
         IsPublic = isPublic;
     }
+
+    /// <summary>An auto-property keeps its value in a backing slot; a computed one has no storage.</summary>
+    public bool IsAuto => (HasGetter && Getter == null) || (HasSetter && Setter == null);
 }
 
 // ------------------------------------------------------------- functions

@@ -1,0 +1,9 @@
+public class Box {
+    public n int64
+    public n int64
+}
+
+public func main() {
+    b := Box{}
+    println(b.n)
+}

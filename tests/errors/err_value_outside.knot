@@ -1,0 +1,12 @@
+public class Box {
+    public n int64
+    // 'value' only exists inside a 'set' accessor
+    public peek int64 {
+        get { return value }
+    }
+}
+
+public func main() {
+    b := Box{n: 1}
+    println(b.peek)
+}

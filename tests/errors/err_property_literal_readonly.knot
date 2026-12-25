@@ -1,0 +1,12 @@
+public class Box {
+    public n int64
+    public doubled int64 {
+        get { return this.n * 2 }
+    }
+}
+
+public func main() {
+    // a computed read-only property cannot be set by a literal
+    b := Box{n: 1, doubled: 4}
+    println(b.doubled)
+}

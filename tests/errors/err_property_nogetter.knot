@@ -1,0 +1,12 @@
+public class Box {
+    public n int64
+    public reset int64 {
+        set { this.n = value }
+    }
+}
+
+public func main() {
+    b := Box{n: 1}
+    b.reset = 3             // fine
+    println(b.reset)        // there is no 'get'
+}

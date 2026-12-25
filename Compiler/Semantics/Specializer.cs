@@ -42,8 +42,14 @@ internal sealed class Specializer {
 
     public ClassDecl Class(ClassDecl decl, string newName) {
         var copy = new ClassDecl(decl.Pos, newName, decl.IsPublic, decl.File) { NamePos = decl.NamePos };
-        foreach (var field in decl.Fields) {
-            copy.Fields.Add(new FieldDecl(field.Pos, field.Name, Sub(field.Type), field.IsPublic) { NamePos = field.NamePos });
+        foreach (var property in decl.Properties) {
+            copy.Properties.Add(new PropertyDecl(property.Pos, property.Name, Sub(property.Type), property.IsPublic) {
+                NamePos = property.NamePos,
+                HasGetter = property.HasGetter,
+                HasSetter = property.HasSetter,
+                Getter = property.Getter == null ? null : Block(property.Getter),
+                Setter = property.Setter == null ? null : Block(property.Setter),
+            });
         }
         return copy;
     }

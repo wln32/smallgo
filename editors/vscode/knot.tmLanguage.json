@@ -8,6 +8,7 @@
     { "include": "#strings" },
     { "include": "#numbers" },
     { "include": "#keywords" },
+    { "include": "#language-variables" },
     { "include": "#types" }
   ],
   "repository": {
@@ -33,6 +34,15 @@
         { "name": "keyword.control.knot", "match": "\\b(if|else|for|range|return|break|continue)\\b" },
         { "name": "keyword.declaration.knot", "match": "\\b(class|func|var|const|public|private|where|comptime|package|import)\\b" },
         { "name": "keyword.operator.knot", "match": "\\b(nil|true|false)\\b" }
+      ]
+    },
+    "language-variables": {
+      "patterns": [
+        {
+          "comment": "'this' is contextual (a method or a property accessor defines it)",
+          "name": "variable.language.knot",
+          "match": "\\bthis\\b"
+        }
       ]
     },
     "package-clause": {

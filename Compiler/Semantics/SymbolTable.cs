@@ -4,7 +4,7 @@ namespace Knot.Semantics;
 
 public enum SymbolKind {
     Class,
-    Field,
+    Property,
     Method,
     Function,
     Parameter,

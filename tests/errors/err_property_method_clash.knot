@@ -1,0 +1,13 @@
+public class Box {
+    public size int64
+}
+
+// a method and a property share one name space
+public func (b Box) size() int64 {
+    return b.size
+}
+
+public func main() {
+    b := Box{size: 1}
+    println(b.size)
+}

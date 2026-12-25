@@ -202,7 +202,9 @@ Check ($topNames -contains 'main') "documentSymbol lists main"
 
 $point = $top | Where-Object { $_.name -eq 'Point' } | Select-Object -First 1
 $pointChildren = @($point.children | ForEach-Object { $_.name })
-Check ($pointChildren -contains 'x') "documentSymbol nests fields under the class"
+Check ($pointChildren -contains 'x') "documentSymbol nests properties under the class"
+$xSymbol = @($point.children) | Where-Object { $_.name -eq 'x' } | Select-Object -First 1
+Check ($xSymbol.kind -eq 7) "documentSymbol reports a property as Property (kind 7)"
 Check ($pointChildren -contains 'Sum') "documentSymbol nests methods under the class"
 
 $completion = $messages | Where-Object { $_.id -eq 6 } | Select-Object -First 1
@@ -215,9 +217,12 @@ Check ($completionLabels -contains 'helper') "completion offers the function"
 # right after "p." only the receiver's members come back
 $members = $messages | Where-Object { $_.id -eq 7 } | Select-Object -First 1
 $memberLabels = @($members.result.items | ForEach-Object { $_.label })
-Check ($memberLabels -contains 'x') "member completion offers the field x"
+Check ($memberLabels -contains 'x') "member completion offers the property x"
 Check ($memberLabels -contains 'Sum') "member completion offers the method Sum"
 Check ($memberLabels.Count -eq 3) "member completion returns only the members of Point (x, y, Sum)"
+$xMember = @($members.result.items) | Where-Object { $_.label -eq 'x' } | Select-Object -First 1
+Check ($xMember.kind -eq 10) "member completion reports a property as Property (kind 10)"
+Check ($xMember.detail -like '*auto*get*set*') "member completion says an auto-property is get+set"
 
 $references = $messages | Where-Object { $_.id -eq 8 } | Select-Object -First 1
 $referenceList = @($references.result)

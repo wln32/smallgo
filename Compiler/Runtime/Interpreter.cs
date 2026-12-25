@@ -168,25 +168,26 @@ public sealed class Interpreter {
 
             case AssignStmt a: {
                 var value = Eval(a.Value, env);
-                if (a.Op != "=") {
-                    var current = Eval(a.Target, env);
-                    value = ApplyCompound(a.Op, current, value, a.Pos);
+                if (a.Op == "=") {
+                    AssignTo(a.Target, value, env);
+                    break;
                 }
-                AssignTo(a.Target, value, env);
+                // a compound assignment reads and writes the same place: the receiver expression
+                // is evaluated once, so a computed property's getter and setter see one object
+                ReadModifyWrite(a.Target, env, current => ApplyCompound(a.Op, current, value, a.Pos));
                 break;
             }
 
             case IncDecStmt id: {
-                var current = Eval(id.Target, env);
-                SgValue next;
-                if (current.Kind == SgKind.Int) {
-                    next = SgValue.Int(id.IsIncrement ? unchecked(current.IntValue + 1) : unchecked(current.IntValue - 1));
-                } else if (current.Kind == SgKind.Float) {
-                    next = SgValue.Float(id.IsIncrement ? current.FloatValue + 1 : current.FloatValue - 1);
-                } else {
+                ReadModifyWrite(id.Target, env, current => {
+                    if (current.Kind == SgKind.Int) {
+                        return SgValue.Int(id.IsIncrement ? unchecked(current.IntValue + 1) : unchecked(current.IntValue - 1));
+                    }
+                    if (current.Kind == SgKind.Float) {
+                        return SgValue.Float(id.IsIncrement ? current.FloatValue + 1 : current.FloatValue - 1);
+                    }
                     throw new SgRuntimeError(id.Pos, $"internal error: '{(id.IsIncrement ? "++" : "--")}' on a non-numeric value");
-                }
-                AssignTo(id.Target, next, env);
+                });
                 break;
             }
 
@@ -296,6 +297,54 @@ public sealed class Interpreter {
         return true;
     }
 
+    /// <summary>
+    /// Reads and writes the same place: <c>p.x += 1</c>, <c>p.x++</c>. The receiver expression is
+    /// evaluated once, so a computed property's getter and setter run against the same object.
+    /// </summary>
+    private void ReadModifyWrite(Expr target, Env env, Func<SgValue, SgValue> next) {
+        if (target is SelectorExpr sel) {
+            var receiver = Eval(sel.Target, env);
+            if (receiver.Kind == SgKind.Nil) {
+                throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot write property '{sel.Name}' of a nil {TypeName(sel.Target)}");
+            }
+            if (receiver.Kind != SgKind.Object) {
+                throw new SgRuntimeError(sel.Pos, $"internal error: cannot write property '{sel.Name}' of a non-class value");
+            }
+            var obj = receiver.ObjectValue!;
+            var current = ReadProperty(obj, sel.Name, sel.Pos);
+            WriteProperty(obj, sel.Name, next(current), sel.Pos);
+            return;
+        }
+        AssignTo(target, next(Eval(target, env)), env);
+    }
+
+    /// <summary>An auto-property reads its backing slot, a computed one calls its hidden getter.</summary>
+    private SgValue ReadProperty(SgObject obj, string name, SourcePos pos) {
+        if (!obj.Class.PropertyByName.TryGetValue(name, out var property)) {
+            throw new SgRuntimeError(pos, $"internal error: class '{obj.Class.Name}' has no property '{name}'");
+        }
+        if (property.BackingIndex >= 0) return obj.Fields[property.BackingIndex];
+        if (property.Getter == null) {
+            throw new SgRuntimeError(pos, $"property '{name}' of class '{obj.Class.Name}' has no getter");
+        }
+        return CallMethod(property.Getter, obj, Array.Empty<SgValue>(), pos);
+    }
+
+    /// <summary>An auto-property writes its backing slot, a computed one calls its hidden setter.</summary>
+    private void WriteProperty(SgObject obj, string name, SgValue value, SourcePos pos) {
+        if (!obj.Class.PropertyByName.TryGetValue(name, out var property)) {
+            throw new SgRuntimeError(pos, $"internal error: class '{obj.Class.Name}' has no property '{name}'");
+        }
+        if (property.BackingIndex >= 0) {
+            obj.Fields[property.BackingIndex] = value;
+            return;
+        }
+        if (property.Setter == null) {
+            throw new SgRuntimeError(pos, $"property '{name}' of class '{obj.Class.Name}' has no setter");
+        }
+        CallMethod(property.Setter, obj, new[] { value }, pos);
+    }
+
     private void AssignTo(Expr target, SgValue value, Env env) {
         switch (target) {
             case IdentExpr id:
@@ -305,16 +354,12 @@ public sealed class Interpreter {
             case SelectorExpr sel: {
                 var obj = Eval(sel.Target, env);
                 if (obj.Kind == SgKind.Nil) {
-                    throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot write field '{sel.Name}' of a nil {TypeName(sel.Target)}");
+                    throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot write property '{sel.Name}' of a nil {TypeName(sel.Target)}");
                 }
                 if (obj.Kind != SgKind.Object) {
-                    throw new SgRuntimeError(sel.Pos, $"internal error: cannot write field '{sel.Name}' of a non-class value");
+                    throw new SgRuntimeError(sel.Pos, $"internal error: cannot write property '{sel.Name}' of a non-class value");
                 }
-                var instance = obj.ObjectValue!;
-                if (!instance.Class.FieldByName.TryGetValue(sel.Name, out var field)) {
-                    throw new SgRuntimeError(sel.Pos, $"internal error: class '{instance.Class.Name}' has no field '{sel.Name}'");
-                }
-                instance.Fields[field.Index] = value;
+                WriteProperty(obj.ObjectValue!, sel.Name, value, sel.Pos);
                 break;
             }
 
@@ -528,16 +573,13 @@ public sealed class Interpreter {
         if (target.Kind == SgKind.Nil) {
             // '?.' starts a null-safe chain; the rest of a chain is skipped once it produced nil
             if (sel.IsNullSafe || _info.Nullable.Contains(sel)) return SgValue.Nil;
-            throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot read field '{sel.Name}' of a nil {TypeName(sel.Target)}");
+            throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot read property '{sel.Name}' of a nil {TypeName(sel.Target)}");
         }
         if (target.Kind != SgKind.Object) {
-            throw new SgRuntimeError(sel.Pos, $"internal error: cannot read field '{sel.Name}' of a non-class value");
+            throw new SgRuntimeError(sel.Pos, $"internal error: cannot read property '{sel.Name}' of a non-class value");
         }
         var obj = target.ObjectValue!;
-        if (!obj.Class.FieldByName.TryGetValue(sel.Name, out var field)) {
-            throw new SgRuntimeError(sel.Pos, $"internal error: class '{obj.Class.Name}' has no field '{sel.Name}'");
-        }
-        return obj.Fields[field.Index];
+        return ReadProperty(obj, sel.Name, sel.Pos);
     }
 
     private SgValue EvalClassLiteral(ClassLitExpr cl, Env env) {
@@ -546,21 +588,37 @@ public sealed class Interpreter {
         if (!_info.Classes.TryGetValue(className, out var cls)) {
             throw new SgRuntimeError(cl.Pos, $"internal error: unknown class '{className}'");
         }
-        var fields = new SgValue[cls.Fields.Count];
-        for (int i = 0; i < fields.Length; i++) fields[i] = SgValue.Zero(cls.Fields[i].Type);
+        var slots = new SgValue[cls.Fields.Count];
+        for (int i = 0; i < slots.Length; i++) slots[i] = SgValue.Zero(cls.Fields[i].Type);
 
+        // computed properties are set through their setter, after the object exists
+        var deferred = new List<(FuncInfo Setter, SgValue Value)>();
         int positional = 0;
         foreach (var init in cl.Inits) {
-            FieldInfo? field;
+            PropertyInfo? property;
             if (init.Name != null) {
-                cls.FieldByName.TryGetValue(init.Name, out field);
+                cls.PropertyByName.TryGetValue(init.Name, out property);
             } else {
-                field = positional < cls.Fields.Count ? cls.Fields[positional++] : null;
+                property = null;
+                if (positional < cls.Properties.Count) {
+                    var candidate = cls.Properties[positional++];
+                    if (candidate.BackingIndex >= 0) property = candidate;
+                }
             }
-            if (field == null) continue;
-            fields[field.Index] = Eval(init.Value, env);
+            if (property == null) continue;
+            var value = Eval(init.Value, env);
+            if (property.BackingIndex >= 0) {
+                slots[property.BackingIndex] = value;
+            } else if (property.Setter != null) {
+                deferred.Add((property.Setter, value));
+            }
         }
-        return SgValue.Object(new SgObject(cls, fields));
+
+        var instance = new SgObject(cls, slots);
+        foreach (var (setter, value) in deferred) {
+            CallMethod(setter, instance, new[] { value }, cl.Pos);
+        }
+        return SgValue.Object(instance);
     }
 
     private SgValue EvalIndex(IndexExpr idx, Env env) {
@@ -785,6 +843,8 @@ public sealed class Interpreter {
     private SgValue CallMethod(FuncInfo method, SgObject self, SgValue[] args, SourcePos callPos) {
         var env = new Env(_root);
         env.Define(method.ReceiverName!, SgValue.Object(self));
+        // 'this' always names the receiver inside a method (accessors rely on it)
+        if (method.ReceiverName != "this") env.Define("this", SgValue.Object(self));
         for (int i = 0; i < method.ParamNames.Length; i++) env.Define(method.ParamNames[i], args[i]);
         return ExecuteBody(method, env, callPos);
     }

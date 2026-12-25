@@ -548,7 +548,7 @@ public sealed class LspServer {
         switch (kind) {
             case SymbolKind.Class: return 5;          // Class
             case SymbolKind.Method: return 6;         // Method
-            case SymbolKind.Field: return 8;          // Field
+            case SymbolKind.Property: return 7;       // Property
             case SymbolKind.Function: return 12;      // Function
             case SymbolKind.Variable: return 13;      // Variable
             case SymbolKind.Constant: return 14;      // Constant

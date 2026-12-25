@@ -1,0 +1,62 @@
+// Knot has no fields: 'public x int64' is an auto-property (it keeps a backing value the compiler
+// owns). A property with a body is computed and stores nothing.
+public class Counter {
+    public value int64                  // auto: { get; set; }
+    public step int64 { get; set; }     // the same thing, written out
+    public id int64 { get; }            // read-only auto-property (filled by the literal)
+
+    // computed, read-only
+    public doubled int64 {
+        get { return this.value * 2 }
+    }
+
+    // computed, readable and writable: 'value' is the new value inside 'set'
+    public scaled int64 {
+        get { return this.value * this.step }
+        set { this.value = value / this.step }
+    }
+
+    // computed, write-only
+    public reset int64 {
+        set { this.value = value }
+    }
+}
+
+public func (c Counter) Describe() string {
+    // 'this' names the receiver in ordinary methods too
+    return "value=" + str(this.value) + " step=" + str(this.step)
+}
+
+public func main() {
+    c := Counter{value: 3, step: 2, id: 7}
+    println(c.value)
+    println(c.doubled)
+    println(c.scaled)
+    println(c.id)
+
+    c.scaled = 10                       // setter: value = 10 / 2
+    println(c.value)
+
+    c.value += 4                        // auto-property: read + write
+    c.value++                           // ditto
+    println(c.value)
+    println(c.doubled)
+
+    c.reset = 1                         // write-only property
+    println(c.value)
+
+    // a literal may fill a computed property: the setter runs once the object exists
+    d := Counter{value: 8, step: 4, scaled: 16}
+    println(d.value)
+
+    println(c.Describe())
+
+    // null-safe access works on properties like it did on fields
+    var missing Counter = nil
+    var safe Nullable[int64] = missing?.value
+    println(safe.HasValue)
+    println(c?.doubled ?? 0)
+
+    // reflection's (fields …) is the class's storage: the auto-properties only
+    println(comptime (string-join (fields "Counter") ","))
+}

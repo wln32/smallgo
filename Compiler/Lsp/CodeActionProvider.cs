@@ -50,7 +50,7 @@ public static class CodeActionProvider {
             var symbol = occurrence?.Symbol;
             if (symbol == null || symbol.IsPublic) return null;
             if (symbol.Kind is not (SymbolKind.Class or SymbolKind.Function or SymbolKind.Method
-                or SymbolKind.Field or SymbolKind.Constant or SymbolKind.Variable)) return null;
+                or SymbolKind.Property or SymbolKind.Constant or SymbolKind.Variable)) return null;
 
             // the declaration is in the package that owns the name: usually another file, and the
             // edit has to go there

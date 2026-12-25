@@ -3,10 +3,14 @@ using Knot.Syntax;
 
 namespace Knot.Semantics;
 
+/// <summary>
+/// A backing slot of an auto-property: the storage an instance holds. Knot has no user-visible
+/// fields — these are keyed by the property that owns them and cannot be named from source.
+/// </summary>
 public sealed class FieldInfo {
     public string Name { get; }
 
-    /// <summary>Symbol table entry for this field.</summary>
+    /// <summary>Symbol table entry for the property that owns this slot.</summary>
     public Symbol? Symbol { get; set; }
 
     public SgType Type { get; set; }
@@ -23,6 +27,42 @@ public sealed class FieldInfo {
     }
 }
 
+/// <summary>
+/// One property of a class. An <b>auto</b> property (reading a value, <c>public x int64</c>) keeps it
+/// in a backing slot; a <b>computed</b> property has no slot and is served by two hidden methods,
+/// <c>x__get()</c> and <c>x__set(value)</c>, which is why nothing else in the compiler needed to
+/// learn about accessors.
+/// </summary>
+public sealed class PropertyInfo {
+    public string Name { get; }
+    public Symbol? Symbol { get; set; }
+    public SgType Type { get; set; }
+    public bool IsPublic { get; }
+    public SourcePos Pos { get; }
+
+    /// <summary>Slot in the instance (auto-properties), or -1 when the property is computed.</summary>
+    public int BackingIndex { get; }
+
+    public bool HasGetter { get; }
+    public bool HasSetter { get; }
+
+    /// <summary>Hidden accessor methods; only set for computed properties.</summary>
+    public FuncInfo? Getter { get; set; }
+    public FuncInfo? Setter { get; set; }
+
+    public PropertyInfo(string name, SgType type, bool isPublic, int backingIndex, bool hasGetter, bool hasSetter, SourcePos pos) {
+        Name = name;
+        Type = type;
+        IsPublic = isPublic;
+        BackingIndex = backingIndex;
+        HasGetter = hasGetter;
+        HasSetter = hasSetter;
+        Pos = pos;
+    }
+
+    public bool IsAuto => BackingIndex >= 0;
+}
+
 public sealed class ClassInfo {
     public string Name { get; }
 
@@ -35,8 +75,17 @@ public sealed class ClassInfo {
     public bool IsPublic { get; }
     public string File { get; }
     public SourcePos Pos { get; }
+
+    /// <summary>Backing slots, in declaration order: what an instance actually stores.</summary>
     public List<FieldInfo> Fields { get; } = new();
+
+    /// <summary>Slot lookup by name (auto-properties only).</summary>
     public Dictionary<string, FieldInfo> FieldByName { get; } = new();
+
+    /// <summary>Every property in declaration order (auto and computed).</summary>
+    public List<PropertyInfo> Properties { get; } = new();
+    public Dictionary<string, PropertyInfo> PropertyByName { get; } = new();
+
     public Dictionary<string, FuncInfo> Methods { get; } = new();
     public List<FuncInfo> MethodOrder { get; } = new();
 
@@ -48,6 +97,9 @@ public sealed class ClassInfo {
     }
 
     public bool HasMethod(string name) => Methods.ContainsKey(name);
+
+    /// <summary>True when the class has a property with a hand-written accessor.</summary>
+    public bool HasComputedProperty => Properties.Any(p => !p.IsAuto);
 }
 
 public sealed class FuncInfo {
@@ -87,6 +139,16 @@ public sealed class FuncInfo {
 
     /// <summary>True when this is a monomorphized copy of a generic declaration.</summary>
     public bool IsInstance { get; set; }
+
+    /// <summary>
+    /// True for the hidden methods a property accessor becomes (<c>x__get</c> / <c>x__set</c>).
+    /// They are real methods to the checker and the interpreter, but they must never show up in an
+    /// editor outline, in `knot symbols` or in completions.
+    /// </summary>
+    public bool IsSynthetic { get; set; }
+
+    /// <summary>How to name a synthetic accessor in a diagnostic, e.g. <c>property 'x' getter</c>.</summary>
+    public string? SyntheticLabel { get; set; }
 
     public string DisplayName => Owner == null ? Name : $"{Owner.Name}.{Name}";
 }

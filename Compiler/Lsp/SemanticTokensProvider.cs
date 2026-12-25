@@ -46,7 +46,13 @@ public static class SemanticTokensProvider {
         if (result.NamesByFile.TryGetValue(path, out var occurrences)) {
             foreach (var occurrence in occurrences) {
                 var symbol = occurrence.Symbol;
-                if (symbol == null) continue;                  // unresolved: let the grammar colour it
+                if (symbol == null) {
+                    // 'this' and 'value' are contextual and carry no symbol: they are still variables
+                    if (occurrence.Name is "this" or "value") {
+                        Add(occurrence.Position, occurrence.Length, TypeVariable, 0);
+                    }
+                    continue;                                  // other unresolved names: the grammar colours them
+                }
                 int type = TokenTypeOf(symbol);
                 int modifiers = 0;
                 if (occurrence.IsDeclaration) modifiers |= ModDeclaration | ModDefinition;
@@ -99,7 +105,7 @@ public static class SemanticTokensProvider {
     private static int TokenTypeOf(Symbol symbol) {
         switch (symbol.Kind) {
             case SymbolKind.Class: return TypeClass;
-            case SymbolKind.Field: return TypeProperty;
+            case SymbolKind.Property: return TypeProperty;
             case SymbolKind.Method: return TypeMethod;
             case SymbolKind.Function: return TypeFunction;
             case SymbolKind.Constant: return TypeVariable;

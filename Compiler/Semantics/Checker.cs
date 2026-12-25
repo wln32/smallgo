@@ -453,16 +453,53 @@ public sealed class Checker {
         _currentPackage = PackageOf(generic.File);
         string templateName = Qualified(generic.Name, generic.File);
         try {
-            int index = 0;
-            foreach (var field in generic.Fields) {
-                var type = ResolveType(field.Type);
-                if (info.FieldByName.ContainsKey(field.Name)) {
-                    Error(field.Pos, $"class '{generic.Name}' already has a field named '{field.Name}'");
+            int slot = 0;
+            foreach (var property in generic.Properties) {
+                var type = ResolveType(property.Type);
+                if (info.PropertyByName.ContainsKey(property.Name)) {
+                    Error(property.Pos, $"class '{generic.Name}' already has a property named '{property.Name}'");
                     continue;
                 }
-                var fi = new FieldInfo(field.Name, type, field.IsPublic, index++, field.Pos);
-                info.Fields.Add(fi);
-                info.FieldByName[field.Name] = fi;
+
+                FieldInfo? backing = null;
+                if (property.IsAuto) {
+                    backing = new FieldInfo(property.Name, type, property.IsPublic, slot++, property.Pos);
+                    info.Fields.Add(backing);
+                    info.FieldByName[property.Name] = backing;
+                }
+
+                var pinfo = new PropertyInfo(property.Name, type, property.IsPublic,
+                    backing?.Index ?? -1, property.HasGetter, property.HasSetter, property.Pos);
+                // dedupes to the template's property symbol (same declaration position)
+                pinfo.Symbol = DeclareSymbol(property.Name, SymbolKind.Property,
+                    property.NamePos.Line > 0 ? property.NamePos : property.Pos, property.Pos,
+                    type, property.IsPublic,
+                    _genericClassSymbols.TryGetValue(templateName, out var classSymbol) ? classSymbol : null, property.End);
+                if (backing != null) backing.Symbol = pinfo.Symbol;
+                info.Properties.Add(pinfo);
+                info.PropertyByName[property.Name] = pinfo;
+
+                if (property.IsAuto) continue;
+                // accessor bodies are specialized like any other method of the template
+                foreach (var decl in AccessorDecls(generic, property, LocalClassRef(generic))) {
+                    var specializedAccessor = new Specializer(substitution).Func(decl, decl.Name);
+                    bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
+                    var accessor = new FuncInfo(decl.Name, property.IsPublic, decl.File, decl.Pos, specializedAccessor) {
+                        Owner = info,
+                        ReceiverType = SgType.Class(instanceName),
+                        IsInstance = true,
+                        IsSynthetic = true,
+                        SyntheticLabel = $"property '{property.Name}' {(getter ? "getter" : "setter")}",
+                    };
+                    accessor.ParamNames = specializedAccessor.Params.Select(p => p.Name).ToArray();
+                    accessor.ParamTypes = specializedAccessor.Params.Select(_ => type).ToArray();
+                    accessor.ReturnType = getter ? type : SgType.Void;
+                    if (getter) pinfo.Getter = accessor; else pinfo.Setter = accessor;
+                    info.Methods[decl.Name] = accessor;
+                    info.MethodOrder.Add(accessor);
+                    _result.Methods.Add(accessor);
+                    _pendingInstances.Enqueue(() => CheckFunctionBody(accessor));
+                }
             }
 
             if (_genericMethods.TryGetValue(templateName, out var methods)) {
@@ -612,6 +649,12 @@ public sealed class Checker {
                         _genericClassSymbols[name] = DeclareSymbol(cls.Name, SymbolKind.Class,
                             cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Error, cls.IsPublic, null, cls.End);
                     }
+                    // the template has no ClassInfo, but its properties still belong in the outline
+                    foreach (var property in cls.Properties) {
+                        DeclareSymbol(property.Name, SymbolKind.Property,
+                            property.NamePos.Line > 0 ? property.NamePos : property.Pos, property.Pos,
+                            SgType.Error, property.IsPublic, _genericClassSymbols[name], property.End);
+                    }
                     if (!_genericClasses.TryAdd(name, cls)) {
                         Error(cls.Pos, $"class '{cls.Name}' is already declared at {_genericClasses[name].Pos}");
                     }
@@ -641,21 +684,103 @@ public sealed class Checker {
                 string name = Qualified(cls.Name, cls.File);
                 if (!_result.Classes.TryGetValue(name, out var info)) continue;
                 if (info.Pos.File != cls.Pos.File || info.Pos.Offset != cls.Pos.Offset) continue;
-                int index = 0;
-                foreach (var field in cls.Fields) {
-                    var type = ResolveType(field.Type);
-                    if (info.FieldByName.ContainsKey(field.Name)) {
-                        Error(field.Pos, $"class '{cls.Name}' already has a field named '{field.Name}'");
+
+                int slot = 0;
+                foreach (var property in cls.Properties) {
+                    var type = ResolveType(property.Type);
+                    if (info.PropertyByName.ContainsKey(property.Name)) {
+                        Error(property.Pos, $"class '{cls.Name}' already has a property named '{property.Name}'");
                         continue;
                     }
-                    var fi = new FieldInfo(field.Name, type, field.IsPublic, index++, field.Pos);
-                    fi.Symbol = DeclareSymbol(field.Name, SymbolKind.Field,
-                        field.NamePos.Line > 0 ? field.NamePos : field.Pos, field.Pos, type, field.IsPublic, info.Symbol, field.Type.End);
-                    info.Fields.Add(fi);
-                    info.FieldByName[field.Name] = fi;
+
+                    // an auto-property gets a backing slot; a computed one gets hidden accessors
+                    FieldInfo? backing = null;
+                    if (property.IsAuto) {
+                        backing = new FieldInfo(property.Name, type, property.IsPublic, slot++, property.Pos);
+                        info.Fields.Add(backing);
+                        info.FieldByName[property.Name] = backing;
+                    }
+
+                    var pinfo = new PropertyInfo(property.Name, type, property.IsPublic,
+                        backing?.Index ?? -1, property.HasGetter, property.HasSetter, property.Pos);
+                    pinfo.Symbol = DeclareSymbol(property.Name, SymbolKind.Property,
+                        property.NamePos.Line > 0 ? property.NamePos : property.Pos, property.Pos,
+                        type, property.IsPublic, info.Symbol, property.End);
+                    if (backing != null) backing.Symbol = pinfo.Symbol;
+                    info.Properties.Add(pinfo);
+                    info.PropertyByName[property.Name] = pinfo;
+
+                    if (property.IsAuto) continue;
+                    foreach (var accessor in AccessorDecls(cls, property, LocalClassRef(cls))) {
+                        DeclareAccessor(info, pinfo, accessor, property.IsPublic);
+                    }
                 }
             }
         }
+    }
+
+    /// <summary>A copy of a type reference with no source position (for compiler-made declarations).</summary>
+    private static TypeRef Unlocated(TypeRef type) {
+        var copy = new TypeRef(SourcePos.None, type.Name, type.Args.Select(Unlocated).ToList());
+        copy.ArgNames.AddRange(type.ArgNames);
+        return copy;
+    }
+
+    /// <summary>The type a method of this class receives: <c>Point</c>, or <c>Box[T]</c> for a template.</summary>
+    private static TypeRef LocalClassRef(ClassDecl cls) =>
+        new TypeRef(SourcePos.None, cls.Name,
+            cls.TypeParams.Select(tp => new TypeRef(SourcePos.None, tp.Name, new List<TypeRef>())).ToList());
+
+    /// <summary>
+    /// The hidden methods a computed property's accessors become. The receiver is named
+    /// <c>this</c> — which is also how source code inside an accessor reaches the object — and a
+    /// setter takes its new value in a parameter called <c>value</c>.
+    /// </summary>
+    private static List<FuncDecl> AccessorDecls(ClassDecl cls, PropertyDecl property, TypeRef receiverType) {
+        var decls = new List<FuncDecl>();
+        if (property.HasGetter) {
+            decls.Add(new FuncDecl(property.Pos, property.Name + GetterSuffix, property.IsPublic, cls.File,
+                Receiver(property, receiverType), new List<Param>(), Unlocated(property.Type),
+                property.Getter ?? new BlockStmt(property.Pos, new List<Stmt>())) {
+                NamePos = property.NamePos,
+            });
+        }
+        if (property.HasSetter) {
+            var value = new Param(property.Pos, "value", Unlocated(property.Type)) { NamePos = property.NamePos };
+            decls.Add(new FuncDecl(property.Pos, property.Name + SetterSuffix, property.IsPublic, cls.File,
+                Receiver(property, receiverType), new List<Param> { value }, null,
+                property.Setter ?? new BlockStmt(property.Pos, new List<Stmt>())) {
+                NamePos = property.NamePos,
+            });
+        }
+        return decls;
+    }
+
+    private const string GetterSuffix = "__get";
+    private const string SetterSuffix = "__set";
+
+    private static Param Receiver(PropertyDecl property, TypeRef receiverType) =>
+        new Param(property.Pos, "this", receiverType) { NamePos = property.NamePos };
+
+    /// <summary>
+    /// Registers one hidden accessor method on a class: it is a normal method to the checker and
+    /// the interpreter, but marked synthetic so no editor or dump ever shows it.
+    /// </summary>
+    private void DeclareAccessor(ClassInfo info, PropertyInfo property, FuncDecl decl, bool isPublic) {
+        bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
+        var accessor = new FuncInfo(decl.Name, isPublic, decl.File, decl.Pos, decl) {
+            Owner = info,
+            ReceiverType = SgType.Class(info.Name),
+            IsSynthetic = true,
+            SyntheticLabel = $"property '{property.Name}' {(getter ? "getter" : "setter")}",
+        };
+        accessor.ParamNames = decl.Params.Select(p => p.Name).ToArray();
+        accessor.ParamTypes = decl.Params.Select(_ => property.Type).ToArray();
+        accessor.ReturnType = getter ? property.Type : SgType.Void;
+        if (getter) property.Getter = accessor; else property.Setter = accessor;
+        info.Methods[decl.Name] = accessor;
+        info.MethodOrder.Add(accessor);
+        _result.Methods.Add(accessor);
     }
 
     private void CollectFunctions() {
@@ -756,8 +881,8 @@ public sealed class Checker {
                     Error(fn.Receiver.Pos, $"unknown receiver type '{fn.Receiver.Type}' (methods must be declared on a class)");
                     continue;
                 }
-                if (owner.FieldByName.ContainsKey(fn.Name)) {
-                    Error(fn.Pos, $"class '{owner.Name}' already has a field named '{fn.Name}'");
+                if (owner.PropertyByName.ContainsKey(fn.Name)) {
+                    Error(fn.Pos, $"class '{owner.Name}' already has a property named '{fn.Name}'");
                     continue;
                 }
                 if (owner.Methods.ContainsKey(fn.Name)) {
@@ -857,9 +982,12 @@ public sealed class Checker {
         _currentFunction = fn;
         _loopDepth = 0;
         _scope = new Scope(null);
-        _currentCallableSymbol = fn.Symbol ?? DeclareSymbol(fn.Name,
-            fn.IsMethod ? SymbolKind.Method : SymbolKind.Function,
-            fn.Decl.NamePos.Line > 0 ? fn.Decl.NamePos : fn.Pos, fn.Pos, fn.ReturnType, fn.IsPublic, null, fn.Decl.End);
+        // a synthetic accessor has no name of its own: what it does is owned by the property
+        _currentCallableSymbol = fn.IsSynthetic
+            ? fn.Owner?.Symbol
+            : fn.Symbol ?? DeclareSymbol(fn.Name,
+                fn.IsMethod ? SymbolKind.Method : SymbolKind.Function,
+                fn.Decl.NamePos.Line > 0 ? fn.Decl.NamePos : fn.Pos, fn.Pos, fn.ReturnType, fn.IsPublic, null, fn.Decl.End);
 
         // errors inside a monomorphized copy are reported at the template's own line, with the
         // instantiation named underneath
@@ -871,14 +999,20 @@ public sealed class Checker {
         try {
             if (fn.Decl.Receiver != null) {
                 var receiver = fn.Decl.Receiver;
-                var receiverSymbol = DeclareSymbol(receiver.Name, SymbolKind.Parameter,
-                    receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos, receiver.Pos,
-                    fn.ReceiverType ?? SgType.Error, false, _currentCallableSymbol, receiver.Type.End);
-                _scope.Define(receiver.Name, fn.ReceiverType ?? SgType.Error, isConst: false, receiverSymbol);
+                Symbol? receiverSymbol = null;
+                if (!fn.IsSynthetic) {
+                    receiverSymbol = DeclareSymbol(receiver.Name, SymbolKind.Parameter,
+                        receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos, receiver.Pos,
+                        fn.ReceiverType ?? SgType.Error, false, _currentCallableSymbol, receiver.Type.End);
+                }
+                var receiverType = fn.ReceiverType ?? SgType.Error;
+                _scope.Define(receiver.Name, receiverType, isConst: false, receiverSymbol);
+                // 'this' always names the receiver inside a method, whatever it was called
+                if (receiver.Name != "this") _scope.Define("this", receiverType, isConst: false, receiverSymbol);
             }
             for (int i = 0; i < fn.ParamNames.Length; i++) {
                 Symbol? parameterSymbol = i < fn.ParameterSymbols.Count ? fn.ParameterSymbols[i] : null;
-                if (parameterSymbol == null && i < fn.Decl.Params.Count) {
+                if (parameterSymbol == null && !fn.IsSynthetic && i < fn.Decl.Params.Count) {
                     var p = fn.Decl.Params[i];
                     parameterSymbol = DeclareSymbol(p.Name, SymbolKind.Parameter,
                         p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, fn.ParamTypes[i], false, _currentCallableSymbol, p.Type.End);
@@ -890,7 +1024,10 @@ public sealed class Checker {
 
             if (fn.ReturnType.Kind != TypeKind.Void && fn.ReturnType.Kind != TypeKind.Error &&
                 !DefinitelyReturns(fn.Decl.Body)) {
-                Error(fn.Pos, $"'{(fn.IsMethod ? fn.DisplayName : fn.Name)}' must end with a return statement (return type is {fn.ReturnType.Display})");
+                string name = fn.IsSynthetic
+                    ? fn.SyntheticLabel ?? fn.Name
+                    : $"'{ (fn.IsMethod ? fn.DisplayName : fn.Name) }'";
+                Error(fn.Pos, $"{name} must end with a return statement (return type is {fn.ReturnType.Display})");
             }
         } finally {
             if (pushed) _diags.PopContext();
@@ -1190,13 +1327,41 @@ public sealed class Checker {
                 return SgType.Error;
             }
             case SelectorExpr sel: {
-                var t = CheckExpr(sel);
-                if (t.Kind == TypeKind.Error) return SgType.Error;
-                if (sel.IsNullSafe || IsNullable(sel)) {
-                    Error(sel.Pos, "cannot assign through '?.': the target may be nil, so the left side of an assignment must be a plain field access");
+                // a write needs a setter, which a read (CheckExpr) would reject on a write-only
+                // property — so the assignment target is resolved on its own
+                if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null &&
+                    ImportBinding(qualifier.Name) != null) {
+                    Error(sel.Pos, "cannot assign to a name of an imported package");
                     return SgType.Error;
                 }
-                return t;
+                var receiverType = CheckExpr(sel.Target);
+                if (receiverType.Kind == TypeKind.Error) return SgType.Error;
+                if (sel.IsNullSafe || IsNullable(sel.Target)) {
+                    Error(sel.Pos, "cannot assign through '?.': the target may be nil, so the left side of an assignment must be a plain property access");
+                    return SgType.Error;
+                }
+                if (receiverType.IsNullableType) {
+                    Error(sel.Pos, $"'Nullable[{receiverType.Underlying!.Display}]' members cannot be assigned: use '??' first");
+                    return SgType.Error;
+                }
+                if (!receiverType.IsClass) {
+                    Error(sel.Pos, $"type {receiverType.Display} has no property '{sel.Name}'");
+                    return SgType.Error;
+                }
+                var owner = _result.Classes[receiverType.ClassName!];
+                if (!owner.PropertyByName.TryGetValue(sel.Name, out var property)) {
+                    Error(sel.Pos, owner.HasMethod(sel.Name)
+                        ? $"method '{sel.Name}' of class '{owner.Name}' must be called: '{sel.Name}(...)'"
+                        : $"class '{owner.Name}' has no property '{sel.Name}'");
+                    return SgType.Error;
+                }
+                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
+                CheckPropertyVisible(owner, property, sel.Pos);
+                if (!property.HasSetter) {
+                    Error(sel.Pos, $"cannot assign to read-only property '{sel.Name}' of class '{owner.Name}' (it has no 'set')");
+                    return SgType.Error;
+                }
+                return Set(sel, property.Type);
             }
             case IndexExpr idx: {
                 // xs[i] = v and m[k] = v: the element type is what gets assigned
@@ -1289,6 +1454,14 @@ public sealed class Checker {
         }
         if (IsTypeName(id.Name)) {
             Error(id.Pos, $"type '{id.Name}' is not a value");
+            return SgType.Error;
+        }
+        if (id.Name == "this") {
+            Error(id.Pos, "'this' is only available inside a method or a property accessor");
+            return SgType.Error;
+        }
+        if (id.Name == "value") {
+            Error(id.Pos, "'value' is only available inside a 'set' accessor");
             return SgType.Error;
         }
         if (id.Name is "List" or "Map") {
@@ -1901,28 +2074,35 @@ public sealed class Checker {
             return SgType.Error;
         }
         if (!targetType.IsClass) {
-            Error(sel.Pos, $"type {targetType.Display} has no field '{sel.Name}'");
+            Error(sel.Pos, $"type {targetType.Display} has no property '{sel.Name}'");
             return SgType.Error;
         }
         var cls = _result.Classes[targetType.ClassName!];
-        if (cls.FieldByName.TryGetValue(sel.Name, out var field)) {
-            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, field.Symbol);
-            if (!Visible(field.IsPublic, cls.File)) {
-                Error(sel.Pos, $"field '{sel.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
+        if (cls.PropertyByName.TryGetValue(sel.Name, out var property)) {
+            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
+            CheckPropertyVisible(cls, property, sel.Pos);
+            if (!property.HasGetter) {
+                Error(sel.Pos, $"property '{sel.Name}' of class '{cls.Name}' has no getter (it can only be assigned)");
+                return SgType.Error;
             }
             // '?.' starts a null-safe chain: everything read through it may be nil
             if (sel.IsNullSafe || targetNullable) {
                 MarkNullable(sel);
-                return Lifted(field.Type);
+                return Lifted(property.Type);
             }
-            return field.Type;
+            return property.Type;
         }
         if (cls.HasMethod(sel.Name)) {
             Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' must be called: '{sel.Name}(...)'");
             return SgType.Error;
         }
-        Error(sel.Pos, $"class '{cls.Name}' has no field or method '{sel.Name}'");
+        Error(sel.Pos, $"class '{cls.Name}' has no property or method '{sel.Name}'");
         return SgType.Error;
+    }
+
+    private void CheckPropertyVisible(ClassInfo cls, PropertyInfo property, SourcePos usePos) {
+        if (Visible(property.IsPublic, cls.File)) return;
+        Error(usePos, $"property '{property.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
     }
 
     private SgType CheckTupleLiteral(TupleLitExpr lit) {
@@ -2045,35 +2225,46 @@ public sealed class Checker {
             Error(cl.Pos, $"class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
         }
 
-        var assigned = new bool[cls.Fields.Count];
+        var assigned = new HashSet<string>();
         int positional = 0;
         foreach (var init in cl.Inits) {
-            FieldInfo? field = null;
             if (init.Name == null) {
-                if (positional >= cls.Fields.Count) {
-                    Error(init.Pos, $"too many initializers for class '{cls.Name}' ({cls.Fields.Count} field(s))");
+                // positional initializers fill the auto-properties in declaration order
+                if (cls.HasComputedProperty) {
+                    Error(init.Pos, $"class '{cls.Name}' has computed properties, so its literal must name every value: {cls.Name}{{x: …}}");
                     CheckExpr(init.Value);
                     continue;
                 }
-                field = cls.Fields[positional++];
-            } else if (cls.FieldByName.TryGetValue(init.Name, out var named)) {
-                field = named;
-                if (assigned[field.Index]) {
-                    Error(init.Pos, $"duplicate initializer for field '{init.Name}'");
+                if (positional >= cls.Properties.Count) {
+                    Error(init.Pos, $"too many initializers for class '{cls.Name}' ({cls.Properties.Count} propert{(cls.Properties.Count == 1 ? "y" : "ies")})");
+                    CheckExpr(init.Value);
+                    continue;
                 }
-            } else {
-                Error(init.Pos, $"class '{cls.Name}' has no field named '{init.Name}'");
+                var slot = cls.Properties[positional++];
+                InitProperty(cls, slot, init, assigned);
+                continue;
+            }
+            if (!cls.PropertyByName.TryGetValue(init.Name, out var property)) {
+                Error(init.Pos, $"class '{cls.Name}' has no property named '{init.Name}'");
                 CheckExpr(init.Value);
                 continue;
             }
-            if (!Visible(field.IsPublic, cls.File)) {
-                Error(init.Pos, $"field '{field.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
-            }
-            assigned[field.Index] = true;
-            CheckExpr(init.Value);
-            Pin(init.Value, field.Type, init.Value.Pos, $"field '{field.Name}' of class '{cls.Name}'");
+            InitProperty(cls, property, init, assigned);
         }
         return SgType.Class(cls.Name);
+    }
+
+    /// <summary>One initializer of a class literal: a backing slot, or a setter call for a computed property.</summary>
+    private void InitProperty(ClassInfo cls, PropertyInfo property, FieldInit init, HashSet<string> assigned) {
+        if (!assigned.Add(property.Name)) {
+            Error(init.Pos, $"duplicate initializer for property '{property.Name}'");
+        }
+        CheckPropertyVisible(cls, property, init.Pos);
+        if (!property.IsAuto && !property.HasSetter) {
+            Error(init.Pos, $"property '{property.Name}' of class '{cls.Name}' is read-only (it has no 'set'), so a literal cannot set it");
+        }
+        CheckExpr(init.Value);
+        Pin(init.Value, property.Type, init.Value.Pos, $"property '{property.Name}' of class '{cls.Name}'");
     }
 
     // ----------------------------------------------------------------- pinning

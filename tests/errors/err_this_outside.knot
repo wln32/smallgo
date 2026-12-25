@@ -1,0 +1,8 @@
+// 'this' only exists inside a method or a property accessor
+public func helper() int64 {
+    return this.value
+}
+
+public func main() {
+    println(helper())
+}

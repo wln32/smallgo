@@ -1,1 +1,1 @@
-nil pointer dereference: cannot read field 'value' of a nil Box
+nil pointer dereference: cannot read property 'value' of a nil Box

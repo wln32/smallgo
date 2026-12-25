@@ -1,0 +1,12 @@
+public class Box {
+    public n int64
+    public doubled int64 {
+        get { return this.n * 2 }
+    }
+}
+
+public func main() {
+    // positional initializers fill storage only, which a computed property has none of
+    b := Box{1}
+    println(b.n)
+}

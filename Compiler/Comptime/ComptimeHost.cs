@@ -110,9 +110,13 @@ public sealed class ComptimeHost : IComptimeHost {
             ? cls.TypeParams.Select(p => p.Name).ToList()
             : null;
 
+    /// <summary>
+    /// A class's storage: the auto-properties, i.e. everything a value of that class holds.
+    /// Knot has no fields, so this stays the "what does it store" question of the reflection API.
+    /// </summary>
     public IReadOnlyList<string>? FieldNames(string className) =>
         _classes.TryGetValue(className, out var cls)
-            ? cls.Fields.Select(f => f.Name).ToList()
+            ? cls.Properties.Where(p => p.IsAuto).Select(p => p.Name).ToList()
             : null;
 
     public IReadOnlyList<string>? MethodNames(string className) =>
@@ -122,7 +126,7 @@ public sealed class ComptimeHost : IComptimeHost {
 
     public IReadOnlyList<string>? FieldTypes(string className) =>
         _classes.TryGetValue(className, out var cls)
-            ? cls.Fields.Select(f => f.Type.ToString()).ToList()
+            ? cls.Properties.Where(p => p.IsAuto).Select(p => p.Type.ToString()).ToList()
             : null;
 
     public IReadOnlyList<string>? MethodParamTypes(string className, string method) =>
@@ -134,14 +138,14 @@ public sealed class ComptimeHost : IComptimeHost {
         _classes.TryGetValue(className, out var cls) ? cls.File : null;
 
     public bool HasField(string className, string field) =>
-        _classes.TryGetValue(className, out var cls) && cls.Fields.Any(f => f.Name == field);
+        _classes.TryGetValue(className, out var cls) && cls.Properties.Any(p => p.IsAuto && p.Name == field);
 
     public bool HasMethod(string className, string method) =>
         _methods.TryGetValue(className, out var list) && list.Any(m => m.Name == method);
 
     public string? FieldType(string className, string field) =>
         _classes.TryGetValue(className, out var cls)
-            ? cls.Fields.FirstOrDefault(f => f.Name == field)?.Type.ToString()
+            ? cls.Properties.FirstOrDefault(p => p.IsAuto && p.Name == field)?.Type.ToString()
             : null;
 
     public int? MethodParamCount(string className, string method) =>

@@ -401,16 +401,84 @@ public sealed class Parser {
             var fpos = Current.Pos;
             bool fieldPublic = ParseVisibility();
             var fieldNamePos = Current.Pos;
-            string fieldName = ExpectIdent("a field name");
+            string fieldName = ExpectIdent("a property name");
             if (Check(TokenKind.LParen)) {
                 Fail(Current.Pos, "methods must be declared at the top level as 'func (receiver Class) Name(...)'");
             }
-            var fieldType = ParseTypeRef($"for field '{fieldName}'");
-            decl.Fields.Add(new FieldDecl(fpos, fieldName, fieldType, fieldPublic) { NamePos = fieldNamePos });
+            var fieldType = ParseTypeRef($"for property '{fieldName}'");
+            decl.Properties.Add(ParsePropertyBody(fpos, fieldName, fieldType, fieldPublic, fieldNamePos));
             Accept(TokenKind.Semi);
         }
         Expect(TokenKind.RBrace, "'}'");
         return Finish(decl);
+    }
+
+    /// <summary>
+    /// The tail of a property declaration: nothing (an auto-property with 'get' and 'set'), or a
+    /// <c>{ get … set … }</c> block whose accessors are either <c>;</c> (generated) or a body.
+    /// </summary>
+    private PropertyDecl ParsePropertyBody(SourcePos start, string name, TypeRef type, bool isPublic, SourcePos namePos) {
+        var property = new PropertyDecl(start, name, type, isPublic) { NamePos = namePos };
+        if (!Check(TokenKind.LBrace)) {
+            // 'public x int64': an auto-property, readable and writable
+            property.HasGetter = true;
+            property.HasSetter = true;
+            return property;
+        }
+
+        Advance();                                  // '{'
+        bool bodySeen = false;
+        bool autoSeen = false;
+        while (true) {
+            while (Check(TokenKind.Semi)) Advance();
+            if (Check(TokenKind.RBrace)) break;
+            if (Check(TokenKind.EOF)) {
+                Fail(Current.Pos, $"expected '}}' to close property '{name}', found end of file");
+            }
+
+            var accessorPos = Current.Pos;
+            if (!Check(TokenKind.Identifier)) {
+                Fail(Current.Pos, $"expected 'get' or 'set' in property '{name}', found {Describe(Current)}");
+            }
+            string accessor = Advance().Text;
+            if (accessor is not ("get" or "set")) {
+                Fail(accessorPos, $"expected 'get' or 'set' in property '{name}', found '{accessor}'");
+            }
+
+            bool generated = Accept(TokenKind.Semi);
+            BlockStmt? body = null;
+            if (!generated) {
+                if (!Check(TokenKind.LBrace)) {
+                    Fail(Current.Pos, $"expected '{{' or ';' after '{accessor}', found {Describe(Current)}");
+                }
+                body = ParseBlock();
+            }
+
+            // an auto accessor and a written one cannot be mixed (same rule as C#)
+            if (generated && bodySeen) {
+                Fail(accessorPos, $"property '{name}' mixes ';' and a body: an auto-property cannot have a hand-written accessor");
+            }
+            if (!generated && autoSeen) {
+                Fail(accessorPos, $"property '{name}' mixes ';' and a body: an auto-property cannot have a hand-written accessor");
+            }
+            if (generated) autoSeen = true; else bodySeen = true;
+
+            if (accessor == "get") {
+                if (property.HasGetter) Fail(accessorPos, $"property '{name}' already has a 'get'");
+                property.HasGetter = true;
+                property.Getter = body;
+            } else {
+                if (property.HasSetter) Fail(accessorPos, $"property '{name}' already has a 'set'");
+                property.HasSetter = true;
+                property.Setter = body;
+            }
+        }
+        Expect(TokenKind.RBrace, "'}' to close the property");
+
+        if (!property.HasGetter && !property.HasSetter) {
+            Fail(start, $"property '{name}' needs a 'get' or a 'set' accessor");
+        }
+        return property;
     }
 
     private FuncDecl ParseFunc(SourcePos start, bool isPublic) {

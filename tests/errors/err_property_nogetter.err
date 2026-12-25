@@ -1,0 +1,1 @@
+property 'reset' of class 'Box' has no getter (it can only be assigned)

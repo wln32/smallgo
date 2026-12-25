@@ -1,0 +1,1 @@
+property 'doubled' of class 'Box' is read-only (it has no 'set'), so a literal cannot set it

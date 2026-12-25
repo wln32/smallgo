@@ -34,8 +34,16 @@ public static class AstPrinter {
 
             case ClassDecl cls:
                 sb.AppendLine($"{pad}{(cls.IsPublic ? "public " : "")}class {cls.Name}{TypeParamText(cls.TypeParams)}{WhereText(cls.Where)}");
-                foreach (var f in cls.Fields) {
-                    sb.AppendLine($"{Indent(depth + 1)}{(f.IsPublic ? "public " : "")}{f.Name} {f.Type}");
+                foreach (var property in cls.Properties) {
+                    sb.AppendLine($"{Indent(depth + 1)}{(property.IsPublic ? "public " : "")}{property.Name} {property.Type}");
+                    if (property.Getter != null) {
+                        sb.AppendLine($"{Indent(depth + 2)}get");
+                        PrintBlock(sb, property.Getter, types, depth + 3);
+                    }
+                    if (property.Setter != null) {
+                        sb.AppendLine($"{Indent(depth + 2)}set");
+                        PrintBlock(sb, property.Setter, types, depth + 3);
+                    }
                 }
                 break;
 

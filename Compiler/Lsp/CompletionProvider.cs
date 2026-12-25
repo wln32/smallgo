@@ -31,6 +31,7 @@ public static class CompletionProvider {
     private const int KindVariable = 6;
     private const int KindClass = 7;
     private const int KindModule = 9;
+    private const int KindProperty = 10;
     private const int KindKeyword = 14;
     private const int KindConstant = 21;
     private const int KindTypeParameter = 25;
@@ -242,10 +243,14 @@ public static class CompletionProvider {
     private static void AddMembers(JsonArray items, CheckResult result, SgType receiver) {
         if (receiver.Kind == TypeKind.Class && receiver.ClassName != null &&
             result.Classes.TryGetValue(receiver.ClassName, out var cls)) {
-            foreach (var field in cls.Fields) {
-                items.Add(Item(field.Name, KindField, field.Type.Display));
+            foreach (var property in cls.Properties) {
+                string accessors = property.HasGetter && property.HasSetter ? "get, set"
+                    : property.HasGetter ? "get" : "set";
+                string storage = property.IsAuto ? "auto" : "computed";
+                items.Add(Item(property.Name, KindProperty, $"{property.Type.Display} — {storage}, {accessors}"));
             }
             foreach (var method in cls.MethodOrder) {
+                if (method.IsSynthetic) continue;      // hidden property accessors
                 items.Add(Item(method.Name, KindMethod, $"{method.Name}({Params(method)}) : {method.ReturnType.Display}"));
             }
             return;

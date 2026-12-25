@@ -1,0 +1,9 @@
+// an auto accessor (';') and a written one cannot be mixed
+public class Box {
+    public n int64 { get; set { this.n = value } }
+}
+
+public func main() {
+    b := Box{n: 1}
+    println(b.n)
+}

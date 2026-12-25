@@ -1,0 +1,12 @@
+public class Box {
+    public n int64
+    public doubled int64 {
+        get { return this.n * 2 }
+    }
+}
+
+public func main() {
+    b := Box{n: 1}
+    println(b.doubled)
+    b.doubled = 5           // computed property without a 'set'
+}
