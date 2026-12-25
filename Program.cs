@@ -35,6 +35,8 @@ internal static class Program {
                 return Compile(rest, run: false, forceDump: DumpKind.Tokens);
             case "lisp":
                 return EvalLisp(rest);
+            case "build":
+                return BuildC(rest);
             case "lsp":
                 // the server is a separate executable: this CLI has no LSP loop in it, and
                 // saying so beats a confusing "unknown command"
@@ -139,6 +141,88 @@ internal static class Program {
         return true;
     }
 
+    /// <summary>
+    /// <c>knot build app.knot -o app.exe</c>: compile to C and hand it to gcc. The result is a
+    /// standalone executable - no knot.exe, no .NET - which is what the C backend exists for.
+    /// </summary>
+    private static int BuildC(List<string> args) {
+        string? output = null;
+        string? cc = null;
+        string? keep = null;
+        var paths = new List<string>();
+        var opts = new CompileOptions { Run = false };
+
+        for (int i = 0; i < args.Count; i++) {
+            string arg = args[i];
+            switch (arg) {
+                case "-o":
+                case "--output":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '-o' needs a file name");
+                        return 2;
+                    }
+                    output = args[++i];
+                    continue;
+                case "--cc":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--cc' needs the path of a C compiler");
+                        return 2;
+                    }
+                    cc = args[++i];
+                    continue;
+                case "--keep-c":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--keep-c' needs a directory");
+                        return 2;
+                    }
+                    keep = args[++i];
+                    continue;
+                case "--allow-file-read":
+                    opts.AllowFileRead = true;
+                    continue;
+                case "--max-comptime-steps":
+                    if (!TryTakeNumber(args, ref i, out long comptimeSteps)) return 2;
+                    opts.MaxComptimeSteps = comptimeSteps;
+                    continue;
+                case "--max-steps":
+                    if (!TryTakeNumber(args, ref i, out long runSteps)) return 2;
+                    opts.MaxRunSteps = runSteps;
+                    continue;
+                default:
+                    if (arg.StartsWith('-')) {
+                        Console.Error.WriteLine($"knot: unknown option '{arg}' for 'build'");
+                        return 2;
+                    }
+                    paths.Add(arg);
+                    continue;
+            }
+        }
+
+        if (paths.Count == 0) {
+            Console.Error.WriteLine("knot: 'build' needs at least one Knot file, e.g. knot build app.knot -o app.exe");
+            return 2;
+        }
+
+        var sources = new List<SourceFile>();
+        foreach (string path in paths) {
+            if (!File.Exists(path)) {
+                Console.Error.WriteLine($"knot: no such file: {path}");
+                return 1;
+            }
+            sources.Add(new SourceFile(path, File.ReadAllText(path)));
+        }
+
+        var compilation = Driver.Compile(sources, opts);
+        if (compilation.HasErrors) {
+            compilation.Diagnostics.ReportAll(Console.Error);
+            return 1;
+        }
+        compilation.Diagnostics.ReportAll(Console.Error);
+
+        output ??= Path.ChangeExtension(paths[0], OperatingSystem.IsWindows() ? ".exe" : null);
+        return Knot.Backend.CBackend.Build(compilation, output, cc, keep, Console.Out, Console.Error);
+    }
+
     /// <summary>Evaluates a lisp expression with the compiler's comptime library.</summary>
     private static int EvalLisp(List<string> args) {
         var programFiles = new List<string>();
@@ -224,6 +308,7 @@ internal static class Program {
               knot types  <files...>             print the AST with resolved types
               knot symbols <files...>            print the symbol table and name occurrences
               knot tokens <file>                 print the token stream
+              knot build  <files...> [-o out]    compile to C (needs gcc) and build a native exe
               knot lisp   <expr> [--program <files...>]   evaluate a lisp expression
               knot version | help
 

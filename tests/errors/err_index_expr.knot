@@ -1,0 +1,6 @@
+// a List/Map index expression is a normal expression: it is checked, and its names resolve
+public func main() {
+    xs := List[int64]{1, 2, 3}
+    println(xs[missing])        // undefined name inside an index
+    println(xs["text"])         // a string where an int64 index is needed
+}

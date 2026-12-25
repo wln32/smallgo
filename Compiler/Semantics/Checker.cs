@@ -2610,11 +2610,13 @@ public sealed class Checker {
         }
         if (target.Kind == TypeKind.List) {
             if (!CheckSingleIndex(idx, "a list")) return SgType.Error;
+            CheckExpr(idx.Indices[0]);
             Pin(idx.Indices[0], SgType.Int, idx.Indices[0].Pos, $"an index into {target.Display}");
             return target.ElemType!;
         }
         if (target.Kind == TypeKind.Map) {
             if (!CheckSingleIndex(idx, "a map")) return SgType.Error;
+            CheckExpr(idx.Indices[0]);
             Pin(idx.Indices[0], target.KeyType!, idx.Indices[0].Pos, $"a key of {target.Display}");
             return target.ElemType!;
         }

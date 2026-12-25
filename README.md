@@ -33,8 +33,9 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 122 个编译器用例
+.\tests\run-tests.ps1                      # 123 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
+.\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
 dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      1.90 MB
@@ -143,6 +144,8 @@ knot types  <files...>                打印 AST + 每个表达式的解析类�
 knot symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 knot tokens <file>                    打印 token 流
 knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
+knot build  <files...> [-o out] [--cc gcc] [--keep-c dir]
+                                      编译成 C，再交给 gcc 编出**原生 exe**（不需要 knot.exe/.NET）
 knot version | help
 
 语言服务器是另一个程序 knot-lsp：没有参数就直接在 stdin/stdout 上说 LSP
@@ -164,6 +167,55 @@ knot lisp "(string-append \"a\" (number->string (* 3 4)))"   # "a12"
 knot lisp --program examples\comptime.knot "(fields \"Config\")" # ("name" "level")
 knot types examples\config.knot      # 可以看到被删除的分支已经不在 AST 里
 ```
+
+### C 后端：`knot build` → 原生 exe
+
+`knot build app.knot -o app.exe` 把程序编译成 C（一个 `.c` + 一个固定的 `knot_rt.h`），交给
+`gcc -O2 -std=c99` 编成原生可执行文件。**产物不需要 knot.exe、不需要 .NET、不需要任何库**——
+这是这个后端存在的理由：前面那些 NativeAOT 优化解决的是"编译器自己的分发"，这个解决的是
+"Knot 程序的分发"。
+
+```powershell
+knot build examples\hello.knot -o hello.exe        # 找 PATH 上的 gcc（--cc 可指定）
+knot build app.knot -o app.exe --keep-c out        # 保留生成的 .c，方便看/调
+.\hello.exe
+```
+
+**它只做后端**：词法、语法、comptime、类型检查、单态化一行没改，所以语言特性和解释器完全一致
+（`comptime` 和 lisp 是编译期的，压根不进 C 代码）。运行时里实现了和 `RuntimeValue` 一样的
+9 种值、同样的算术/提升语义、同样的打印格式——包括**浮点最短往返**（.NET `"R"` 的
+`0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
+
+**验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
+再和同一个 `.out` 逐字节比。当前 **32/32 通过**（4 个 `.mode` 是 dump 用例，不适用：`symbols`、
+`unexpanded`、`imports/main`、`packages/main`）。解释器套件 123 用例、LSP 121 条断言不受影响。
+
+**速度**（fib(27)，含进程启动）：
+
+| | 时间 |
+|---|---|
+| 解释器（原生 knot.exe `run`） | 1836 ms |
+| **C 后端编译出的 exe** | **273 ms（6.7×）** |
+
+它还很快，是因为值仍然是统一 boxing 的 `sg_value`、方法调用是静态确定的直接 C 调用（trait
+动态分派才走名字查找），而解释器每步都在走 AST + 字典。要更快就是"给已知类型的局部变量和算术
+发出 `int64_t`/`double`"——那是下一步优化，现在故意不做（先保证语义正确）。
+
+几个 emitter 上的决定：
+
+- **每个表达式结果都落到一个新临时变量**（`sg_value t7 = …;`），C 的求值顺序不确定，这样
+  Knot 的顺序语义永不被编译器重排。
+- **break/continue 用 `goto` 标签**：`for` 循环的 post 语句在 Knot 里 `continue` 之后仍要执行，
+  用 C 的 `for` 头装不下"多行临时变量"，所以显式标签最稳。
+- **`#line` 指令**：生成代码里每条语句前都有 `#line <行> "<knot 文件>"`，于是 gcc 的编译错误、
+  以及运行期 `sg_check_steps(__FILE__, __LINE__)` 的步数超限消息，都直接指向 Knot 源码位置。
+- **内存不回收**：Knot 程序跑完就退出，arena 式"故意泄漏"比引用计数简单且不会出错。
+  Map 用线性查找（`keys()`/`for range` 按排序键），List 是动态数组。
+- 未支持的东西会**显式 panic**（例如字符串下标），不会静默出错。
+
+顺带这个后端还查出一个**检查器 bug 并修好了**：`CheckSingleIndex` 在"只有一个下标"时直接返回，
+**从来没对下标表达式调用 `CheckExpr`**——所以 `xs[不存在的名字]` 以前能编译通过（运行期才炸），
+下标里的符号也没有类型/跳转。现在 `tests/errors/err_index_expr.knot` 钉住了它。
 
 ---
 
@@ -842,8 +894,11 @@ Compiler/Lsp/FoldingRangeProvider.cs 按文本扫 {} 与 /* */ 的折叠区间
 editors/vscode/                     零依赖的最小 VS Code 客户端 + 语法高亮
 Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
 Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
-Compiler/Runtime/Interpreter.cs     解释器
-examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
+Compiler/Runtime/Interpreter.cs     解释器（v1 后端，语义的规范）
+Compiler/Backend/CEmitter.cs        C 后端：AST + CheckResult → 一个 .c 文件
+Compiler/Backend/KnotRuntimeC.cs    随每个程序一起输出的 C 运行时（knot_rt.h，约 900 行）
+Compiler/Backend/CBackend.cs        生成文件、找 gcc、调用它
+examples/  tests/cases/  tests/errors/  tests/run-tests.ps1  tests/test-c-backend.ps1
 ```
 
 ### 几个关键设计
@@ -902,7 +957,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 86 个错误/诊断用例（共 122 个用例）。
+以及 87 个错误/诊断用例（共 123 个用例）。
+
+`tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
+stdout 必须和同一个 `.out` 逐字节相等：当前 32/32（`.mode` 的 dump 用例不适用，会跳过）。
 
 ---
 
