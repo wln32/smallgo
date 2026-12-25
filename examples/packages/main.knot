@@ -1,0 +1,21 @@
+// Run from the repository root:
+//   knot run examples\packages\main.knot
+// The whole module is loaded from the import declarations, not from the command line.
+package main
+
+import "demo/shapes"
+
+public func main() {
+    a := shapes.Point{x: 3, y: 4}
+    b := shapes.Point{x: 1, y: 1}
+
+    println("sum      = " + str(a.Sum()))
+    println("distance = " + str(shapes.Distance(a, b)))
+    println("limit    = " + str(shapes.Limit))
+    println("describe = " + shapes.Describe(a))
+
+    // compile-time reflection can ask which package a name lives in
+    println(comptime (string-join (packages) ", "))
+    println(comptime (package-of "Point"))
+    println(comptime (string-join (classes-of "shapes") ", "))
+}

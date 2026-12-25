@@ -1,0 +1,26 @@
+// A package: one directory, one name. Everything without 'public' stays inside it.
+package shapes
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+public const Limit = 100
+
+public func (p Point) Sum() int64 {
+    return p.x + p.y
+}
+
+public func Distance(a Point, b Point) int64 {
+    return (a.x - b.x) + (a.y - b.y)
+}
+
+// not public: visible to the rest of package shapes only
+func label() string {
+    return "point"
+}
+
+public func Describe(p Point) string {
+    return label() + "(" + str(p.x) + ", " + str(p.y) + ")"
+}

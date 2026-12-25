@@ -94,9 +94,12 @@ way to see which path the server ended up with.
 
 - The extension is an **unpacked** development extension: it is not signed and not from the
   marketplace, which is fine for local use.
-- **一个目录 = 一个程序**：Knot 没有包/import，交给编译器的文件就是一个程序。所以服务器默认把
-  "当前文件所在目录的 `*.knot` + 所有打开过的缓冲区"当作一个程序 —— 这样仓库里放很多互不相关的
-  例子/测试也不会互相干扰（打开本仓库试的时候，只有同一个目录里的 `.knot` 会一起编译）。
-  想让整个工作区当一个程序，给 `initialize` 传 `initializationOptions: { "scope": "folder" }`。
+- **一个目录 = 一个包**：服务器默认把"当前文件所在目录的 `*.knot` + 所有打开过的缓冲区"当作
+  **入口包**，其余包由文件里的 `import` 声明自己拉进来（和命令行一套规则）。这样仓库里放很多互不
+  相关的例子/测试也不会互相干扰。想让整个工作区当一个程序，给 `initialize` 传
+  `initializationOptions: { "scope": "folder" }`。
+- **跨包也能跳**：`shapes.Point` 上按 F12 会跳到 `shapes/` 目录里那个类的声明；`shapes.` 后面按
+  补全会列出那个包 `public` 的东西（私有名不会出现）。模块边界由 `knot.mod` 决定，所以打开
+  `examples/packages/` 下的文件时，编辑器知道 `demo/shapes` 指的是哪个目录。
 - Open buffers win over files on disk, up to 1 MB of compile-time lisp steps etc. — see the
   "语言服务器（LSP）" section of the main README for the server-side details.

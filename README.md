@@ -54,6 +54,7 @@ knot version | help
   --dump-ast / --dump-parse-ast / --dump-types / --dump-symbols / --dump-tokens
   --trace-comptime         显示 comptime 里 (print ...) 的输出
   --allow-file-read        允许 comptime 代码调用 (read-file "path")（默认禁用）
+  --dump-packages          打印模块、包列表与加载顺序（依赖在前）
   --max-comptime-steps N   编译期步数预算（默认 2000000）
   --max-steps N            运行期步数预算（默认 50000000）
 ```
@@ -120,11 +121,11 @@ var counter int64                           // 顶层变量
 ```
 
 - 可见性只有 `public` / `private` 两个关键字，**默认 private**。
-- **private = 文件级私有**：只能在声明它的那个文件里访问；`public` 处处可用。
-  这对顶层函数/类/变量/常量以及 class 的字段、方法都成立。
+- **private = 包级私有**：只能在同一个包里访问（一个包 = 一个目录，见"包与模块"一节）；
+  `public` 跨包可用。这对顶层函数/类/变量/常量以及 class 的字段、方法都成立。
 - 顶层声明**必须先用后声明**（按源码顺序初始化）；引用写在后面的全局会报错。
 - 入口是 `func main()`，无参数、无返回值。
-- 名字全局唯一（没有包、没有 import）。
+- 同一个包内名字唯一；跨包的重名靠包名区分（`shapes.Point` vs `geom.Point`）。
 
 ### 语句
 
@@ -426,6 +427,66 @@ if comptime (class? "Missing") {               // false —— 这段不会被�
 
 ---
 
+## 包与模块（package / import）
+
+三个概念，都是 Go 的模型：
+
+| 概念 | 规则 |
+|---|---|
+| **包** | **一个目录 = 一个包**。目录下所有 `.knot` 必须写同一个 `package <名字>`，否则报错 |
+| **模块** | 含 `knot.mod`（一行 `module app`）的目录树。没有 `knot.mod` 时，入口文件所在目录就是模块根，目录名当模块路径 |
+| **导入路径** | 模块路径 + 相对目录：目录 `shapes/` 在 `module app` 下就是 `"app/shapes"`；模块根目录本身是 `"app"` |
+
+入口包是命令行点名的那些文件（`knot run main.knot` 只编译这一个文件），**其余包全靠 `import` 拉进来**，
+每个被导入的包取它目录下所有 `.knot`（按文件名排序）。所以命令行的文件列表不需要写全。
+
+```go
+// examples/packages/knot.mod
+module demo
+
+// examples/packages/shapes/point.knot
+package shapes
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+public const Limit = 100
+
+public func (p Point) Sum() int64 { return p.x + p.y }
+func label() string { return "point" }          // 没有 public：只在 package shapes 里可见
+
+// examples/packages/main.knot
+package main
+
+import "demo/shapes"
+
+public func main() {
+    p := shapes.Point{x: 3, y: 4}       // 类型位置、类字面量、函数调用、常量都走同一个名字解析
+    println(p.Sum())                    // 导入类的实例照样用 . 调方法
+    println(shapes.Distance(p, q))      // 包名限定调用
+    println(shapes.Limit)               // 包名限定常量
+    var s shapes.Point = p              // 声明里写 shapes.Point
+}
+```
+
+规则与限制：
+
+- **访问方式**：`包名.名字`。包名取被导入包声明的 `package` 名；`import s "demo/shapes"` 起别名后写 `s.Point`。
+- **可见性**：只有 `public` 声明能跨包使用，其余一律是包内可见（跨包用私有名会报错并说清它在哪个包）。
+- **import 必须在文件头部**（`package` 之后、其它声明之前），支持 `import ( ... )` 分组。
+- **循环导入**直接禁止，报错带环路径：`import cycle: app/a -> app/b -> app/a`。
+- **未使用的 import 只是 warning**（`imported package 'shapes' is not used`），不影响编译结果。
+- **泛型跨包**：`shapes.Box[int64]` / `shapes.Wrap[string]("hi")`。实例化在**声明它的包里**求值——
+  泛型体里引用本包的私有名字、本包的类都是合法的。实例名带包前缀，两个包的 `Box` 不会撞。
+- **comptime 反射**能查包：`(packages)`、`(classes-of "shapes")`、`(functions-of "shapes")`、
+  `(package-of "Point")`；`(classes)` / `(functions)` 仍然是整个程序的名字（同名时用 `package-of` 区分）。
+- **`knot --dump-packages`** 打印模块、包列表和加载顺序（依赖在前，入口最后）。
+- CLI 一次给多个**不同目录**的文件会报错：`a package is one directory`——多文件属于同一个包时把目录写对即可。
+
+---
+
 ## comptime：内嵌 Lisp 引擎
 
 ### 两种语法形式
@@ -596,7 +657,9 @@ Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
 Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）+ 符号表
 Compiler/Semantics/SymbolTable.cs    Symbol / NameOccurrence（编辑器用）
 Compiler/Semantics/SymbolPrinter.cs  knot symbols 的输出
-Compiler/Compilation.cs             Driver.Compile 的结果（诊断 + 两份 AST + CheckResult）
+Compiler/Compilation.cs             Driver.Compile 的结果（诊断 + 两份 AST + CheckResult + 包图）
+Compiler/Modules/Packages.cs         模块 / 包 / 已解析的 import（数据模型）
+Compiler/Modules/ModuleLoader.cs     找 knot.mod、按目录建包、跟随 import、循环导入检测
 Compiler/Lsp/JsonRpc.cs             LSP 传输层（Content-Length 帧）+ JSON 小工具
 Compiler/Lsp/LineIndex.cs           位置换算（LSP 0 基 ↔ 内部 1 基）
 Compiler/Lsp/DocumentStore.cs       工作区扫描 + 打开的缓冲区
@@ -636,6 +699,8 @@ examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
 
 ```
 tests/cases/<name>.knot        必须退出码 0，stdout 精确等于 <name>.out，stderr 为空
+tests/cases/<name>.warn        （可选）用例照常跑，但 stderr 必须包含这里的每一行（warning）
+tests/cases/<目录>/<name>.knot  子目录里的用例：给自己的模块夹具（knot.mod 等）用
 tests/cases/<name>.files     多文件用例：逐行列出要传给 knot 的文件（相对仓库根）
 tests/errors/<name>.knot       必须失败，且 <name>.err 的每一行都要出现在输出里
 tests/errors/<name>.files    同上，用于多文件错误用例
@@ -648,8 +713,9 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
 编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
-`Tuple` 与多返回值、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错），
-以及 48 个错误/诊断用例。
+`Tuple` 与多返回值、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
+**包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
+以及 56 个错误/诊断用例（共 88 个用例）。
 
 ---
 
@@ -659,7 +725,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，45 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，49 条断言
 ```
 
 **支持的能力（Stage 1 + Stage 2）**：
@@ -668,8 +734,8 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 |---|---|
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。一条诊断的 range 会尽量覆盖那个标识符（靠符号表的名字出现位置） |
 | **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown） |
-| **跳转定义** | F12，可跨文件跳（`uri` + range） |
-| **补全** | `p.` / `p?.` 之后只给接收者的成员（字段、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；其它位置给局部变量/参数（只列出声明在光标之前的）、全局、函数、class、内建类型名、关键字 |
+| **跳转定义** | F12，可跨文件、跨包跳（`uri` + range）：`shapes.Point` 直接跳到那个包里的类声明 |
+| **补全** | `p.` / `p?.` 之后只给接收者的成员（字段、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
@@ -693,8 +759,12 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
   编译异常也只是标记"没有编译结果"，继续服务。
 - **位置换算**：LSP 是 0 基、我们内部是 1 基 + 0 基 offset，`LineIndex` 用一个按行起点索引做换算；
   **列号都是 UTF-16 code unit**，所以不需要任何编码转换。
-- **工作区**：`initialize` 的 `rootUri` → 递归扫 `*.knot`（跳过 `bin/obj/.git/.vs`），
-  加上打开过的文档，合成"一个程序"（Knot 没有包，所有文件就是一个程序）。
+- **工作区 / 程序范围**：当前文件所在目录就是**入口包**，其余包由 `import` 声明自己拉进来
+  （和命令行一套规则）。`initialize` 的 `rootUri` 只用于兜底；`initializationOptions.scope = "folder"`
+  可以切成"整个工作区一个程序"。
+- **跨包定位**：被 import 进来的文件用**相对模块根**的路径报告（命令行 golden 才可移植），
+  所以服务器把每个路径先按模块根解析成绝对路径，再变 URI / 和文档路径比较——否则
+  `shapes/point.knot` 会被当成"相对进程当前目录"。
 - **脚本化测试**：`tests/test-lsp.ps1` 把一整段会话写进文件，用 `Content-Length` 帧喂给服务器，
   再解析 stdout 的每条消息做断言（`tests/lsp/main.knot` 是夹具）。注意这里用**文件重定向**而不是管道：
   客户端"先写完整个会话再读回复"会在服务端输出填满管道时死锁。
@@ -714,7 +784,19 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 ## 路线图
 
 已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
-（含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）。
+（含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）
++ **包与模块**（`package` / `knot.mod` / `import`）。
+
+**包与模块（已落地，Go 风格）**：
+
+- **P1 ✅**：`package` 子句 + `knot.mod`（`module app`）+ 模块根发现 + 可见性从文件级改成**包级**
+  + `--dump-packages`（打印包列表与加载顺序）。
+- **P2 ✅**：`import "app/shapes"`（含别名与 `import ( ... )` 分组）+ 包名限定名（`shapes.Point`、
+  `shapes.Distance(...)`、`shapes.Limit`）+ 跨包只认 `public` + 循环导入检测 + 未使用 import 只提示。
+- **P3 ✅**：跨包泛型（`shapes.Box[int64]` / `shapes.Wrap[string](...)`）在**声明它的包**里实例化；
+  comptime 反射能查包（`(packages)`、`(classes-of "pkg")`、`(package-of "X")`）。
+- **P4 ✅**：LSP 跟着 import 走——跨包跳转定义、`shapes.` 的包成员补全、模块相对路径解析。
+- **P5 ✅**：`examples/packages/` 示例 + 本文档。
 
 **泛型三阶段（已全部落地）**：
 
@@ -738,8 +820,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 其它待办（按价值排序）：
 
-2. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
-3. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
-4. 语言扩展：`switch`、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
-5. `where` 也支持 `var`/`const`；声明级 `where` 连带丢弃同类的全部方法。
-6. 增量编译 / 缓存编译期结果（实例化缓存 key 已经是 `Box[int64]`，可以持久化）。
+1. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
+2. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
+3. 语言扩展：`switch`、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
+4. `where` 也支持 `var`/`const`；声明级 `where` 连带丢弃同类的全部方法。
+5. 增量编译 / 缓存编译期结果（实例化缓存 key 已经是 `Box[int64]`，可以持久化）。
+6. 包的加强（都还没做）：`comptime` 反射按"当前包视角"过滤（现在是整个程序 + 显式包名查询）、
+   外部模块（`knot.mod` 里写依赖路径）、`import . "pkg"` 点导入、`knot.mod` 的版本/工具链字段。
