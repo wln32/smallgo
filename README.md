@@ -109,7 +109,7 @@ knot types examples\config.knot      # 可以看到被删除的分支已经不�
 ### 声明与可见性
 
 ```go
-public class Point {          // 字段逐行写
+public class Point {          // 成员逐行写：每个成员都是属性
     public x int64
     private cache bool
 }
@@ -122,10 +122,48 @@ var counter int64                           // 顶层变量
 
 - 可见性只有 `public` / `private` 两个关键字，**默认 private**。
 - **private = 包级私有**：只能在同一个包里访问（一个包 = 一个目录，见"包与模块"一节）；
-  `public` 跨包可用。这对顶层函数/类/变量/常量以及 class 的字段、方法都成立。
+  `public` 跨包可用。这对顶层函数/类/变量/常量以及 class 的属性、方法都成立。
 - 顶层声明**必须先用后声明**（按源码顺序初始化）；引用写在后面的全局会报错。
 - 入口是 `func main()`，无参数、无返回值。
 - 同一个包内名字唯一；跨包的重名靠包名区分（`shapes.Point` vs `geom.Point`）。
+
+### 属性（property）
+
+**Knot 没有字段**：类里的每个成员都是属性，`public x int64` 就是"自动属性"——编译器替它管一个
+后台值，读写直接落到那个值上（C# 的自动属性语义，但后台值不是可命名的字段）。
+
+```go
+public class Counter {
+    public value int64                  // 自动属性：{ get; set; }
+    public step int64 { get; set; }     // 同上，写全了
+    public id int64 { get; }            // 只读自动属性（字面量可以填它，之后不可写）
+
+    public doubled int64 {              // 计算属性：没有后台值
+        get { return this.value * 2 }
+    }
+
+    public scaled int64 {
+        get { return this.value * 2 }   // get / set 都写就是可读可写
+        set { this.value = value / 2 }  // 'value' 是 set 里被赋的新值
+    }
+
+    public reset int64 {
+        set { this.value = value }      // 只有 set：只能写，读会报错
+    }
+}
+```
+
+- 访问器体里用 **`this`** 指接收者（普通方法里也能用它，等于那个具名接收者）；`set` 里的
+  **`value`** 是被赋的新值。两者都是**上下文名字**，不是保留字——在方法/访问器之外用到会得到
+  明确报错（`'this' is only available inside a method or a property accessor`）。
+- `get;` 与函数体**不能混用**（`{ get; set { … } }` 报错）；`{ get; }`、`{ get; set; }` 单独用可以。
+- 读没有 `get` 的属性报 `has no getter`；写没有 `set` 的属性报 `cannot assign to read-only property`。
+- `p.sum += 1` / `p.sum++` 会先读再写（接收者表达式只求值一次，getter 和 setter 落在同一个对象上）。
+- `p?.sum` 和字段时代的 `?.` 一样：可能为 nil 的值类型会被提升成 `Nullable[T]`。
+- 类字面量：`Counter{value: 3, scaled: 10}` —— 自动属性直接填后台值，**计算属性调 setter**（所以要求
+  有 `set`，只读计算属性写进字面量会报错）。类里有计算属性时不能用位置式初始化，必须写名字。
+- 属性与方法**共用一个名字空间**（重名报错）。
+- 反射：`(fields "Counter")` 返回的还是"这个类存了什么"——即**自动属性**的名字；计算属性不在里面。
 
 ### 语句
 
@@ -162,7 +200,7 @@ class Node {
 }
 
 a := Node{value: 1}         // 命名式
-b := Node{1, nil}           // 位置式（未给的字段取类型零值）
+b := Node{1, nil}           // 位置式（未给的属性取类型零值）
 c := a                      // c 和 a 是同一个对象
 c.value = 99                // a.value 也是 99
 var d Node                  // 零值是 nil
@@ -220,8 +258,8 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
   - 只能 range `List[T]` 和 `Map[K, V]`（`string` 不行——我们没有 rune/char 类型）。
   - ⚠️ 和 `if`/`for` 头部一样，range 的**主语里写复合字面量要加括号**：`for _, v := range (List[int64]{1, 2}) {`。
 
-- 容器可以嵌套、可以做参数/返回值/类字段：`List[List[int64]]`、`Map[string, List[Point]]`。
-- **`[` 的消歧规则**：类型位置（字段/参数/返回/`var`/嵌套类型参数）里的 `Ident[...]` 一定是类型实参；
+- 容器可以嵌套、可以做参数/返回值/类属性：`List[List[int64]]`、`Map[string, List[Point]]`。
+- **`[` 的消歧规则**：类型位置（属性/参数/返回/`var`/嵌套类型参数）里的 `Ident[...]` 一定是类型实参；
   表达式位置里的 `[` 默认是下标，只有「`Ident[...]` 后面紧跟 `{`」时才按容器字面量解析
   （即 `List[int64]{1}` 是字面量，`xs[0]{` 不会出现；`if`/`for` 头部里同样要求加括号）。
 
@@ -254,7 +292,7 @@ p?.v ?? 0                          // 解包成 int64
 - `if p?.v == 5 { }` 直接能写（对齐 C#）：`p` 为 nil 时 `p?.v` 没有值，`没有值 == 5` 是 `false`。
 - `??` 优先级最低（比 `||` 还低）：`a ?? b + 1` = `a ?? (b + 1)`；所以要写 `(a?.x ?? 0) + 1`。
 - `p?.v = 5` 这类**赋值**被拒绝（`cannot assign through '?.'`）：目标可能是 nil。
-- `Nullable[T]` 可以当字段、参数、返回值、容器元素（`List[Nullable[int64]]` 里的 `nil` 元素合法）。
+- `Nullable[T]` 可以当属性、参数、返回值、容器元素（`List[Nullable[int64]]` 里的 `nil` 元素合法）。
 - 运行时表示：`Nullable[T]` 的值就是 `T` 的值或 nil，没有额外包装——和 `?.` 共用同一个表示。
 
 #### 提升算术（C# lifted operators）
@@ -280,7 +318,7 @@ var sum Nullable[int64] = p?.a + p?.b   // 提升结果可以存下来
 
 ### 多返回值与元组（`Tuple`）
 
-`Tuple[T1, T2, ...]` 是内置**值类型**（C# `ValueTuple` 对齐）：不可变、按元素比较、可以存进变量/容器/字段。
+`Tuple[T1, T2, ...]` 是内置**值类型**（C# `ValueTuple` 对齐）：不可变、按元素比较、可以存进变量/容器/属性。
 `(A, B)` 是 `Tuple[A, B]` 的类型语法糖。多返回值就是返回一个元组：
 
 ```go
@@ -305,7 +343,7 @@ println(t.Item1)                   // 位置元素永远可用
 **具名元组的设计（和 C# 完全一致）**：元素名只是**类型上的装饰**，不参与类型同一性。
 `Tuple[sum int64, count int64]` 和 `Tuple[int64, int64]` 是同一个类型，可以互相赋值；
 名字只决定你能不能写 `.sum`（位置写法 `Item1`/`Item2` 永远有效）。名字来自**声明处**的类型标注
-（返回类型、变量/参数/字段类型、字面量自己的类型）。
+（返回类型、变量/参数/属性类型、字面量自己的类型）。
 
 | 写法 | 说明 |
 |---|---|
@@ -324,7 +362,7 @@ println(t.Item1)                   // 位置元素永远可用
 - 元组**不能当 Map 键**（键只能是 `int64`/`string`/`bool`），也不能用 `<` 比较。
 - 至少 2 个元素（`Tuple[int64]` 报错）；`return a, b` 的元组类型来自**声明的返回类型**。
 - 还没有：无类型标注的元组字面量 `(1, 2)`（写 `Tuple[int64, int64]{1, 2}` 或 `return 1, 2`）、
-  把元组展开成实参表（`g(f())`）、解构到字段（`a.x, a.y = f()`）。
+  把元组展开成实参表（`g(f())`）、解构到属性（`a.x, a.y = f()`）。
 
 ### 内建函数
 
@@ -601,10 +639,10 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 | `(classes)` | 类名列表 |
 | `(class? "Point")` | 类是否存在 |
 | `(type-params "Box")` | 泛型类的类型参数名列表（非泛型返回 `()`） |
-| `(fields "Point")` | 字段名列表 |
+| `(fields "Point")` | 存储成员（自动属性）的名字列表 |
 | `(methods "Point")` | 方法名列表 |
-| `(field-type "Point" "x")` | 字段类型名，或 `#f` |
-| `(field-types "Point")` | 字段类型名列表（与 `(fields ...)` 一一对应） |
+| `(field-type "Point" "x")` | 该存储成员的类型名，或 `#f` |
+| `(field-types "Point")` | 类型名列表（与 `(fields ...)` 一一对应） |
 | `(method-params "Point" "Sum")` | 方法参数类型名列表，或 `#f` |
 | `(class-file "Point")` | 类声明所在文件 |
 | `(has-field "Point" "x")` / `(has-method "Point" "Sum")` | 布尔 |
@@ -686,7 +724,7 @@ examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
    类型检查给每个表达式记一个自然类型（可能是 untyped），消费点调用 `Pin(expr, target)`：
    untyped int → int64/float64、untyped float → float64 时，把该节点及其子树整体标成目标类型。
    解释器在求值每个节点后查这张表做一次 `Coerce`（`SgInt ↔ SgFloat`），于是隐式转换只在正确的位置发生。
-3. **两遍式可见性**：private 是文件级的，`_currentFile` 贯穿检查过程；class 字段/方法的私有性也用声明所在文件判定。
+3. **两遍式可见性**：private 按包判定，`_currentPackage` 贯穿检查过程；class 的属性/方法同样按声明所在包判定。
 4. **错误可定位**：每个 token 带 `File:Line:Col`，lisp 错误会挂在 `comptime` 的位置上：
 
    ```
@@ -715,9 +753,9 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
 编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
-`Tuple` 与多返回值、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
+`Tuple` 与多返回值、**属性**（自动/计算、`this`/`value`）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 56 个错误/诊断用例（共 88 个用例）。
+以及 66 个错误/诊断用例（共 99 个用例）。
 
 ---
 
@@ -727,7 +765,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，91 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，94 条断言
 ```
 
 **支持的能力（Stage 1 + Stage 2 + 包与编辑器体验）**：
@@ -737,14 +775,14 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。一条诊断的 range 会尽量覆盖那个标识符（靠符号表的名字出现位置） |
 | **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown） |
 | **跳转定义** | F12，可跨文件、跨包跳（`uri` + range）：`shapes.Point` 直接跳到那个包里的类声明 |
-| **补全** | `p.` / `p?.` 之后只给接收者的成员（字段、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
+| **补全** | `p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
-| **语义着色** | `semanticTokens/full`：符号表直接变成 token 流——包名/类/方法/字段/函数/变量/类型参数各一种颜色，声明还带 `declaration`/`definition` 修饰，常量带 `readonly`。关键字/字符串/数字/注释仍交给 TextMate 语法（那是词法活） |
+| **语义着色** | `semanticTokens/full`：符号表直接变成 token 流——包名/类/方法/属性/函数/变量/类型参数各一种颜色，声明还带 `declaration`/`definition` 修饰，常量带 `readonly`。关键字/字符串/数字/注释仍交给 TextMate 语法（那是词法活） |
 | **快速修复** | `codeAction`（`quickfix`）三种：跨包调私有 → **Make 'X' public**（改到声明所在文件）；`undefined: colours` → **Import package "app/colours"**（按目录名找包，插在 import 之后）；未使用 import → **Remove unused import**（删整行） |
 | **包的支持** | `package` / `import` 关键字和包名有语法高亮；hover 包名（`shapes` 或 import 路径）显示包名、导入路径、文件数与 `package` 子句所在行；F12 跳到那个包的 `package` 子句；`import "` 里补全本模块的包路径 |
-| **文档大纲** | class → 字段/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |
+| **文档大纲** | class → 属性/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |
 | **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
 
 **用法**（VS Code）：`editors/vscode/` 里有一个零依赖的最小客户端（手写 JSON-RPC + 语法高亮），
@@ -827,8 +865,17 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 且我们的单态化不需要约束提供"能力"）。
 
 **LSP**：Stage 1 ✅（诊断、hover、跳转定义、文档大纲）→ Stage 2 ✅（补全、找引用、重命名、
-代码折叠）→ Stage 3 待做：`semanticTokens`（需要把符号表扩成 token 级着色）、`SignatureHelp`、
+代码折叠）→ Stage 3 ✅（`semanticTokens` 语义着色、`codeAction` 快速修复）→ 还差：`SignatureHelp`、
 `comptime` 失败时降级成警告、`Diagnostic.Context` 结构化成 `relatedInformation`。
+
+**属性（property，C# 自动属性语义，取代字段）**：
+
+- **P1 ✅**：`public x int64` = 自动属性（后台值由编译器管）；`{ get; set; }` / `{ get; }` 显式写法；
+  `{ get { … } set { … } }` 计算属性（合成隐藏方法 `x__get` / `x__set`）；`this` / `value` 上下文名字；
+  只读/只写/混用/重名等 10 种报错；类字面量可以设计算属性（调 setter）；反射 `(fields …)` 只列自动属性；
+  编辑器里属性是大纲 kind 7 / 补全 kind 10（detail 带 `auto/computed` 与 `get,set`）。
+- **P2 待做**：索引器 `public index(i int64) int64 { get … set … }`、`x[i]` 读写。
+- **P3 待做**：反射新增 `(properties …)` / `(property-kind …)`；`get; private set;` 之类的访问器级可见性。
 
 其它待办（按价值排序）：
 
