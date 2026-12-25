@@ -29,6 +29,7 @@ public static class CompletionProvider {
     private const int KindField = 5;
     private const int KindVariable = 6;
     private const int KindClass = 7;
+    private const int KindModule = 9;
     private const int KindKeyword = 14;
     private const int KindConstant = 21;
     private const int KindTypeParameter = 25;
@@ -47,10 +48,71 @@ public static class CompletionProvider {
                 AddMembers(items, result, receiver);
                 return items;
             }
+            // "shapes." — the receiver is an imported package, so offer what it exports
+            string? qualifier = NameBeforeDot(source, dotOffset);
+            var import = qualifier == null ? null : FindImport(compilation, path, qualifier);
+            if (import != null) {
+                AddPackageMembers(items, compilation, import);
+                return items;
+            }
         }
 
-        AddGeneral(items, result, path, offset);
+        AddGeneral(items, compilation, result, path, offset);
         return items;
+    }
+
+    /// <summary>The identifier in front of a dot ("p" in "p."), or null.</summary>
+    private static string? NameBeforeDot(string source, int dotOffset) {
+        int end = dotOffset;
+        if (end > 0 && source[end - 1] == '?') end--;          // "p?." → the name is "p"
+        int start = end;
+        while (start > 0 && IsNameChar(source[start - 1])) start--;
+        return start >= end ? null : source.Substring(start, end - start);
+    }
+
+    /// <summary>The package an import binding of this file names, or null.</summary>
+    private static Knot.Modules.ResolvedImport? FindImport(Compilation compilation, string path, string binding) {
+        var graph = compilation.Packages;
+        if (graph == null) return null;
+        string full;
+        try {
+            full = Path.GetFullPath(path);
+        } catch (Exception) {
+            return null;
+        }
+        foreach (var package in graph.Order) {
+            if (!package.SourcePaths.Any(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase))) continue;
+            return package.Imports.FirstOrDefault(i => i.Binding == binding);
+        }
+        return null;
+    }
+
+    /// <summary>Completion after "shapes.": the public declarations of the imported package.</summary>
+    private static void AddPackageMembers(JsonArray items, Compilation compilation,
+        Knot.Modules.ResolvedImport import) {
+        var graph = compilation.Packages;
+        if (graph == null) return;
+        var paths = new HashSet<string>(
+            import.Target.SourcePaths.Select(p => graph.Display(p)), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var symbol in compilation.Result.Symbols) {
+            if (!symbol.IsPublic || symbol.Owner != null) continue;   // members come from '.', not the package
+            if (!paths.Contains(symbol.File)) continue;
+            switch (symbol.Kind) {
+                case SymbolKind.Class:
+                    items.Add(Item(symbol.Name, KindClass, symbol.Type.Display));
+                    break;
+                case SymbolKind.Function:
+                    items.Add(Item(symbol.Name, KindFunction, symbol.Type.Display));
+                    break;
+                case SymbolKind.Constant:
+                    items.Add(Item(symbol.Name, KindConstant, symbol.Type.Display));
+                    break;
+                case SymbolKind.Variable:
+                    items.Add(Item(symbol.Name, KindVariable, symbol.Type.Display));
+                    break;
+            }
+        }
     }
 
     /// <summary>
@@ -128,7 +190,18 @@ public static class CompletionProvider {
     private static string Params(FuncInfo method) =>
         string.Join(", ", method.ParamTypes.Select(p => p.Display));
 
-    private static void AddGeneral(JsonArray items, CheckResult result, string path, int offset) {
+    private static void AddGeneral(JsonArray items, Compilation compilation, CheckResult result, string path, int offset) {
+        // imported packages: "shapes." then offers their exports, and the binding itself is a name
+        var graph = compilation.Packages;
+        if (graph != null) {
+            foreach (var package in graph.Order) {
+                foreach (var import in package.Imports) {
+                    if (!string.Equals(graph.Display(import.File), path, StringComparison.OrdinalIgnoreCase)) continue;
+                    items.Add(Item(import.Binding, KindModule, $"package {import.Target.ImportPath}"));
+                }
+            }
+        }
+
         // the callable the cursor is in: the closest declaration before it in this file
         Symbol? callable = null;
         foreach (var symbol in result.Symbols) {

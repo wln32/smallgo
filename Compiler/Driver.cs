@@ -101,7 +101,7 @@ public static class Driver {
             opts.Err.WriteLine($"comptime: {expander.EvaluationCount} evaluation(s), {evaluator.LogBuffer.Count} printed line(s)");
         }
 
-        return new Compilation(diagnostics, parsedFiles, files, info, opts);
+        return new Compilation(diagnostics, parsedFiles, files, info, opts, graph);
     }
 
     /// <summary>

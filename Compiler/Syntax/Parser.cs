@@ -175,11 +175,15 @@ public sealed class Parser {
         }
         var nameToken = Advance();
         string typeName = nameToken.Text;
-        // 'shapes.Point': a type of another package, named through the package
+        var typePos = nameToken.Pos;
+        // 'shapes.Point': a type of another package, named through the package. The position is
+        // the type name itself, so diagnostics and go-to-definition land on "Point".
         if (Check(TokenKind.Dot)) {
             Advance();
+            var memberPos = Current.Pos;
             string member = ExpectIdent("a type name after '.'");
             typeName = $"{typeName}.{member}";
+            typePos = memberPos;
         }
         var args = new List<TypeRef>();
         List<string?>? argNames = null;
@@ -202,7 +206,7 @@ public sealed class Parser {
             }
             Expect(TokenKind.RBracket, "']' to close the type arguments");
         }
-        var result = new TypeRef(nameToken.Pos, typeName, args);
+        var result = new TypeRef(typePos, typeName, args);
         if (argNames != null) {
             while (argNames.Count < args.Count) argNames.Add(null);
             result.ArgNames.AddRange(argNames);

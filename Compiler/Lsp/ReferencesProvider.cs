@@ -38,11 +38,15 @@ public static class ReferencesProvider {
         }
     }
 
-    /// <summary>The <c>textDocument/references</c> answer: one location per occurrence.</summary>
-    public static JsonArray Locations(Symbol symbol, bool includeDeclaration) {
+    /// <summary>
+    /// The <c>textDocument/references</c> answer: one location per occurrence.
+    /// <paramref name="uriOf"/> turns a file path of the compilation into a document URI — the
+    /// server resolves module-relative paths there, so occurrences in imported packages work too.
+    /// </summary>
+    public static JsonArray Locations(Symbol symbol, bool includeDeclaration, Func<string, string> uriOf) {
         var locations = new JsonArray();
         foreach (var pos in Positions(symbol, includeDeclaration)) {
-            locations.Add(LspJson.Location(LspJson.ToUri(pos.File), Line(pos), Column(pos), symbol.Name.Length));
+            locations.Add(LspJson.Location(uriOf(pos.File), Line(pos), Column(pos), symbol.Name.Length));
         }
         return locations;
     }

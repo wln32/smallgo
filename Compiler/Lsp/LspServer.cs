@@ -220,9 +220,12 @@ public sealed class LspServer {
 
         var byFile = new Dictionary<string, List<Diagnostic>>();
         foreach (var diagnostic in compilation.Diagnostics.Sorted()) {
-            if (!byFile.TryGetValue(diagnostic.Pos.File, out var list)) {
+            // a diagnostic without a position (an import that cannot be resolved, a broken
+            // knot.mod) is shown on the document the user is working on
+            string file = diagnostic.Pos.Line <= 0 && _activePath != null ? _activePath : AbsolutePath(diagnostic.Pos.File);
+            if (!byFile.TryGetValue(file, out var list)) {
                 list = new List<Diagnostic>();
-                byFile[diagnostic.Pos.File] = list;
+                byFile[file] = list;
             }
             list.Add(diagnostic);
         }
@@ -248,9 +251,24 @@ public sealed class LspServer {
         }
     }
 
+    /// <summary>
+    /// A file path as an absolute one. Files the compiler discovered inside an imported package
+    /// are reported relative to the module root (so command line output stays portable), which
+    /// has to be resolved before it can become an editor URI or be compared with a document path.
+    /// </summary>
+    private string AbsolutePath(string file) {
+        if (Path.IsPathRooted(file)) return file;
+        string root = _compilation?.Packages?.Module.Root ?? Directory.GetCurrentDirectory();
+        try {
+            return Path.GetFullPath(Path.Combine(root, file));
+        } catch (Exception) {
+            return file;
+        }
+    }
+
     private void Publish(string path, JsonArray items) {
         _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
-            ["uri"] = LspJson.ToUri(path),
+            ["uri"] = LspJson.ToUri(AbsolutePath(path)),
             ["diagnostics"] = items,
         });
     }
@@ -290,7 +308,7 @@ public sealed class LspServer {
         int character = LspJson.Int(position, "character") ?? 0;
 
         // use the text that was actually compiled: it may be an open buffer, not the file on disk
-        var parsed = _compilation?.Parsed.FirstOrDefault(f => Path.GetFullPath(f.Path) == path);
+        var parsed = _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
         if (parsed == null) {
             Log($"{path} is not part of the current program ({_compilation?.Parsed.Count ?? 0} file(s))");
             return (path, SourcePos.None);
@@ -320,13 +338,13 @@ public sealed class LspServer {
 
     private void HandleCompletion(JsonNode? id, JsonNode? parameters) {
         var (path, pos) = ResolvePosition(parameters);
-        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => Path.GetFullPath(f.Path) == path);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
         if (path == null || parsed == null || _compilation == null) {
             _connection.Respond(id, new JsonObject { ["isIncomplete"] = false, ["items"] = new JsonArray() });
             return;
         }
 
-        var items = CompletionProvider.Build(_compilation, Path.GetFullPath(parsed.Path), parsed.Source, pos.Offset);
+        var items = CompletionProvider.Build(_compilation, AbsolutePath(parsed.Path), parsed.Source, pos.Offset);
         _connection.Respond(id, new JsonObject {
             ["isIncomplete"] = false,
             ["items"] = items,
@@ -342,7 +360,7 @@ public sealed class LspServer {
         }
         var declaration = symbol.Declaration;
         _connection.Respond(id, LspJson.Location(
-            LspJson.ToUri(declaration.File),
+            LspJson.ToUri(AbsolutePath(declaration.File)),
             Math.Max(0, declaration.Line - 1),
             Math.Max(0, declaration.Column - 1),
             symbol.Name.Length));
@@ -358,7 +376,7 @@ public sealed class LspServer {
 
         // context.includeDeclaration tells us whether the declaration belongs in the list
         bool includeDeclaration = LspJson.Bool(LspJson.Obj(parameters, "context"), "includeDeclaration") ?? true;
-        _connection.Respond(id, ReferencesProvider.Locations(symbol, includeDeclaration));
+        _connection.Respond(id, ReferencesProvider.Locations(symbol, includeDeclaration, file => LspJson.ToUri(AbsolutePath(file))));
     }
 
     private void HandlePrepareRename(JsonNode? id, JsonNode? parameters) {
@@ -389,7 +407,7 @@ public sealed class LspServer {
         var document = LspJson.Obj(parameters, "textDocument");
         string? uri = LspJson.Str(document, "uri");
         string? path = uri == null ? null : LspJson.ToPath(uri);
-        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => Path.GetFullPath(f.Path) == path);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
         if (parsed == null) {
             _connection.Respond(id, new JsonArray());
             return;

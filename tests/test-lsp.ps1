@@ -67,6 +67,19 @@ $session += Frame ('{"jsonrpc":"2.0","id":10,"method":"textDocument/prepareRenam
 $session += Frame ('{"jsonrpc":"2.0","id":11,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":16,"character":4},"newName":"sum"}}')
 $session += Frame ('{"jsonrpc":"2.0","id":12,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":9},"newName":"class"}}')
 $session += Frame ('{"jsonrpc":"2.0","id":13,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"}}}')
+
+# ---- packages: a second fixture that imports "lpkg/shapes"
+$packageDir = Join-Path $fixtureDir 'packages'
+$packageFile = Join-Path $packageDir 'main.knot'
+$packageUri = 'file:///' + ((Resolve-Path $packageFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $packageFile).Path.Substring(2).Replace('\', '/'))
+$packageText = ([System.IO.File]::ReadAllText($packageFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$shapesUri = ([System.Uri](Resolve-Path (Join-Path $packageDir 'shapes\point.knot')).Path).AbsoluteUri
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $packageUri + '","languageId":"knot","version":1,"text":"' + $packageText + '"}}}')
+# go to definition of shapes.Point (line 6, the class literal): it must jump into the imported package
+$session += Frame ('{"jsonrpc":"2.0","id":20,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":5,"character":16}}}')
+# completion right after "shapes." offers what the imported package exports
+$session += Frame ('{"jsonrpc":"2.0","id":21,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":7,"character":19}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -122,7 +135,7 @@ Check ($initialize.result.capabilities.foldingRangeProvider -eq $true) "capabili
 $published = @($messages | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' })
 Check ($published.Count -ge 1) "publishDiagnostics sent after didOpen"
 
-$forFile = $published | Where-Object { $_.params.uri -eq $fixtureUri } | Select-Object -Last 1
+$forFile = $published | Where-Object { $_.params.uri -eq $fixtureUri } | Select-Object -First 1
 Check ($null -ne $forFile) "diagnostics published for the opened file"
 $diagnostics = @($forFile.params.diagnostics)
 Check ($diagnostics.Count -ge 2) "the fixture reports several diagnostics"
@@ -207,6 +220,18 @@ $foldingRanges = @($folding.result)
 Check ($foldingRanges.Count -eq 4) "foldingRange finds the four blocks of the fixture"
 Check (@($foldingRanges | Where-Object { $_.startLine -eq 1 -and $_.endLine -eq 4 }).Count -eq 1) "the class body folds"
 Check (@($foldingRanges | Where-Object { $_.startLine -eq 14 -and $_.endLine -eq 19 }).Count -eq 1) "the main body folds"
+
+$packageDefinition = $messages | Where-Object { $_.id -eq 20 } | Select-Object -First 1
+Check ($null -ne $packageDefinition) "definition across packages answered"
+Check ($packageDefinition.result.uri -eq $shapesUri) "definition jumps into the imported package"
+Check ($packageDefinition.result.range.start.line -eq 2) "definition points at the class line in that package"
+
+$packageCompletion = $messages | Where-Object { $_.id -eq 21 } | Select-Object -First 1
+$packageLabels = @($packageCompletion.result.items | ForEach-Object { $_.label })
+Check ($packageLabels -contains 'Point') "completion after 'shapes.' offers the exported class"
+Check ($packageLabels -contains 'Distance') "completion after 'shapes.' offers the exported function"
+Check ($packageLabels -contains 'Limit') "completion after 'shapes.' offers the exported constant"
+Check (-not ($packageLabels -contains 'secret')) "completion after 'shapes.' hides private names"
 
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"

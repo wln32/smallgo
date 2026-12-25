@@ -56,7 +56,9 @@ public static class ModuleLoader {
 
     /// <summary>
     /// Loads the files a caller already holds in memory (the language server compiles open
-    /// buffers), following their imports from disk.
+    /// buffers), following their imports from disk. The entry package is the directory of the
+    /// first source; sources from other directories still act as buffers for their own package
+    /// once an import reaches it.
     /// </summary>
     public static LoadResult LoadFromSources(IEnumerable<SourceFile> sources, DiagnosticBag diagnostics) {
         var result = new LoadResult();
@@ -80,7 +82,10 @@ public static class ModuleLoader {
         if (files.Count == 0) return result;       // nothing to compile is not an error here
 
         string entryDir = Path.GetDirectoryName(files[0])!;
-        return Build(files, spelling, entryDir, diagnostics, overrides, result);
+        var entryFiles = files
+            .Where(file => string.Equals(Path.GetDirectoryName(file), entryDir, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return Build(entryFiles, spelling, entryDir, diagnostics, overrides, result);
     }
 
     /// <summary>The import path of a directory: module path + path relative to the module root.</summary>
