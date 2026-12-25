@@ -112,6 +112,11 @@ $session += Frame ('{"jsonrpc":"2.0","id":32,"method":"textDocument/codeAction",
 # must still be answered (the server moves the program to it)
 $session += Frame ('{"jsonrpc":"2.0","id":40,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":4}}}')
 
+# typing: a change is debounced, but a request must still see the new text immediately
+$editedText = ($fixtureText + "`npublic func added() int64 {`n    return 7`n}`n").Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"' + $fixtureVsUri + '","version":2},"contentChanges":[{"text":"' + $editedText + '"}]}}')
+$session += Frame ('{"jsonrpc":"2.0","id":41,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":21,"character":13}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -342,6 +347,10 @@ $backHover = $messages | Where-Object { $_.id -eq 40 } | Select-Object -First 1
 Check ($null -ne $backHover.result) "a request on another open file is answered after switching tabs"
 Check ($backHover.result.contents.value -like '*Point*') "the answer comes from that file's own program"
 
+$editHover = $messages | Where-Object { $_.id -eq 41 } | Select-Object -First 1
+Check ($null -ne $editHover.result) "a request after a change sees the new text (debounce flushes on demand)"
+Check ($editHover.result.contents.value -like '*added*') "the hover describes the symbol that was just typed"
+
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"
 
@@ -354,4 +363,7 @@ if ($failures.Count -gt 0) {
     Write-Host $stdout
     exit 1
 }
+Check ($stderr -like '*reusing the cached compilation*') "returning to a program that did not change reuses its compile"
+Check ($stderr -like '*reused*') "unchanged files keep their parse tree"
+
 Write-Host "LSP tests passed" -ForegroundColor Green

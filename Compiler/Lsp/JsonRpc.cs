@@ -11,9 +11,56 @@ public sealed class JsonRpcConnection {
     private readonly Stream _input;
     private readonly Stream _output;
 
+    /// <summary>
+    /// Messages read by the background reader. The server loop waits on this with a timeout, so it
+    /// can do timed work (a debounced recompile) while the client is silent — reading stdin cannot
+    /// be interrupted, so the reading happens on its own thread.
+    /// </summary>
+    private readonly System.Collections.Concurrent.BlockingCollection<JsonNode?> _incoming = new();
+
+    /// <summary>Set once the background reader reached end of stream.</summary>
+    private volatile bool _readerStarted;
+
     public JsonRpcConnection(Stream input, Stream output) {
         _input = input;
         _output = output;
+    }
+
+    /// <summary>Starts the thread that turns the byte stream into messages on the queue.</summary>
+    public void StartReader() {
+        if (_readerStarted) return;
+        _readerStarted = true;
+        var thread = new Thread(() => {
+            try {
+                while (true) {
+                    var message = Read();
+                    _incoming.Add(message);            // null = end of stream
+                    if (message == null) return;
+                }
+            } catch (Exception) {
+                _incoming.Add(null);
+            }
+        }) {
+            IsBackground = true,
+            Name = "knot-lsp-reader",
+        };
+        thread.Start();
+    }
+
+    /// <summary>
+    /// The next message, waiting at most <paramref name="timeout"/> for it. Returns false when the
+    /// wait timed out (the queue is still open).
+    /// </summary>
+    public bool TryRead(TimeSpan timeout, out JsonNode? message, out bool closed) {
+        message = null;
+        closed = false;
+        int milliseconds = (int)Math.Max(0, timeout.TotalMilliseconds);
+        if (!_incoming.TryTake(out message, milliseconds)) return false;
+        if (message == null) {
+            closed = true;
+            return true;
+        }
+        return true;
     }
 
     /// <summary>Reads one message, or null when the client closed the stream.</summary>

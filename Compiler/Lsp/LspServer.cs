@@ -25,24 +25,46 @@ public sealed class LspServer {
     /// <summary>Files we published diagnostics for, so files leaving the program get cleared.</summary>
     private readonly HashSet<string> _published = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Compile results of programs that did not change, and the parse trees behind them.</summary>
+    private readonly CompilationCache _cache;
+
+    /// <summary>Wait this long after the last keystroke before compiling again.</summary>
+    private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(200);
+
+    private bool _dirty;
+    private DateTime _compileAt;
+
     public LspServer(JsonRpcConnection connection, TextWriter log) {
         _connection = connection;
         _log = log;
         // never let the compiler write to stdout: that stream carries the protocol
         _options = CompileOptions.Silent();
         _options.MaxComptimeSteps = 1_000_000;
+        _options.ParseCache = new Knot.Modules.ParseCache();
+        _cache = new CompilationCache(_documents);
     }
 
     public int Run() {
+        _connection.StartReader();
         while (!_exitRequested) {
+            // typing is debounced: compile once the keyboard has been quiet for a moment. Edits
+            // never make a request wait for that — a request flushes the change first.
+            if (_dirty && DateTime.UtcNow >= _compileAt) FlushPending();
+
+            TimeSpan wait = _dirty
+                ? _compileAt - DateTime.UtcNow
+                : TimeSpan.FromMilliseconds(250);
+            if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
+
             JsonNode? message;
+            bool closed;
             try {
-                message = _connection.Read();
+                if (!_connection.TryRead(wait, out message, out closed)) continue;   // timed out
             } catch (Exception ex) {
                 Log($"read failed: {ex.Message}");
                 break;
             }
-            if (message is null) break; // client closed the stream
+            if (closed) break;                     // client closed the stream
 
             JsonNode? id = LspJson.Obj(message, "id");
             string? method = LspJson.Str(message, "method");
@@ -59,6 +81,13 @@ public sealed class LspServer {
         }
         // LSP: exiting after a proper shutdown is a success, otherwise it is an error
         return _exitRequested && !_shutdownRequested ? 1 : 0;
+    }
+
+    /// <summary>A change is waiting: compile it now. Requests call this so they never see a stale program.</summary>
+    private void FlushPending() {
+        if (!_dirty) return;
+        _dirty = false;
+        Recompile();
     }
 
     private void Dispatch(string method, JsonNode? id, JsonNode? parameters) {
@@ -198,7 +227,10 @@ public sealed class LspServer {
         string text = LspJson.Str(changes[changes.Count - 1], "text") ?? "";
         _documents.Change(path, text);
         _activePath = path;
-        Recompile();
+        // typing is debounced (see Run): compile after a short quiet period, or immediately when a
+        // request needs the result
+        _dirty = true;
+        _compileAt = DateTime.UtcNow + Debounce;
     }
 
     private void HandleDidClose(JsonNode? parameters) {
@@ -209,19 +241,37 @@ public sealed class LspServer {
 
         _documents.Close(path);
         if (_activePath == Path.GetFullPath(path)) _activePath = _documents.OpenPaths.FirstOrDefault();
+        _dirty = false;
         Recompile();
     }
 
-    /// <summary>Recompiles the whole program and publishes diagnostics for every known file.</summary>
+    /// <summary>
+    /// Recompiles the program and publishes diagnostics for every known file. Nothing is compiled
+    /// when the program is identical to one that was already compiled — switching tabs or saving
+    /// without editing then costs a few stats.
+    /// </summary>
     private void Recompile() {
+        var cached = _cache.TryGet(_activePath, Log);
+        if (cached != null) {
+            Log("reusing the cached compilation");
+            _compilation = cached;
+            PublishDiagnostics();
+            return;
+        }
         try {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             _compilation = Driver.Compile(_documents.Snapshot(_activePath), _options);
+            watch.Stop();
+            var parses = _options.ParseCache!;
+            Log($"compiled {_compilation.Parsed.Count} file(s) in {watch.ElapsedMilliseconds} ms " +
+                $"(parsed {parses.ParseCount}, reused {parses.HitCount})");
         } catch (Exception ex) {
             // a compiler bug must not take the server down
             Log($"compile failed: {ex}");
             _compilation = null;
             return;
         }
+        _cache.Remember(_activePath, _compilation);
         PublishDiagnostics();
     }
 
@@ -316,6 +366,7 @@ public sealed class LspServer {
     /// second package would answer "not part of the current program".
     /// </summary>
     private bool EnsureCompiled(string? path) {
+        FlushPending();                                    // a pending edit is compiled first
         if (path == null) return false;
         if (InProgram(path)) return true;
         if (!_documents.IsOpen(path)) return false;        // not a buffer: nothing we can compile for

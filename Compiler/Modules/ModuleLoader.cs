@@ -16,7 +16,7 @@ public static class ModuleLoader {
     public const string ModFileName = "knot.mod";
 
     /// <summary>Loads the given source files and everything they import.</summary>
-    public static LoadResult Load(IEnumerable<string> paths, DiagnosticBag diagnostics) {
+    public static LoadResult Load(IEnumerable<string> paths, DiagnosticBag diagnostics, ParseCache? parseCache = null) {
         var result = new LoadResult();
         var files = new List<string>();
         var spelling = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -51,7 +51,7 @@ public static class ModuleLoader {
         }
         if (result.Errors.Count > 0) return result;
 
-        return Build(files, spelling, entryDir, diagnostics, null, result);
+        return Build(files, spelling, entryDir, diagnostics, null, result, parseCache);
     }
 
     /// <summary>
@@ -60,7 +60,7 @@ public static class ModuleLoader {
     /// first source; sources from other directories still act as buffers for their own package
     /// once an import reaches it.
     /// </summary>
-    public static LoadResult LoadFromSources(IEnumerable<SourceFile> sources, DiagnosticBag diagnostics) {
+    public static LoadResult LoadFromSources(IEnumerable<SourceFile> sources, DiagnosticBag diagnostics, ParseCache? parseCache = null) {
         var result = new LoadResult();
         var files = new List<string>();
         var spelling = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -85,7 +85,7 @@ public static class ModuleLoader {
         var entryFiles = files
             .Where(file => string.Equals(Path.GetDirectoryName(file), entryDir, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        return Build(entryFiles, spelling, entryDir, diagnostics, overrides, result);
+        return Build(entryFiles, spelling, entryDir, diagnostics, overrides, result, parseCache);
     }
 
     /// <summary>The import path of a directory: module path + path relative to the module root.</summary>
@@ -98,7 +98,7 @@ public static class ModuleLoader {
     // --------------------------------------------------------------- the graph
 
     private static LoadResult Build(List<string> entryFiles, Dictionary<string, string> spelling, string entryDir,
-        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result, ParseCache? parseCache) {
         var module = FindModule(entryDir, result);
         if (module == null) return result;
 
@@ -108,7 +108,7 @@ public static class ModuleLoader {
         var cache = new Dictionary<string, PackageUnit>(StringComparer.OrdinalIgnoreCase);
         var stack = new List<string>();
         var entry = LoadPackage(entryDir, entryFiles, isEntry: true, module, graph, cache, stack,
-            diagnostics, overrides, result);
+            diagnostics, overrides, result, parseCache);
         if (entry == null) return result;
         graph.EntryUnit = entry;
         if (result.Errors.Count == 0) result.Graph = graph;
@@ -122,7 +122,8 @@ public static class ModuleLoader {
     /// </summary>
     private static PackageUnit? LoadPackage(string dir, List<string>? explicitFiles, bool isEntry, KnotModule module,
         PackageGraph graph, Dictionary<string, PackageUnit> cache, List<string> stack,
-        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result,
+        ParseCache? parseCache) {
         if (cache.TryGetValue(dir, out var cached)) return cached;
 
         var files = explicitFiles;
@@ -141,7 +142,9 @@ public static class ModuleLoader {
             string? text = ReadSource(file, overrides, result);
             if (text == null) continue;
             unit.SourcePaths.Add(file);
-            var parsed = Parser.Parse(graph.Display(file), text, diagnostics);
+            var parsed = parseCache != null
+                ? parseCache.Parse(graph.Display(file), text, diagnostics)
+                : Parser.Parse(graph.Display(file), text, diagnostics);
             if (parsed == null) continue;        // a file that could not be parsed at all
             parsedHere.Add(parsed);
             if (parsed.PackageName != null && unit.Name == null) unit.Name = parsed.PackageName;
@@ -150,7 +153,7 @@ public static class ModuleLoader {
         unit.Name ??= "main";
 
         foreach (var (file, decl) in unit.ImportDecls) {
-            var target = ResolveImport(unit, file, decl, module, graph, cache, stack, diagnostics, overrides, result);
+            var target = ResolveImport(unit, file, decl, module, graph, cache, stack, diagnostics, overrides, result, parseCache);
             if (target == null) continue;
             string binding = decl.Alias ?? target.Name ?? target.DefaultName;
             if (unit.Imports.Any(i => i.File == file && i.Binding == binding)) {
@@ -169,7 +172,8 @@ public static class ModuleLoader {
     /// <summary>Follows one import declaration to the package it names.</summary>
     private static PackageUnit? ResolveImport(PackageUnit unit, string file, ImportDecl decl, KnotModule module,
         PackageGraph graph, Dictionary<string, PackageUnit> cache, List<string> stack,
-        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
+        DiagnosticBag diagnostics, IReadOnlyDictionary<string, string>? overrides, LoadResult result,
+        ParseCache? parseCache) {
         string where = Location(graph, file, decl);
         string importPath = decl.Path.TrimEnd('/');
 
@@ -211,7 +215,7 @@ public static class ModuleLoader {
             result.Errors.Add((where, $"package \"{decl.Path}\" has no .knot files (looked in {Display(depDir)})"));
             return null;
         }
-        return LoadPackage(depDir, null, isEntry: false, module, graph, cache, stack, diagnostics, overrides, result);
+        return LoadPackage(depDir, null, isEntry: false, module, graph, cache, stack, diagnostics, overrides, result, parseCache);
     }
 
     private static string? ReadSource(string fullPath, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {

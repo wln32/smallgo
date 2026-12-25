@@ -15,6 +15,13 @@ public sealed class CompileOptions {
     public bool DumpSymbols;
     public bool DumpParseAst;
     public bool DumpPackages;
+
+    /// <summary>
+    /// When set, files whose text did not change keep their parse tree between compilations. The
+    /// language server recompiles on every keystroke and only one file changed, so the others are
+    /// not parsed again.
+    /// </summary>
+    public Knot.Modules.ParseCache? ParseCache;
     public bool TraceComptime;
     public bool AllowFileRead;
     public long MaxComptimeSteps = 2_000_000;
@@ -47,7 +54,7 @@ public static class Driver {
         }
 
         // the module decides what else belongs to the program: import declarations are followed
-        var load = Knot.Modules.ModuleLoader.LoadFromSources(list, diagnostics);
+        var load = Knot.Modules.ModuleLoader.LoadFromSources(list, diagnostics, opts.ParseCache);
         foreach (var (where, message) in load.Errors) {
             diagnostics.Error(SourcePos.None, $"{where}: {message}");
         }
