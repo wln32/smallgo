@@ -727,10 +727,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 ```powershell
 .\bin\Debug\net10.0\knot.exe lsp        # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，71 条断言
+.\tests\test-lsp.ps1                        # 脚本化驱动一次完整会话，91 条断言
 ```
 
-**支持的能力（Stage 1 + Stage 2）**：
+**支持的能力（Stage 1 + Stage 2 + 包与编辑器体验）**：
 
 | 能力 | 说明 |
 |---|---|
@@ -741,6 +741,8 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
+| **语义着色** | `semanticTokens/full`：符号表直接变成 token 流——包名/类/方法/字段/函数/变量/类型参数各一种颜色，声明还带 `declaration`/`definition` 修饰，常量带 `readonly`。关键字/字符串/数字/注释仍交给 TextMate 语法（那是词法活） |
+| **快速修复** | `codeAction`（`quickfix`）三种：跨包调私有 → **Make 'X' public**（改到声明所在文件）；`undefined: colours` → **Import package "app/colours"**（按目录名找包，插在 import 之后）；未使用 import → **Remove unused import**（删整行） |
 | **包的支持** | `package` / `import` 关键字和包名有语法高亮；hover 包名（`shapes` 或 import 路径）显示包名、导入路径、文件数与 `package` 子句所在行；F12 跳到那个包的 `package` 子句；`import "` 里补全本模块的包路径 |
 | **文档大纲** | class → 字段/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |
 | **文档同步** | `textDocumentSync = 1`（全量），开放缓冲区优先于磁盘文件 |
@@ -779,6 +781,13 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
   反复检查**（同一位置被记多次），所以位置要按 `(文件, offset)` 去重；**方法接收者类型**
   `func (p Point) Sum()` 以前不算"使用"，Stage 2 把它补记成一个 `Point` 的引用，于是 F12/找引用/重命名
   在接收者类型上也生效。
+- **语义着色的图例是协议的一部分**：客户端和服务端各写一遍同一张 token 类型表（`namespace` /
+  `class` / `method` / `property` / `function` / `variable` / `typeParameter`），顺序必须一致——所以
+  图例随 `initialize` 一起发过去，客户端按它建 `SemanticTokensLegend`。**同一位置只能出一个 token**
+  （单态化副本会把同一位置记多次），所以按 `(行, 列)` 去重；未解析的名字干脆不出 token，让语法高亮兜底。
+- **快速修复只做错误消息要求的那件事**：从诊断文本里取出名字（`imported package 'X'`、
+  `undefined: X`、`is private to package`），再配合符号表定位——"改成 public"要改的是**声明所在的文件**
+  （通常是另一个包），所以 edit 落在那边的 URI 上；`private ` 存在就替换、只有默认可见才插入 `public `。
 - **折叠是纯文本扫描**：不依赖 AST，所以写了一半、有语法错的文件也能折叠；字符串和注释被跳过，
   `{` 的配对就是读者心里的"块"。代价是没有区域标题，也不需要。
 
