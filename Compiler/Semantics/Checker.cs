@@ -502,6 +502,21 @@ public sealed class Checker {
                 }
             }
 
+            // the indexer of a generic class, specialized for this instance
+            if (generic.Indexer != null) {
+                var specializedDecls = IndexerDecls(generic, generic.Indexer, LocalClassRef(generic))
+                    .Select(decl => new Specializer(substitution).Func(decl, decl.Name))
+                    .ToList();
+                DeclareIndexer(info, generic, generic.Indexer, specializedDecls);
+                if (info.Indexer != null) {
+                    foreach (var accessor in new[] { info.Indexer.Getter, info.Indexer.Setter }) {
+                        if (accessor == null) continue;
+                        accessor.IsInstance = true;
+                        _pendingInstances.Enqueue(() => CheckFunctionBody(accessor));
+                    }
+                }
+            }
+
             if (_genericMethods.TryGetValue(templateName, out var methods)) {
                 var typeParamValues = TypeParamValues(generic.TypeParams, argTypes);
                 foreach (var method in methods) {
@@ -715,6 +730,11 @@ public sealed class Checker {
                         DeclareAccessor(info, pinfo, accessor, property.IsPublic);
                     }
                 }
+
+                // the indexer: g[i] / g[row, col]
+                if (cls.Indexer != null) {
+                    DeclareIndexer(info, cls, cls.Indexer, IndexerDecls(cls, cls.Indexer, LocalClassRef(cls)));
+                }
             }
         }
     }
@@ -768,19 +788,78 @@ public sealed class Checker {
     /// </summary>
     private void DeclareAccessor(ClassInfo info, PropertyInfo property, FuncDecl decl, bool isPublic) {
         bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
+        var accessor = RegisterAccessor(info, decl, isPublic,
+            getter ? property.Type : SgType.Void,
+            decl.Params.Select(_ => property.Type).ToArray(),
+            $"property '{property.Name}' {(getter ? "getter" : "setter")}");
+        if (getter) property.Getter = accessor; else property.Setter = accessor;
+    }
+
+    /// <summary>The hidden methods an indexer's accessors become: <c>index__get(i)</c> / <c>index__set(i, value)</c>.</summary>
+    private static List<FuncDecl> IndexerDecls(ClassDecl cls, IndexerDecl indexer, TypeRef receiverType) {
+        var decls = new List<FuncDecl>();
+        var receiver = new Param(indexer.Pos, "this", receiverType) { NamePos = indexer.NamePos };
+        List<Param> IndexParams() => indexer.Params
+            .Select(p => new Param(p.Pos, p.Name, Unlocated(p.Type)) { NamePos = p.NamePos })
+            .ToList();
+
+        if (indexer.HasGetter) {
+            decls.Add(new FuncDecl(indexer.Pos, "index" + GetterSuffix, indexer.IsPublic, cls.File,
+                receiver, IndexParams(), Unlocated(indexer.Type),
+                indexer.Getter ?? new BlockStmt(indexer.Pos, new List<Stmt>())) {
+                NamePos = indexer.NamePos,
+            });
+        }
+        if (indexer.HasSetter) {
+            var parameters = IndexParams();
+            parameters.Add(new Param(indexer.Pos, "value", Unlocated(indexer.Type)) { NamePos = indexer.NamePos });
+            decls.Add(new FuncDecl(indexer.Pos, "index" + SetterSuffix, indexer.IsPublic, cls.File,
+                receiver, parameters, null,
+                indexer.Setter ?? new BlockStmt(indexer.Pos, new List<Stmt>())) {
+                NamePos = indexer.NamePos,
+            });
+        }
+        return decls;
+    }
+
+    /// <summary>Registers one hidden accessor: a method to the checker, invisible everywhere else.</summary>
+    private FuncInfo RegisterAccessor(ClassInfo info, FuncDecl decl, bool isPublic, SgType returnType,
+        SgType[] paramTypes, string label) {
         var accessor = new FuncInfo(decl.Name, isPublic, decl.File, decl.Pos, decl) {
             Owner = info,
             ReceiverType = SgType.Class(info.Name),
             IsSynthetic = true,
-            SyntheticLabel = $"property '{property.Name}' {(getter ? "getter" : "setter")}",
+            SyntheticLabel = label,
         };
         accessor.ParamNames = decl.Params.Select(p => p.Name).ToArray();
-        accessor.ParamTypes = decl.Params.Select(_ => property.Type).ToArray();
-        accessor.ReturnType = getter ? property.Type : SgType.Void;
-        if (getter) property.Getter = accessor; else property.Setter = accessor;
+        accessor.ParamTypes = paramTypes;
+        accessor.ReturnType = returnType;
         info.Methods[decl.Name] = accessor;
         info.MethodOrder.Add(accessor);
         _result.Methods.Add(accessor);
+        return accessor;
+    }
+
+    /// <summary>Resolves an indexer's index types and value type and attaches its hidden accessors.</summary>
+    private void DeclareIndexer(ClassInfo info, ClassDecl cls, IndexerDecl indexer, List<FuncDecl> accessors) {
+        var pinfo = new IndexerInfo(indexer.IsPublic, indexer.HasGetter, indexer.HasSetter, indexer.Pos);
+        foreach (var p in indexer.Params) {
+            pinfo.IndexNames.Add(p.Name);
+            pinfo.IndexTypes.Add(ResolveType(p.Type));
+        }
+        pinfo.ElementType = ResolveType(indexer.Type);
+        info.Indexer = pinfo;
+
+        foreach (var decl in accessors) {
+            bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
+            var types = new List<SgType>(pinfo.IndexTypes);
+            if (!getter) types.Add(pinfo.ElementType);            // the setter's last parameter is 'value'
+            var accessor = RegisterAccessor(info, decl, indexer.IsPublic,
+                getter ? pinfo.ElementType : SgType.Void,
+                types.ToArray(),
+                $"the indexer {(getter ? "getter" : "setter")}");
+            if (getter) pinfo.Getter = accessor; else pinfo.Setter = accessor;
+        }
     }
 
     private void CollectFunctions() {
@@ -1364,8 +1443,9 @@ public sealed class Checker {
                 return Set(sel, property.Type);
             }
             case IndexExpr idx: {
-                // xs[i] = v and m[k] = v: the element type is what gets assigned
-                return CheckIndex(idx);
+                // xs[i] = v and m[k] = v: the element type is what gets assigned (a class indexer
+                // additionally needs a 'set')
+                return CheckIndexAssignable(idx);
             }
             default:
                 Error(target.Pos, "cannot assign to this expression");
@@ -2159,22 +2239,78 @@ public sealed class Checker {
     private SgType CheckIndex(IndexExpr idx) {
         var target = CheckExpr(idx.Target);
         if (target.Kind == TypeKind.Error) {
-            CheckExpr(idx.Index);
+            foreach (var index in idx.Indices) CheckExpr(index);
             return SgType.Error;
         }
         if (target.Kind == TypeKind.List) {
-            CheckExpr(idx.Index);
-            Pin(idx.Index, SgType.Int, idx.Index.Pos, $"an index into {target.Display}");
+            if (!CheckSingleIndex(idx, "a list")) return SgType.Error;
+            Pin(idx.Indices[0], SgType.Int, idx.Indices[0].Pos, $"an index into {target.Display}");
             return target.ElemType!;
         }
         if (target.Kind == TypeKind.Map) {
-            CheckExpr(idx.Index);
-            Pin(idx.Index, target.KeyType!, idx.Index.Pos, $"a key of {target.Display}");
+            if (!CheckSingleIndex(idx, "a map")) return SgType.Error;
+            Pin(idx.Indices[0], target.KeyType!, idx.Indices[0].Pos, $"a key of {target.Display}");
             return target.ElemType!;
         }
-        CheckExpr(idx.Index);
-        Error(idx.Pos, $"type {target.Display} cannot be indexed (only List[T] and Map[K, V] can)");
+        if (target.IsClass) return CheckClassIndex(idx, target, forWrite: false);
+
+        foreach (var index in idx.Indices) CheckExpr(index);
+        Error(idx.Pos, $"type {target.Display} cannot be indexed (only List[T], Map[K, V] and a class with an 'index' declaration can)");
         return SgType.Error;
+    }
+
+    /// <summary>Lists and maps have exactly one index; anything else is a mistake worth naming.</summary>
+    private bool CheckSingleIndex(IndexExpr idx, string what) {
+        if (idx.Indices.Count == 1) return true;
+        foreach (var index in idx.Indices) CheckExpr(index);
+        Error(idx.Pos, $"{what} takes one index, got {idx.Indices.Count}");
+        return false;
+    }
+
+    /// <summary>
+    /// <c>g[i]</c> (or <c>g[row, col]</c>) on a class: the indexer's parameters are checked like
+    /// arguments, and a read needs a getter / a write a setter.
+    /// </summary>
+    private SgType CheckClassIndex(IndexExpr idx, SgType target, bool forWrite) {
+        var cls = _result.Classes[target.ClassName!];
+        if (cls.Indexer is not { } indexer) {
+            foreach (var index in idx.Indices) CheckExpr(index);
+            Error(idx.Pos, $"class '{cls.Name}' cannot be indexed: give it an 'index(i int64) int64' declaration");
+            return SgType.Error;
+        }
+
+        if (idx.Indices.Count != indexer.Arity) {
+            Error(idx.Pos, $"class '{cls.Name}' is indexed with {indexer.Arity} value(s) ({string.Join(", ", indexer.IndexTypes.Select(t => t.Display))}), got {idx.Indices.Count}");
+            foreach (var index in idx.Indices) CheckExpr(index);
+            return SgType.Error;
+        }
+        for (int i = 0; i < idx.Indices.Count; i++) {
+            CheckExpr(idx.Indices[i]);
+            Pin(idx.Indices[i], indexer.IndexTypes[i], idx.Indices[i].Pos,
+                $"index {i + 1} of class '{cls.Name}'");
+        }
+
+        if (forWrite) {
+            if (!indexer.HasSetter) {
+                Error(idx.Pos, $"cannot assign to an element of class '{cls.Name}': its indexer has no 'set'");
+                return SgType.Error;
+            }
+        } else if (!indexer.HasGetter) {
+            Error(idx.Pos, $"cannot read an element of class '{cls.Name}': its indexer has no 'get'");
+            return SgType.Error;
+        }
+        return Set(idx, indexer.ElementType);
+    }
+
+    /// <summary>The write half of 'g[i] = v': only a class indexer needs a separate check.</summary>
+    private SgType CheckIndexAssignable(IndexExpr idx) {
+        var target = CheckExpr(idx.Target);
+        if (target.Kind == TypeKind.Error) {
+            foreach (var index in idx.Indices) CheckExpr(index);
+            return SgType.Error;
+        }
+        if (target.IsClass) return CheckClassIndex(idx, target, forWrite: true);
+        return CheckIndex(idx);
     }
 
     private SgType CheckListLiteral(ListLitExpr lit) {
@@ -2231,7 +2367,7 @@ public sealed class Checker {
             if (init.Name == null) {
                 // positional initializers fill the auto-properties in declaration order
                 if (cls.HasComputedProperty) {
-                    Error(init.Pos, $"class '{cls.Name}' has computed properties, so its literal must name every value: {cls.Name}{{x: …}}");
+                    Error(init.Pos, $"class '{cls.Name}' has computed properties, so its literal must name every value, e.g. {cls.Name}{{x: 1}}");
                     CheckExpr(init.Value);
                     continue;
                 }

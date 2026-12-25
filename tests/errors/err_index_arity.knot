@@ -1,0 +1,12 @@
+public class Grid {
+    private cells List[int64]
+
+    public index(i int64) int64 {
+        get { return this.cells[i] }
+    }
+}
+
+public func main() {
+    g := Grid{cells: List[int64]{1}}
+    println(g[0, 1])        // this grid is one-dimensional
+}

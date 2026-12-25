@@ -1,0 +1,13 @@
+public class Labels {
+    private names List[string]
+
+    public index(i int64) string {
+        get { return this.names[i] }
+    }
+}
+
+public func main() {
+    l := Labels{names: List[string]{"a"}}
+    println(l[0])
+    l[0] = "b"              // the indexer has no 'set'
+}

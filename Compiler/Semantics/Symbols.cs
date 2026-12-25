@@ -63,6 +63,33 @@ public sealed class PropertyInfo {
     public bool IsAuto => BackingIndex >= 0;
 }
 
+/// <summary>
+/// A class's indexer: what <c>g[i]</c> reads and writes. Like a computed property it has no
+/// storage of its own — the two accessors are hidden methods <c>index__get(i)</c> and
+/// <c>index__set(i, value)</c>, so the interpreter calls them like any other method.
+/// </summary>
+public sealed class IndexerInfo {
+    public SgType ElementType { get; set; } = SgType.Error;
+    public List<SgType> IndexTypes { get; } = new();
+    public List<string> IndexNames { get; } = new();
+    public bool IsPublic { get; }
+    public SourcePos Pos { get; }
+    public bool HasGetter { get; }
+    public bool HasSetter { get; }
+
+    public FuncInfo? Getter { get; set; }
+    public FuncInfo? Setter { get; set; }
+
+    public IndexerInfo(bool isPublic, bool hasGetter, bool hasSetter, SourcePos pos) {
+        IsPublic = isPublic;
+        HasGetter = hasGetter;
+        HasSetter = hasSetter;
+        Pos = pos;
+    }
+
+    public int Arity => IndexTypes.Count;
+}
+
 public sealed class ClassInfo {
     public string Name { get; }
 
@@ -87,6 +114,9 @@ public sealed class ClassInfo {
     public Dictionary<string, PropertyInfo> PropertyByName { get; } = new();
 
     public Dictionary<string, FuncInfo> Methods { get; } = new();
+
+    /// <summary>The class's indexer, if it declares one.</summary>
+    public IndexerInfo? Indexer { get; set; }
     public List<FuncInfo> MethodOrder { get; } = new();
 
     public ClassInfo(string name, bool isPublic, string file, SourcePos pos) {

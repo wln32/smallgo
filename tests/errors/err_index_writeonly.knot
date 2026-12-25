@@ -1,0 +1,13 @@
+public class Sink {
+    public total int64
+
+    public index(i int64) int64 {
+        set { this.total += value }
+    }
+}
+
+public func main() {
+    s := Sink{total: 0}
+    s[0] = 5                // fine
+    println(s[0])           // the indexer has no 'get'
+}

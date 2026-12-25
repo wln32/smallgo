@@ -45,6 +45,19 @@ public static class AstPrinter {
                         PrintBlock(sb, property.Setter, types, depth + 3);
                     }
                 }
+                if (cls.Indexer != null) {
+                    var indexer = cls.Indexer;
+                    string parameters = string.Join(", ", indexer.Params.Select(p => $"{p.Name} {p.Type}"));
+                    sb.AppendLine($"{Indent(depth + 1)}{(indexer.IsPublic ? "public " : "")}index({parameters}) {indexer.Type}");
+                    if (indexer.Getter != null) {
+                        sb.AppendLine($"{Indent(depth + 2)}get");
+                        PrintBlock(sb, indexer.Getter, types, depth + 3);
+                    }
+                    if (indexer.Setter != null) {
+                        sb.AppendLine($"{Indent(depth + 2)}set");
+                        PrintBlock(sb, indexer.Setter, types, depth + 3);
+                    }
+                }
                 break;
 
             case FuncDecl fn: {
@@ -157,7 +170,8 @@ public static class AstPrinter {
                 var parts = cl.Inits.Select(init => init.Name == null ? Raw(init.Value, types) : $"{init.Name}: {Raw(init.Value, types)}");
                 return $"{cl.ClassName}{{{string.Join(", ", parts)}}}";
             }
-            case IndexExpr idx: return $"{Raw(idx.Target, types)}[{Raw(idx.Index, types)}]";
+            case IndexExpr idx:
+                return $"{Raw(idx.Target, types)}[{string.Join(", ", idx.Indices.Select(index => Raw(index, types)))}]";
             case ListLitExpr listLit: return $"{listLit.Type}{{{string.Join(", ", listLit.Items.Select(i => Raw(i, types)))}}}";
             case MapLitExpr mapLit:
                 return $"{mapLit.Type}{{{string.Join(", ", mapLit.Entries.Select(e => $"{Raw(e.Key, types)}: {Raw(e.Value, types)}"))}}}";

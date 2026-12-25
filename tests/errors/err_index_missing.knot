@@ -1,0 +1,8 @@
+public class Bag {
+    public size int64
+}
+
+public func main() {
+    b := Bag{size: 1}
+    println(b[0])           // a class needs an 'index' declaration to be indexed
+}

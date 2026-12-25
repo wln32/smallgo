@@ -400,6 +400,14 @@ public sealed class Parser {
             }
             var fpos = Current.Pos;
             bool fieldPublic = ParseVisibility();
+
+            // 'index(…)' is the class's indexer: the one member that is not a name
+            if (IsIndexerStart()) {
+                ParseIndexer(decl, fpos, fieldPublic);
+                Accept(TokenKind.Semi);
+                continue;
+            }
+
             var fieldNamePos = Current.Pos;
             string fieldName = ExpectIdent("a property name");
             if (Check(TokenKind.LParen)) {
@@ -411,6 +419,36 @@ public sealed class Parser {
         }
         Expect(TokenKind.RBrace, "'}'");
         return Finish(decl);
+    }
+
+    /// <summary>
+    /// True at <c>index ( … )</c>: an identifier called <c>index</c> followed by a parenthesis. A
+    /// property named <c>index</c> would be followed by its type, so the two never clash.
+    /// </summary>
+    private bool IsIndexerStart() =>
+        Check(TokenKind.Identifier) && Current.Text == "index" && Peek(1).Kind == TokenKind.LParen;
+
+    /// <summary><c>index(i int64) int64 { get { … } set { … } }</c></summary>
+    private void ParseIndexer(ClassDecl decl, SourcePos start, bool isPublic) {
+        var namePos = Current.Pos;
+        Advance();                                  // 'index'
+        var parameters = ParseParamList();
+        if (parameters.Count == 0) {
+            Fail(start, "'index' needs at least one index parameter, e.g. index(i int64) int64");
+        }
+        var valueType = ParseTypeRef("for the value the indexer reads");
+        if (decl.Indexer != null) {
+            Fail(start, $"class '{decl.Name}' already has an indexer");
+        }
+
+        var indexer = new IndexerDecl(start, valueType, isPublic) { NamePos = namePos };
+        indexer.Params.AddRange(parameters);
+        var (hasGetter, getter, hasSetter, setter) = ParseAccessors("the indexer", start, allowAuto: false);
+        indexer.HasGetter = hasGetter;
+        indexer.Getter = getter;
+        indexer.HasSetter = hasSetter;
+        indexer.Setter = setter;
+        decl.Indexer = indexer;
     }
 
     /// <summary>
@@ -426,23 +464,41 @@ public sealed class Parser {
             return property;
         }
 
-        Advance();                                  // '{'
+        var (hasGetter, getter, hasSetter, setter) = ParseAccessors($"property '{name}'", start, allowAuto: true);
+        property.HasGetter = hasGetter;
+        property.Getter = getter;
+        property.HasSetter = hasSetter;
+        property.Setter = setter;
+        return property;
+    }
+
+    /// <summary>
+    /// The <c>{ get … set … }</c> block of a property or an indexer. An accessor is either
+    /// <c>get;</c> (generated) or <c>get { … }</c>; mixing the two in one declaration is an error,
+    /// and only a property can be automatic (an indexer has nothing to generate from).
+    /// </summary>
+    private (bool HasGetter, BlockStmt? Getter, bool HasSetter, BlockStmt? Setter) ParseAccessors(
+        string what, SourcePos start, bool allowAuto) {
+        Expect(TokenKind.LBrace, "'{'");
+        bool hasGetter = false, hasSetter = false;
+        BlockStmt? getter = null, setter = null;
         bool bodySeen = false;
         bool autoSeen = false;
+
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
             if (Check(TokenKind.RBrace)) break;
             if (Check(TokenKind.EOF)) {
-                Fail(Current.Pos, $"expected '}}' to close property '{name}', found end of file");
+                Fail(Current.Pos, $"expected '}}' to close {what}, found end of file");
             }
 
             var accessorPos = Current.Pos;
             if (!Check(TokenKind.Identifier)) {
-                Fail(Current.Pos, $"expected 'get' or 'set' in property '{name}', found {Describe(Current)}");
+                Fail(Current.Pos, $"expected 'get' or 'set' in {what}, found {Describe(Current)}");
             }
             string accessor = Advance().Text;
             if (accessor is not ("get" or "set")) {
-                Fail(accessorPos, $"expected 'get' or 'set' in property '{name}', found '{accessor}'");
+                Fail(accessorPos, $"expected 'get' or 'set' in {what}, found '{accessor}'");
             }
 
             bool generated = Accept(TokenKind.Semi);
@@ -453,32 +509,35 @@ public sealed class Parser {
                 }
                 body = ParseBlock();
             }
+            if (generated && !allowAuto) {
+                Fail(accessorPos, $"{what} cannot be automatic: write a '{accessor} {{ … }}' body");
+            }
 
             // an auto accessor and a written one cannot be mixed (same rule as C#)
             if (generated && bodySeen) {
-                Fail(accessorPos, $"property '{name}' mixes ';' and a body: an auto-property cannot have a hand-written accessor");
+                Fail(accessorPos, $"{what} mixes ';' and a body: an auto-property cannot have a hand-written accessor");
             }
             if (!generated && autoSeen) {
-                Fail(accessorPos, $"property '{name}' mixes ';' and a body: an auto-property cannot have a hand-written accessor");
+                Fail(accessorPos, $"{what} mixes ';' and a body: an auto-property cannot have a hand-written accessor");
             }
             if (generated) autoSeen = true; else bodySeen = true;
 
             if (accessor == "get") {
-                if (property.HasGetter) Fail(accessorPos, $"property '{name}' already has a 'get'");
-                property.HasGetter = true;
-                property.Getter = body;
+                if (hasGetter) Fail(accessorPos, $"{what} already has a 'get'");
+                hasGetter = true;
+                getter = body;
             } else {
-                if (property.HasSetter) Fail(accessorPos, $"property '{name}' already has a 'set'");
-                property.HasSetter = true;
-                property.Setter = body;
+                if (hasSetter) Fail(accessorPos, $"{what} already has a 'set'");
+                hasSetter = true;
+                setter = body;
             }
         }
-        Expect(TokenKind.RBrace, "'}' to close the property");
+        Expect(TokenKind.RBrace, $"'}}' to close {what}");
 
-        if (!property.HasGetter && !property.HasSetter) {
-            Fail(start, $"property '{name}' needs a 'get' or a 'set' accessor");
+        if (!hasGetter && !hasSetter) {
+            Fail(start, $"{what} needs a 'get' or a 'set' accessor");
         }
-        return property;
+        return (hasGetter, getter, hasSetter, setter);
     }
 
     private FuncDecl ParseFunc(SourcePos start, bool isPublic) {
@@ -877,14 +936,20 @@ public sealed class Parser {
                 var bracket = Advance();
                 bool saved = _noLiteral;
                 _noLiteral = false;
-                Expr index;
+                var indices = new List<Expr>();
                 try {
-                    index = ParseExpr();
+                    // a list or a map has one index; a class indexer may take several: g[row, col]
+                    while (true) {
+                        indices.Add(ParseExpr());
+                        if (!Accept(TokenKind.Comma)) break;
+                    }
                 } finally {
                     _noLiteral = saved;
                 }
                 Expect(TokenKind.RBracket, "']'");
-                expr = Finish(new IndexExpr(bracket.Pos, expr, index));
+                var indexExpr = new IndexExpr(bracket.Pos, expr, indices[0]);
+                for (int i = 1; i < indices.Count; i++) indexExpr.Indices.Add(indices[i]);
+                expr = Finish(indexExpr);
                 continue;
             }
             if (Check(TokenKind.Dot) || Check(TokenKind.QuestionDot)) {

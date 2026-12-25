@@ -165,6 +165,40 @@ public class Counter {
 - 属性与方法**共用一个名字空间**（重名报错）。
 - 反射：`(fields "Counter")` 返回的还是"这个类存了什么"——即**自动属性**的名字；计算属性不在里面。
 
+### 索引器（indexer）
+
+`g[i]` 对一个类意味着什么，由 `index` 声明决定（C# 的索引器，但用 `index` 关键字而不是 `this`）：
+
+```go
+public class Grid {
+    private storage List[int64]
+
+    public index(i int64) int64 {
+        get { return this.storage[i] }
+        set { this.storage[i] = value }      // 'value' 是被赋的新值，'this' 是对象
+    }
+}
+
+public class Matrix {
+    private flat List[int64]
+    public width int64
+
+    public index(row int64, col int64) int64 {      // 多个索引参数：m[row, col]
+        get { return this.flat[row * this.width + col] }
+        set { this.flat[row * this.width + col] = value }
+    }
+}
+```
+
+- **每个类最多一个索引器**（Knot 没有重载，两个索引器会让 `g[i]` 无从选择）；多维就写多个参数。
+- 只有 `get` 就是只读（写报 `its indexer has no 'set'`），只有 `set` 就是只写（读报 `no 'get'`），两个都写可读可写。
+- 索引参数按**位置**对应，各自 `Pin` 到声明的类型；数量不对报
+  `class 'Grid' is indexed with 1 value(s) (int64), got 2`。
+- `g[i] += 1` / `g[i]++` 也走索引器：容器和索引表达式只求值一次，先 get 再 set。
+- 没有 `index` 声明的类不能下标：`class 'Bag' cannot be indexed: give it an 'index(i int64) int64' declaration`。
+- 和计算属性同一套路：访问器合成隐藏方法 `index__get(i)` / `index__set(i, value)`，
+  所以单态化、跨包可见性、`(methods …)` 都自动正确（隐藏方法不出现在大纲/补全/反射里）。
+
 ### 语句
 
 ```go
@@ -753,9 +787,9 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
 编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
-`Tuple` 与多返回值、**属性**（自动/计算、`this`/`value`）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
+`Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 66 个错误/诊断用例（共 99 个用例）。
+以及 72 个错误/诊断用例（共 106 个用例）。
 
 ---
 
@@ -874,7 +908,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
   `{ get { … } set { … } }` 计算属性（合成隐藏方法 `x__get` / `x__set`）；`this` / `value` 上下文名字；
   只读/只写/混用/重名等 10 种报错；类字面量可以设计算属性（调 setter）；反射 `(fields …)` 只列自动属性；
   编辑器里属性是大纲 kind 7 / 补全 kind 10（detail 带 `auto/computed` 与 `get,set`）。
-- **P2 待做**：索引器 `public index(i int64) int64 { get … set … }`、`x[i]` 读写。
+- **P2 ✅**：索引器 `public index(i int64) int64 { get … set … }`（含多参数 `index(row, col)`），`g[i]` 读/写/`+=`/`++`，只读/只写/元数/类型/重复 六种报错。
 - **P3 待做**：反射新增 `(properties …)` / `(property-kind …)`；`get; private set;` 之类的访问器级可见性。
 
 其它待办（按价值排序）：

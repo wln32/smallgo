@@ -51,6 +51,21 @@ internal sealed class Specializer {
                 Setter = property.Setter == null ? null : Block(property.Setter),
             });
         }
+        // the indexer (if any) is specialized like everything else
+        if (decl.Indexer != null) {
+            var indexer = decl.Indexer;
+            var copy2 = new IndexerDecl(indexer.Pos, Sub(indexer.Type), indexer.IsPublic) {
+                NamePos = indexer.NamePos,
+                HasGetter = indexer.HasGetter,
+                HasSetter = indexer.HasSetter,
+                Getter = indexer.Getter == null ? null : Block(indexer.Getter),
+                Setter = indexer.Setter == null ? null : Block(indexer.Setter),
+            };
+            foreach (var p in indexer.Params) {
+                copy2.Params.Add(new Param(p.Pos, p.Name, Sub(p.Type)) { NamePos = p.NamePos });
+            }
+            copy.Indexer = copy2;
+        }
         return copy;
     }
 
@@ -112,7 +127,11 @@ internal sealed class Specializer {
                 return copy;
             }
             case SelectorExpr s: return new SelectorExpr(s.Pos, ExprCopy(s.Target), s.Name, s.IsNullSafe);
-            case IndexExpr ix: return new IndexExpr(ix.Pos, ExprCopy(ix.Target), ExprCopy(ix.Index));
+            case IndexExpr ix: {
+                var copy = new IndexExpr(ix.Pos, ExprCopy(ix.Target), ExprCopy(ix.Indices[0]));
+                for (int i = 1; i < ix.Indices.Count; i++) copy.Indices.Add(ExprCopy(ix.Indices[i]));
+                return copy;
+            }
             case ClassLitExpr cl:
                 return new ClassLitExpr(cl.Pos, Sub(cl.Type),
                     cl.Inits.Select(fi => new FieldInit(fi.Pos, fi.Name, ExprCopy(fi.Value))).ToList());

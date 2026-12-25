@@ -315,6 +315,26 @@ public sealed class Interpreter {
             WriteProperty(obj, sel.Name, next(current), sel.Pos);
             return;
         }
+        if (target is IndexExpr idx) {
+            // the container and the indexes are evaluated once, then read, changed and written back
+            var container = Eval(idx.Target, env);
+            if (container.Kind == SgKind.Object) {
+                var instance = container.ObjectValue!;
+                var indexer = instance.Class.Indexer;
+                if (indexer?.Getter == null || indexer.Setter == null) {
+                    throw new SgRuntimeError(idx.Pos, $"class '{instance.Class.Name}' has no readable and writable indexer");
+                }
+                var indices = IndexValues(instance, idx, env);
+                var updated = next(CallMethod(indexer.Getter, instance, indices, idx.Pos));
+                var setArgs = new SgValue[indices.Length + 1];
+                Array.Copy(indices, setArgs, indices.Length);
+                setArgs[indices.Length] = updated;
+                CallMethod(indexer.Setter, instance, setArgs, idx.Pos);
+                return;
+            }
+            AssignTo(target, next(EvalIndex(idx, env)), env);
+            return;
+        }
         AssignTo(target, next(Eval(target, env)), env);
     }
 
@@ -365,7 +385,15 @@ public sealed class Interpreter {
 
             case IndexExpr idx: {
                 var container = Eval(idx.Target, env);
-                var index = Eval(idx.Index, env);
+                // a class with an indexer: the write goes through its setter
+                if (container.Kind == SgKind.Object) {
+                    CallIndexer(container.ObjectValue!, idx, env, value, idx.Pos);
+                    break;
+                }
+                if (container.Kind == SgKind.Nil && _info.Types.TryGetValue(idx.Target, out var classType) && classType.IsClass) {
+                    throw new SgRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {classType.Display}");
+                }
+                var index = Eval(idx.Indices[0], env);
                 if (container.Kind == SgKind.List) {
                     var items = container.ListValue!;
                     if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: list index must be int64");
@@ -623,7 +651,17 @@ public sealed class Interpreter {
 
     private SgValue EvalIndex(IndexExpr idx, Env env) {
         var target = Eval(idx.Target, env);
-        var index = Eval(idx.Index, env);
+
+        // a class with an indexer: its getter is a normal method
+        if (target.Kind == SgKind.Object) {
+            var obj = target.ObjectValue!;
+            return CallIndexer(obj, idx, env, null, idx.Pos);
+        }
+        if (target.Kind == SgKind.Nil && _info.Types.TryGetValue(idx.Target, out var nullType) && nullType.IsClass) {
+            throw new SgRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {nullType.Display}");
+        }
+
+        var index = Eval(idx.Indices[0], env);
 
         if (target.Kind == SgKind.List) {
             var items = target.ListValue!;
@@ -651,6 +689,34 @@ public sealed class Interpreter {
         }
 
         throw new SgRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
+    }
+
+    /// <summary>
+    /// Calls a class indexer: the getter for a read, the setter (with the new value as its last
+    /// argument) for a write. The index expressions are evaluated once, in source order.
+    /// </summary>
+    private SgValue CallIndexer(SgObject obj, IndexExpr idx, Env env, SgValue? assigned, SourcePos pos) {
+        var indexer = obj.Class.Indexer;
+        var method = assigned == null ? indexer?.Getter : indexer?.Setter;
+        if (indexer == null || method == null) {
+            string what = assigned == null ? "read" : "assign";
+            throw new SgRuntimeError(pos, $"class '{obj.Class.Name}' cannot be indexed: it has no indexer to {what} from");
+        }
+        var indices = IndexValues(obj, idx, env);
+        if (assigned == null) return CallMethod(method, obj, indices, pos);
+
+        var args = new SgValue[indices.Length + 1];
+        Array.Copy(indices, args, indices.Length);
+        args[indices.Length] = assigned;
+        return CallMethod(method, obj, args, pos);
+    }
+
+    /// <summary>The index expressions of <c>g[i]</c> / <c>g[row, col]</c>, evaluated in order.</summary>
+    private SgValue[] IndexValues(SgObject obj, IndexExpr idx, Env env) {
+        int arity = obj.Class.Indexer?.Arity ?? 0;
+        var values = new SgValue[Math.Min(arity, idx.Indices.Count)];
+        for (int i = 0; i < values.Length; i++) values[i] = Eval(idx.Indices[i], env);
+        return values;
     }
 
     /// <summary>Evaluates the values of a <c>return</c> statement into one value (a tuple when several).</summary>

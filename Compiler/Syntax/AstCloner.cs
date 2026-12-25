@@ -33,6 +33,7 @@ public static class AstCloner {
                     Where = cls.Where,
                 };
                 foreach (var property in cls.Properties) copy.Properties.Add(Property(property));
+                copy.Indexer = cls.Indexer == null ? null : Indexer(cls.Indexer);
                 return copy;
             }
             case FuncDecl fn: {
@@ -70,6 +71,18 @@ public static class AstCloner {
             Getter = property.Getter == null ? null : Block(property.Getter),
             Setter = property.Setter == null ? null : Block(property.Setter),
         };
+
+    private static IndexerDecl Indexer(IndexerDecl indexer) {
+        var copy = new IndexerDecl(indexer.Pos, Type(indexer.Type), indexer.IsPublic) {
+            NamePos = indexer.NamePos,
+            HasGetter = indexer.HasGetter,
+            HasSetter = indexer.HasSetter,
+            Getter = indexer.Getter == null ? null : Block(indexer.Getter),
+            Setter = indexer.Setter == null ? null : Block(indexer.Setter),
+        };
+        foreach (var p in indexer.Params) copy.Params.Add(Param(p));
+        return copy;
+    }
 
     private static Param Param(Param param) =>
         new Param(param.Pos, param.Name, Type(param.Type)) { NamePos = param.NamePos };
@@ -146,8 +159,11 @@ public static class AstCloner {
             }
             case SelectorExpr s:
                 return new SelectorExpr(s.Pos, Expr(s.Target), s.Name, s.IsNullSafe) { NamePos = s.NamePos };
-            case IndexExpr ix:
-                return new IndexExpr(ix.Pos, Expr(ix.Target), Expr(ix.Index));
+            case IndexExpr ix: {
+                var copy = new IndexExpr(ix.Pos, Expr(ix.Target), Expr(ix.Indices[0]));
+                for (int i = 1; i < ix.Indices.Count; i++) copy.Indices.Add(Expr(ix.Indices[i]));
+                return copy;
+            }
             case ClassLitExpr cl:
                 return new ClassLitExpr(cl.Pos, Type(cl.Type),
                     cl.Inits.Select(fi => new FieldInit(fi.Pos, fi.Name, Expr(fi.Value))).ToList());

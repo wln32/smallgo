@@ -86,6 +86,10 @@ public sealed class ClassDecl : Decl {
     public bool IsPublic { get; }
     public string File { get; }
     public List<PropertyDecl> Properties { get; } = new();
+
+    /// <summary>The class's indexer (<c>g[i]</c>), at most one.</summary>
+    public IndexerDecl? Indexer { get; set; }
+
     public List<TypeParamDecl> TypeParams { get; set; } = new();
 
     /// <summary>Optional <c>where (...)</c> condition: one lisp form, ANDed with the inline bounds.</summary>
@@ -137,6 +141,32 @@ public sealed class PropertyDecl : Node {
 
     /// <summary>An auto-property keeps its value in a backing slot; a computed one has no storage.</summary>
     public bool IsAuto => (HasGetter && Getter == null) || (HasSetter && Setter == null);
+}
+
+/// <summary>
+/// An indexer: what <c>g[i]</c> means for one class. Declared inside the class body as
+/// <c>public index(i int64) int64 { get { … } set { … } }</c>; a class has at most one (Knot has no
+/// overloading, so <c>x[i]</c> would not know which one to call).
+/// </summary>
+public sealed class IndexerDecl : Node {
+    /// <summary>Type of the value that is read and written (<c>g[i]</c>).</summary>
+    public TypeRef Type { get; }
+
+    /// <summary>The index parameters: one for <c>g[i]</c>, several for <c>g[row, col]</c>.</summary>
+    public List<Param> Params { get; } = new();
+
+    public bool IsPublic { get; }
+    public SourcePos NamePos { get; set; }
+
+    public bool HasGetter { get; set; }
+    public bool HasSetter { get; set; }
+    public BlockStmt? Getter { get; set; }
+    public BlockStmt? Setter { get; set; }
+
+    public IndexerDecl(SourcePos pos, TypeRef type, bool isPublic) : base(pos) {
+        Type = type;
+        IsPublic = isPublic;
+    }
 }
 
 // ------------------------------------------------------------- functions
@@ -513,15 +543,22 @@ public sealed class ClassLitExpr : Expr {
     public string ClassName => Type.ToString();
 }
 
-/// <summary><c>xs[i]</c> for a list, <c>m[k]</c> for a map.</summary>
+/// <summary>
+/// <c>xs[i]</c> for a list, <c>m[k]</c> for a map, <c>g[row, col]</c> for a class indexer.
+/// </summary>
 public sealed class IndexExpr : Expr {
     public Expr Target { get; set; }
-    public Expr Index { get; set; }
+
+    /// <summary>The index expressions between the brackets: one for lists and maps, one per indexer parameter.</summary>
+    public List<Expr> Indices { get; } = new();
 
     public IndexExpr(SourcePos pos, Expr target, Expr index) : base(pos) {
         Target = target;
-        Index = index;
+        Indices.Add(index);
     }
+
+    /// <summary>The only index of <c>xs[i]</c>; null when the brackets hold several.</summary>
+    public Expr? Index => Indices.Count == 1 ? Indices[0] : null;
 }
 
 /// <summary><c>List[T]{a, b, c}</c></summary>

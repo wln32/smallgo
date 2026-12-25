@@ -1,0 +1,69 @@
+// An indexer says what g[i] means for a class. One per class: Knot has no overloading, so a
+// second one would leave g[i] ambiguous. The accessors are ordinary code — 'this' is the object
+// and (in 'set') 'value' is what is being assigned.
+
+public class Grid {
+    public cells List[int64] {
+        get { return this.storage }
+    }
+    private storage List[int64]
+
+    public index(i int64) int64 {
+        get { return this.storage[i] }
+        set { this.storage[i] = value }
+    }
+}
+
+// several index parameters: g[row, col]
+public class Matrix {
+    private flat List[int64]
+    public width int64
+
+    public index(row int64, col int64) int64 {
+        get { return this.flat[row * this.width + col] }
+        set { this.flat[row * this.width + col] = value }
+    }
+}
+
+// read-only: the setter is missing
+public class Labels {
+    private names List[string]
+
+    public index(i int64) string {
+        get { return this.names[i] }
+    }
+}
+
+// write-only: the getter is missing
+public class Sink {
+    public total int64
+
+    public index(i int64) int64 {
+        set { this.total += value }
+    }
+}
+
+public func main() {
+    g := Grid{storage: List[int64]{10, 20, 30}}
+    println(g[0])
+    println(g[2])
+    g[1] = 99
+    println(g[1])
+    g[1] += 1                    // read + write through the indexer
+    println(g[1])
+    g[0]++
+    println(g[0])
+
+    m := Matrix{flat: List[int64]{1, 2, 3, 4, 5, 6}, width: 3}
+    println(m[1, 2])
+    m[1, 2] = 60
+    println(m[1, 2])
+
+    names := Labels{names: List[string]{"a", "b"}}
+    println(names[1])
+
+    s := Sink{total: 0}
+    s[0] = 5                     // write-only: the value goes into the setter
+    s[0] = 7
+    println(s.total)
+}
