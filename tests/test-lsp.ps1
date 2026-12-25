@@ -79,6 +79,14 @@ $session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"
 $session += Frame ('{"jsonrpc":"2.0","id":20,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":5,"character":16}}}')
 # completion right after "shapes." offers what the imported package exports
 $session += Frame ('{"jsonrpc":"2.0","id":21,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":7,"character":19}}}')
+# hover on the package name itself (the "shapes" of shapes.Point)
+$session += Frame ('{"jsonrpc":"2.0","id":22,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":5,"character":11}}}')
+# go to definition on the package name jumps to its "package shapes" clause
+$session += Frame ('{"jsonrpc":"2.0","id":23,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":5,"character":11}}}')
+# hover on the import path line
+$session += Frame ('{"jsonrpc":"2.0","id":24,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":2,"character":10}}}')
+# completion inside the import path string offers the module's packages
+$session += Frame ('{"jsonrpc":"2.0","id":25,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $packageUri + '"},"position":{"line":2,"character":8}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -232,6 +240,22 @@ Check ($packageLabels -contains 'Point') "completion after 'shapes.' offers the 
 Check ($packageLabels -contains 'Distance') "completion after 'shapes.' offers the exported function"
 Check ($packageLabels -contains 'Limit') "completion after 'shapes.' offers the exported constant"
 Check (-not ($packageLabels -contains 'secret')) "completion after 'shapes.' hides private names"
+
+$packageHover = $messages | Where-Object { $_.id -eq 22 } | Select-Object -First 1
+Check ($packageHover.result.contents.value -like '*package shapes*') "hover on a package name shows the package"
+Check ($packageHover.result.contents.value -like '*lpkg/shapes*') "hover on a package name shows its import path"
+
+$packageClause = $messages | Where-Object { $_.id -eq 23 } | Select-Object -First 1
+Check ($packageClause.result.uri -eq $shapesUri) "definition on a package name opens the package"
+Check ($packageClause.result.range.start.line -eq 0) "definition on a package name lands on its package clause"
+
+$importHover = $messages | Where-Object { $_.id -eq 24 } | Select-Object -First 1
+Check ($importHover.result.contents.value -like '*package shapes*') "hover on the import path explains the package"
+
+$importCompletion = $messages | Where-Object { $_.id -eq 25 } | Select-Object -First 1
+$importLabels = @($importCompletion.result.items | ForEach-Object { $_.label })
+Check ($importLabels -contains 'lpkg/shapes') "completion inside an import path offers the package"
+Check ($importLabels -contains 'lpkg') "completion inside an import path offers the module's own package"
 
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
 Check ($null -ne $shutdown) "shutdown answered"

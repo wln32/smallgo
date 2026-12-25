@@ -1,8 +1,10 @@
-﻿{
+{
   "name": "Knot",
   "scopeName": "source.knot",
   "patterns": [
     { "include": "#comments" },
+    { "include": "#imports" },
+    { "include": "#package-clause" },
     { "include": "#strings" },
     { "include": "#numbers" },
     { "include": "#keywords" },
@@ -29,8 +31,33 @@
     "keywords": {
       "patterns": [
         { "name": "keyword.control.knot", "match": "\\b(if|else|for|range|return|break|continue)\\b" },
-        { "name": "keyword.declaration.knot", "match": "\\b(class|func|var|const|public|private|where|comptime)\\b" },
+        { "name": "keyword.declaration.knot", "match": "\\b(class|func|var|const|public|private|where|comptime|package|import)\\b" },
         { "name": "keyword.operator.knot", "match": "\\b(nil|true|false)\\b" }
+      ]
+    },
+    "package-clause": {
+      "patterns": [
+        {
+          "comment": "package <name> — the name is a namespace, not a keyword",
+          "match": "\\b(package)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.knot" },
+            "2": { "name": "entity.name.namespace.knot" }
+          }
+        }
+      ]
+    },
+    "imports": {
+      "patterns": [
+        {
+          "comment": "import [alias] \"path\" — the path is a string, the alias a namespace",
+          "match": "\\b(import)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)\\s+)?(\"[^\"]*\")",
+          "captures": {
+            "1": { "name": "keyword.declaration.knot" },
+            "2": { "name": "entity.name.namespace.knot" },
+            "3": { "name": "string.quoted.double.knot" }
+          }
+        }
       ]
     },
     "types": {

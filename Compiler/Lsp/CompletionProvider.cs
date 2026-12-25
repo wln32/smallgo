@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Knot.Semantics;
 using Knot.Syntax;
 
@@ -57,8 +58,86 @@ public static class CompletionProvider {
             }
         }
 
+        // inside an import path: offer the packages of the module
+        if (ImportPathAt(source, offset, out int pathStart) && AddImportPaths(items, compilation, source, pathStart, offset)) {
+            return items;
+        }
+
         AddGeneral(items, compilation, result, path, offset);
         return items;
+    }
+
+    /// <summary>
+    /// True when the cursor sits inside the quoted path of an <c>import</c> line, with
+    /// <paramref name="pathStart"/> at the first character inside the quotes.
+    /// </summary>
+    private static bool ImportPathAt(string source, int offset, out int pathStart) {
+        pathStart = offset;
+        int lineStart = offset > 0 ? source.LastIndexOf('\n', offset - 1) + 1 : 0;
+        string line = source.Substring(lineStart, offset - lineStart);
+        var match = Regex.Match(line, "^\\s*import\\s+(?:[A-Za-z_][A-Za-z0-9_]*\\s+)?\"([^\"]*)$");
+        if (!match.Success) return false;
+        pathStart = lineStart + match.Groups[0].Length - match.Groups[1].Length;
+        return true;
+    }
+
+    /// <summary>Every package of the module as an import path ("app/shapes"), for an import line.</summary>
+    private static bool AddImportPaths(JsonArray items, Compilation compilation, string source, int start, int end) {
+        var graph = compilation.Packages;
+        if (graph == null) return false;
+        if (OffsetToLspPosition(source, start) is not { } from || OffsetToLspPosition(source, end) is not { } to) return false;
+
+        var range = new JsonObject {
+            ["start"] = new JsonObject { ["line"] = from.Line, ["character"] = from.Character },
+            ["end"] = new JsonObject { ["line"] = to.Line, ["character"] = to.Character },
+        };
+
+        foreach (var (importPath, count) in ModulePackages(graph)) {
+            var item = Item(importPath, KindModule, count == 1 ? "package (1 file)" : $"package ({count} files)");
+            item["textEdit"] = new JsonObject { ["range"] = range.DeepClone(), ["newText"] = importPath };
+            items.Add(item);
+        }
+        return items.Count > 0;
+    }
+
+    /// <summary>Directories of the module that hold .knot files, as import paths.</summary>
+    private static List<(string ImportPath, int Files)> ModulePackages(Knot.Modules.PackageGraph graph) {
+        var found = new List<(string, int)>();
+        try {
+            foreach (var directory in Directory.EnumerateDirectories(graph.Module.Root, "*", SearchOption.AllDirectories)) {
+                if (IsSkippedDirectory(directory)) continue;
+                int count = Directory.EnumerateFiles(directory, "*.knot", SearchOption.TopDirectoryOnly).Count();
+                if (count == 0) continue;
+                found.Add((Knot.Modules.ModuleLoader.ImportPathFor(graph.Module, directory), count));
+            }
+            int rootCount = Directory.EnumerateFiles(graph.Module.Root, "*.knot", SearchOption.TopDirectoryOnly).Count();
+            if (rootCount > 0) found.Add((graph.Module.Path, rootCount));
+        } catch (Exception) {
+            // an unreadable directory just means fewer suggestions
+        }
+        found.Sort((a, b) => string.CompareOrdinal(a.Item1, b.Item1));
+        return found;
+    }
+
+    private static bool IsSkippedDirectory(string directory) {
+        string sep = Path.DirectorySeparatorChar.ToString();
+        return directory.Contains($"{sep}bin{sep}", StringComparison.OrdinalIgnoreCase)
+               || directory.Contains($"{sep}obj{sep}", StringComparison.OrdinalIgnoreCase)
+               || directory.Contains($"{sep}.git{sep}", StringComparison.OrdinalIgnoreCase)
+               || directory.Contains($"{sep}.vs{sep}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>An offset in the buffer as a 0-based (line, character) pair.</summary>
+    private static (int Line, int Character)? OffsetToLspPosition(string source, int offset) {
+        if (offset < 0 || offset > source.Length) return null;
+        int line = 0;
+        int lineStart = 0;
+        for (int i = 0; i < offset; i++) {
+            if (source[i] != '\n') continue;
+            line++;
+            lineStart = i + 1;
+        }
+        return (line, offset - lineStart);
     }
 
     /// <summary>The identifier in front of a dot ("p" in "p."), or null.</summary>

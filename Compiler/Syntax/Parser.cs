@@ -176,6 +176,7 @@ public sealed class Parser {
         var nameToken = Advance();
         string typeName = nameToken.Text;
         var typePos = nameToken.Pos;
+        var qualifierPos = SourcePos.None;
         // 'shapes.Point': a type of another package, named through the package. The position is
         // the type name itself, so diagnostics and go-to-definition land on "Point".
         if (Check(TokenKind.Dot)) {
@@ -184,6 +185,7 @@ public sealed class Parser {
             string member = ExpectIdent("a type name after '.'");
             typeName = $"{typeName}.{member}";
             typePos = memberPos;
+            qualifierPos = nameToken.Pos;
         }
         var args = new List<TypeRef>();
         List<string?>? argNames = null;
@@ -206,7 +208,7 @@ public sealed class Parser {
             }
             Expect(TokenKind.RBracket, "']' to close the type arguments");
         }
-        var result = new TypeRef(typePos, typeName, args);
+        var result = new TypeRef(typePos, typeName, args) { QualifierPos = qualifierPos };
         if (argNames != null) {
             while (argNames.Count < args.Count) argNames.Add(null);
             result.ArgNames.AddRange(argNames);
@@ -337,7 +339,11 @@ public sealed class Parser {
     /// <summary>One import: <c>"path"</c> or <c>alias "path"</c>.</summary>
     private void ParseOneImport(SourcePos start) {
         string? alias = null;
-        if (Check(TokenKind.Identifier)) alias = Advance().Text;
+        var aliasPos = SourcePos.None;
+        if (Check(TokenKind.Identifier)) {
+            aliasPos = Current.Pos;
+            alias = Advance().Text;
+        }
         if (!Check(TokenKind.String)) {
             Fail(Current.Pos, $"expected an import path in double quotes, found {Describe(Current)}");
         }
@@ -346,7 +352,7 @@ public sealed class Parser {
             _diags.Error(path.Pos, "an import path cannot be empty");
             return;
         }
-        _imports.Add(new ImportDecl(start, path.Text, alias));
+        _imports.Add(new ImportDecl(start, path.Text, alias) { PathPos = path.Pos, AliasPos = aliasPos });
     }
 
     private void ParseOneDeclaration(ProgramNode program, SourcePos start) {

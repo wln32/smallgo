@@ -321,6 +321,15 @@ public sealed class LspServer {
         var occurrence = _compilation?.Result.OccurrenceAt(pos);
         var symbol = occurrence?.Symbol;
         if (occurrence == null || symbol == null) {
+            // a package name is not a value: hover explains which package it is
+            var package = _compilation?.Result.PackageRefAt(pos);
+            if (package != null) {
+                _connection.Respond(id, new JsonObject {
+                    ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = PackageHover(package) },
+                    ["range"] = PositionRange(package.Position, package.Length),
+                });
+                return;
+            }
             _connection.Respond(id, null);
             return;
         }
@@ -334,6 +343,15 @@ public sealed class LspServer {
             ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = value },
             ["range"] = RangeOf(occurrence),
         });
+    }
+
+    private static string PackageHover(PackageReference package) {
+        string where = package.DeclaredAt.Line > 0
+            ? $"declared at line {package.DeclaredAt.Line}"
+            : "no package clause";
+        string files = package.FileCount == 1 ? "1 file" : $"{package.FileCount} files";
+        return $"```knot\npackage {package.PackageName}\n```\n" +
+               $"import path `{package.ImportPath}` — {files}, {where}";
     }
 
     private void HandleCompletion(JsonNode? id, JsonNode? parameters) {
@@ -355,6 +373,18 @@ public sealed class LspServer {
         var (_, pos) = ResolvePosition(parameters);
         var symbol = _compilation?.Result.OccurrenceAt(pos)?.Symbol;
         if (symbol == null) {
+            // a package name jumps to the 'package X' clause of the package it names
+            var package = _compilation?.Result.PackageRefAt(pos);
+            if (package != null && package.FirstFile.Length > 0) {
+                var target = package.DeclaredAt.Line > 0 ? package.DeclaredAt : SourcePos.None;
+                string file = target.Line > 0 ? target.File : package.FirstFile;
+                _connection.Respond(id, LspJson.Location(
+                    LspJson.ToUri(AbsolutePath(file)),
+                    Math.Max(0, target.Line - 1),
+                    Math.Max(0, target.Column - 1),
+                    package.PackageName.Length));
+                return;
+            }
             _connection.Respond(id, null);
             return;
         }

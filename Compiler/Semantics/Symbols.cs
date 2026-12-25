@@ -140,6 +140,23 @@ public sealed class CheckResult {
     /// </summary>
     public Dictionary<Node, string> PackageRefs { get; } = new();
 
+    /// <summary>
+    /// Every place a package name is written (<c>shapes</c> in <c>shapes.Point</c>, and the path of
+    /// an <c>import</c>): what hover and go-to-definition need on a name that is not a value.
+    /// </summary>
+    public List<PackageReference> PackageNameRefs { get; } = new();
+
+    /// <summary>The package reference covering a source position, if any.</summary>
+    public PackageReference? PackageRefAt(SourcePos pos) {
+        foreach (var reference in PackageNameRefs) {
+            if (reference.File != pos.File) continue;
+            if (pos.Offset >= reference.Position.Offset && pos.Offset < reference.Position.Offset + reference.Length) {
+                return reference;
+            }
+        }
+        return null;
+    }
+
     // ---- symbol table (for editors: definition / references / rename / completion)
 
     /// <summary>Every declared name, in declaration order.</summary>
@@ -180,4 +197,38 @@ public sealed class CheckResult {
     public Dictionary<string, VarInfo> Globals { get; } = new();
     public List<VarInfo> GlobalOrder { get; } = new();
     public List<FuncInfo> Methods { get; } = new();
+}
+
+/// <summary>
+/// One written use of a package name: a qualifier in code (<c>shapes</c> in <c>shapes.Point</c>) or
+/// the path of an import declaration. A package is not a value, so this carries what an editor
+/// shows instead: its name, its import path and where its <c>package</c> clause lives.
+/// </summary>
+public sealed class PackageReference {
+    /// <summary>File the name was written in.</summary>
+    public string File { get; init; } = "";
+
+    /// <summary>Where the name (or path) starts.</summary>
+    public SourcePos Position { get; init; }
+
+    /// <summary>Length of the written text, for hover ranges.</summary>
+    public int Length { get; init; }
+
+    /// <summary>What was written: the alias, the package name, or the import path.</summary>
+    public string Written { get; init; } = "";
+
+    /// <summary>The package's declared name.</summary>
+    public string PackageName { get; init; } = "";
+
+    /// <summary>Its import path ("app/shapes").</summary>
+    public string ImportPath { get; init; } = "";
+
+    /// <summary>How many files the package has.</summary>
+    public int FileCount { get; init; }
+
+    /// <summary>Position of the <c>package X</c> clause in that package (Line 0 when undeclared).</summary>
+    public SourcePos DeclaredAt { get; init; }
+
+    /// <summary>A file of the package, for a definition target when there is no clause to jump to.</summary>
+    public string FirstFile { get; init; } = "";
 }

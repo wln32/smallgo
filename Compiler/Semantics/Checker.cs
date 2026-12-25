@@ -71,6 +71,14 @@ public sealed class Checker {
         _result.EntryPackage = _entryPackage;
         foreach (var (path, package) in _packageOf) _result.PackageOfFile[path] = package;
 
+        // where each package is declared, so an editor can jump to its 'package' clause
+        foreach (var file in files) {
+            if (!_packageFirstFile.ContainsKey(file.Package)) _packageFirstFile[file.Package] = file.Path;
+            if (file.PackageNamePos.Line > 0 && !_packageClause.ContainsKey(file.Package)) {
+                _packageClause[file.Package] = file.PackageNamePos;
+            }
+        }
+
         // import bindings are file-scoped: two files of one package may import differently
         if (graph == null) return;
         foreach (var package in graph.Order) {
@@ -82,8 +90,38 @@ public sealed class Checker {
                 }
                 bindings[import.Binding] = import;
                 _allImports.Add(import);
+
+                // the import line itself is a written package name: hover and F12 work on it
+                if (import.Decl.PathPos.Line > 0) {
+                    RecordPackageRef(import.Decl.PathPos, import.Decl.Path, import);
+                }
+                if (import.Decl.AliasPos.Line > 0) {
+                    RecordPackageRef(import.Decl.AliasPos, import.Binding, import);
+                }
             }
         }
+    }
+
+    /// <summary>Files of each package, keyed by package name (for the import-clause lookup).</summary>
+    private readonly Dictionary<string, string> _packageFirstFile = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, SourcePos> _packageClause = new(StringComparer.Ordinal);
+
+    /// <summary>Remembers a written package name so hover and go-to-definition can explain it.</summary>
+    private void RecordPackageRef(SourcePos pos, string written, Knot.Modules.ResolvedImport import) {
+        if (pos.Line <= 0) return;
+        string packageName = import.Target.Name ?? import.Target.DefaultName;
+        _result.PackageNameRefs.Add(new PackageReference {
+            File = pos.File,
+            Position = pos,
+            Length = written.Length,
+            Written = written,
+            PackageName = packageName,
+            ImportPath = import.Target.ImportPath,
+            FileCount = import.Target.SourcePaths.Count,
+            DeclaredAt = _packageClause.TryGetValue(packageName, out var clause) ? clause : SourcePos.None,
+            FirstFile = _packageFirstFile.TryGetValue(packageName, out var first) ? first : "",
+        });
     }
 
     /// <summary>
@@ -119,13 +157,14 @@ public sealed class Checker {
     /// Turns <c>shapes.Point</c> into the name it is stored under. The qualifier must be an import
     /// of the current file; returns null after reporting when it is not.
     /// </summary>
-    private string? QualifiedFromImport(string qualifier, string member, SourcePos pos) {
+    private string? QualifiedFromImport(string qualifier, string member, SourcePos pos, SourcePos qualifierPos = default) {
         var import = ImportBinding(qualifier);
         if (import == null) {
             Error(pos, $"undefined: {qualifier} (no package named '{qualifier}' is imported in this file)");
             return null;
         }
         import.Used = true;
+        if (qualifierPos.Line > 0) RecordPackageRef(qualifierPos, qualifier, import);
         return (import.Target.Name ?? import.Target.DefaultName) + "." + member;
     }
 
@@ -282,7 +321,7 @@ public sealed class Checker {
         string simpleName = type.Name;
         int dot = type.Name.IndexOf('.');
         if (dot > 0) {
-            string? qualified = QualifiedFromImport(type.Name.Substring(0, dot), type.Name.Substring(dot + 1), type.Pos);
+            string? qualified = QualifiedFromImport(type.Name.Substring(0, dot), type.Name.Substring(dot + 1), type.Pos, type.QualifierPos);
             if (qualified == null) return SgType.Error;
             storedName = qualified;
             simpleName = type.Name.Substring(dot + 1);
@@ -1723,6 +1762,7 @@ public sealed class Checker {
     /// </summary>
     private SgType CheckPackageMember(SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
         import.Used = true;
+        RecordPackageRef(qualifier.Pos, qualifier.Name, import);
         string packageName = import.Target.Name ?? import.Target.DefaultName;
         string qualified = packageName + "." + sel.Name;
         var namePos = sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos;
@@ -1752,6 +1792,7 @@ public sealed class Checker {
     /// <summary><c>shapes.Distance(a, b)</c> / <c>shapes.First[int64](xs, 0)</c>: a function of an imported package.</summary>
     private SgType CheckPackageCall(CallExpr c, SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
         import.Used = true;
+        RecordPackageRef(qualifier.Pos, qualifier.Name, import);
         string packageName = import.Target.Name ?? import.Target.DefaultName;
         string qualified = packageName + "." + sel.Name;
         var namePos = sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos;

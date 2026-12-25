@@ -20,7 +20,7 @@ internal sealed class Specializer {
         if (type.Args.Count == 0) {
             return _map.TryGetValue(type.Name, out var replacement) ? replacement : type;
         }
-        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList());
+        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList()) { QualifierPos = type.QualifierPos };
         copy.ArgNames.AddRange(type.ArgNames); // tuple element names are decoration, keep them
         return copy;
     }

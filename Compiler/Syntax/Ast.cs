@@ -41,6 +41,12 @@ public sealed class TypeRef : Node {
     /// </summary>
     public List<string?> ArgNames { get; } = new();
 
+    /// <summary>
+    /// For a qualified type (<c>shapes.Point</c>): where the package name was written. <c>Pos</c>
+    /// points at the type name itself, so both places are known to the editor.
+    /// </summary>
+    public SourcePos QualifierPos { get; set; }
+
     public TypeRef(SourcePos pos, string name, List<TypeRef> args, List<string?>? argNames = null) : base(pos) {
         Name = name;
         Args = args;
@@ -554,6 +560,12 @@ public sealed class ComptimeExpr : Expr {
 public sealed class ImportDecl : Node {
     public string Path { get; }
     public string? Alias { get; }
+
+    /// <summary>Position of the quoted path: what the editor hovers and jumps from.</summary>
+    public SourcePos PathPos { get; set; }
+
+    /// <summary>Position of the alias, when there is one.</summary>
+    public SourcePos AliasPos { get; set; }
 
     public ImportDecl(SourcePos pos, string path, string? alias = null) : base(pos) {
         Path = path;

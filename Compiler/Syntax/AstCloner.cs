@@ -69,7 +69,7 @@ public static class AstCloner {
         new Param(param.Pos, param.Name, Type(param.Type)) { NamePos = param.NamePos };
 
     public static TypeRef Type(TypeRef type) {
-        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Type).ToList());
+        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Type).ToList()) { QualifierPos = type.QualifierPos };
         copy.ArgNames.AddRange(type.ArgNames);
         return copy;
     }
