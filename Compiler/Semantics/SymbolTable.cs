@@ -11,6 +11,7 @@ public enum SymbolKind {
     Variable,
     Constant,
     TypeParameter,
+    Trait,
 }
 
 /// <summary>

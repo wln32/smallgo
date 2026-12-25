@@ -32,7 +32,7 @@
     "keywords": {
       "patterns": [
         { "name": "keyword.control.knot", "match": "\\b(if|else|for|range|return|break|continue)\\b" },
-        { "name": "keyword.declaration.knot", "match": "\\b(class|func|var|const|public|private|where|comptime|package|import)\\b" },
+        { "name": "keyword.declaration.knot", "match": "\\b(class|trait|impl|func|var|const|public|private|where|comptime|package|import)\\b" },
         { "name": "keyword.operator.knot", "match": "\\b(nil|true|false)\\b" }
       ]
     },

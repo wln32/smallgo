@@ -69,6 +69,25 @@ public static class AstPrinter {
                 break;
             }
 
+            case TraitDecl trait: {
+                sb.AppendLine($"{pad}{(trait.IsPublic ? "public " : "")}trait {trait.Name}");
+                foreach (var method in trait.Methods) {
+                    string parameters = string.Join(", ", method.Params.Select(p => $"{p.Name} {p.Type}"));
+                    string ret = method.ReturnType == null ? "" : " " + method.ReturnType;
+                    sb.AppendLine($"{Indent(depth + 1)}func {method.Name}({parameters}){ret}");
+                    if (method.Body != null) PrintBlock(sb, method.Body, types, depth + 2);
+                }
+                break;
+            }
+
+            case ImplDecl impl: {
+                sb.AppendLine($"{pad}impl {impl.Trait} for {impl.Receiver}");
+                foreach (var method in impl.Methods) {
+                    PrintDecl(sb, method, types, depth + 1);
+                }
+                break;
+            }
+
             case ValueDecl vd: {
                 string kind = vd.IsConst ? "const" : "var";
                 string type = vd.Type == null ? "" : " " + vd.Type;

@@ -13,7 +13,7 @@ public static class ReferencesProvider {
     /// <summary>Words a rename may not produce.</summary>
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal) {
         "class", "func", "if", "else", "for", "range", "return", "var", "const",
-        "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where",
+        "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where", "trait", "impl",
         "int64", "float64", "bool", "string", "List", "Map", "Nullable", "Tuple",
     };
 

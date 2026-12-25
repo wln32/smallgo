@@ -1,0 +1,13 @@
+public class Square {
+    public side float64
+}
+
+impl Shspe for Square {
+    func area() float64 {
+        return 0
+    }
+}
+
+public func main() {
+    println(Square{side: 2}.area())
+}

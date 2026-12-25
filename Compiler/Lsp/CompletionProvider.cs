@@ -17,7 +17,7 @@ namespace Knot.Lsp;
 public static class CompletionProvider {
     private static readonly string[] Keywords = {
         "class", "func", "if", "else", "for", "range", "return", "var", "const",
-        "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where",
+        "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where", "trait", "impl",
     };
 
     private static readonly string[] BuiltinTypes = {

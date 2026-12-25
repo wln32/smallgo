@@ -90,6 +90,65 @@ public sealed class IndexerInfo {
     public int Arity => IndexTypes.Count;
 }
 
+/// <summary>One method of a trait: the signature every implementor must provide.</summary>
+public sealed class TraitMethodInfo {
+    public string Name { get; }
+    public Symbol? Symbol { get; set; }
+    public SgType[] ParamTypes { get; set; } = Array.Empty<SgType>();
+    public SgType ReturnType { get; set; } = SgType.Void;
+    public SourcePos Pos { get; }
+
+    /// <summary>Signature of the trait's default body, or null when the method is required.</summary>
+    public TraitMethodDecl? Decl { get; }
+
+    public bool HasDefault => Decl?.Body != null;
+
+    public TraitMethodInfo(string name, TraitMethodDecl decl, SourcePos pos) {
+        Name = name;
+        Decl = decl;
+        Pos = pos;
+    }
+
+    public string Signature =>
+        $"{Name}({string.Join(", ", ParamTypes.Select(t => t.Display))}) : {ReturnType.Display}";
+}
+
+/// <summary>A trait: a named set of method signatures, some of them with default bodies.</summary>
+public sealed class TraitInfo {
+    public string Name { get; }
+    public Symbol? Symbol { get; set; }
+    public bool IsPublic { get; }
+    public string File { get; }
+    public SourcePos Pos { get; }
+    public List<TraitMethodInfo> Methods { get; } = new();
+    public Dictionary<string, TraitMethodInfo> MethodByName { get; } = new();
+
+    public TraitInfo(string name, bool isPublic, string file, SourcePos pos) {
+        Name = name;
+        IsPublic = isPublic;
+        File = file;
+        Pos = pos;
+    }
+}
+
+/// <summary>One <c>impl Trait for Class</c> block: what a class promised and where it said so.</summary>
+public sealed class ImplInfo {
+    public TraitInfo Trait { get; }
+    public ClassInfo Class { get; }
+    public SourcePos Pos { get; }
+    public string File { get; }
+
+    /// <summary>Methods the impl block itself wrote (the rest come from trait defaults).</summary>
+    public List<string> Provided { get; } = new();
+
+    public ImplInfo(TraitInfo trait, ClassInfo cls, SourcePos pos, string file) {
+        Trait = trait;
+        Class = cls;
+        Pos = pos;
+        File = file;
+    }
+}
+
 public sealed class ClassInfo {
     public string Name { get; }
 
@@ -117,6 +176,12 @@ public sealed class ClassInfo {
 
     /// <summary>The class's indexer, if it declares one.</summary>
     public IndexerInfo? Indexer { get; set; }
+
+    /// <summary>Traits this class implements, in declaration order.</summary>
+    public List<ImplInfo> Impls { get; } = new();
+
+    /// <summary>The impl of one trait, or null when the class does not implement it.</summary>
+    public ImplInfo? ImplOf(string traitName) => Impls.FirstOrDefault(i => i.Trait.Name == traitName);
     public List<FuncInfo> MethodOrder { get; } = new();
 
     public ClassInfo(string name, bool isPublic, string file, SourcePos pos) {
@@ -285,6 +350,7 @@ public sealed class CheckResult {
 
     public Dictionary<string, ClassInfo> Classes { get; } = new();
     public List<ClassInfo> ClassOrder { get; } = new();
+    public Dictionary<string, TraitInfo> Traits { get; } = new();
     public Dictionary<string, FuncInfo> Functions { get; } = new();
     public Dictionary<string, VarInfo> Globals { get; } = new();
     public List<VarInfo> GlobalOrder { get; } = new();

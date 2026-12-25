@@ -1,0 +1,65 @@
+// A trait is a set of method signatures a class can promise to provide. A method with a body is a
+// default: implementing classes get it unless they override it. 'T: Shape' is the gate: a generic
+// body may call the trait's methods because T promised them.
+
+trait Shape {
+    func area() float64                          // required: signature only
+    func name() string {                         // default: used unless the impl overrides it
+        return "shape"
+    }
+    func describe() string {
+        return this.name() + " area=" + str(this.area())
+    }
+}
+
+public class Square {
+    public side float64
+}
+
+impl Shape for Square {
+    func area() float64 {
+        return this.side * this.side
+    }
+    func name() string {
+        return "square"
+    }
+}
+
+public class Rect {
+    public w float64
+    public h float64
+}
+
+impl Shape for Rect {
+    func area() float64 {
+        return this.w * this.h
+    }
+}
+
+// T: Shape — the constraint is a gate, and inside the body the trait's methods are available
+func Total[T: Shape](xs List[T]) float64 {
+    var sum float64 = 0
+    for _, x := range xs {
+        sum += x.area()
+    }
+    return sum
+}
+
+func main() {
+    s := Square{side: 3}
+    r := Rect{w: 2, h: 4}
+
+    println(s.area())
+    println(r.area())
+    println(s.name())            // the impl overrides the default
+    println(r.name())            // the trait's default
+    println(r.describe())        // default calling the required method
+
+    println(Total[Square](List[Square]{s}))
+    println(Total[Rect](List[Rect]{r, Rect{w: 1, h: 1}}))
+
+    // reflection sees the promises
+    println(comptime (string-join (traits "Square") ","))
+    println(comptime (implements? "Rect" "Shape"))
+    println(comptime (string-join (trait-methods "Shape") ","))
+}

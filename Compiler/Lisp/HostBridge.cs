@@ -50,6 +50,23 @@ public interface IComptimeHost {
     /// <summary>The package a function is declared in, or null.</summary>
     string? PackageOfFunction(string function);
 
+    // ---- traits
+
+    /// <summary>Every trait of the program.</summary>
+    IReadOnlyList<string> TraitNames { get; }
+
+    /// <summary>The traits a class implements.</summary>
+    IReadOnlyList<string> TraitsOfClass(string className);
+
+    /// <summary>True when the class implements the trait.</summary>
+    bool Implements(string className, string traitName);
+
+    /// <summary>The methods a trait asks for.</summary>
+    IReadOnlyList<string> TraitMethodNames(string traitName);
+
+    /// <summary>True when a trait of that name is declared (a constraint may name a trait).</summary>
+    bool IsTrait(string name);
+
     /// <summary>
     /// Removes a declaration from the reflection view. Used when a <c>where</c> clause drops a
     /// declaration at compile time, so that later comptime forms no longer see it.
@@ -132,6 +149,14 @@ public static class HostBuiltins {
             string? package = host.PackageOfClass(name) ?? host.PackageOfFunction(name);
             return package == null ? LBool.False : new LString(package);
         });
+
+        // ---- traits: (traits) every trait, (traits "Circle") what a class implements
+        Define(g, "traits", 0, 1, (e, a) => a.Length == 0
+            ? LValOps.ListFrom(host.TraitNames.ToArray())
+            : LValOps.ListFrom(host.TraitsOfClass(Str(a[0], "traits")).ToArray()));
+        Define(g, "trait-methods", 1, 1, (e, a) => LValOps.ListFrom(host.TraitMethodNames(Str(a[0], "trait-methods")).ToArray()));
+        Define(g, "implements?", 2, 2, (e, a) =>
+            host.Implements(Str(a[0], "implements?"), Str(a[1], "implements?")) ? LBool.True : LBool.False);
     }
 
     private static void Define(LispEnv g, string name, int min, int max, LispBuiltinFn fn) =>

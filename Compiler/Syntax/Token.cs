@@ -34,6 +34,8 @@ public enum TokenKind {
     Range,
     Package,
     Import,
+    Trait,
+    Impl,
 
     // punctuation
     LParen,

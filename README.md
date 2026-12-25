@@ -787,9 +787,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 循环控制流、递归与相互递归、lisp 引擎扩展（eval/read、列表/数学/format、编译期尾调用、
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
 编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
-`Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
+`Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
+默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 72 个错误/诊断用例（共 106 个用例）。
+以及 80 个错误/诊断用例（共 115 个用例）。
 
 ---
 
@@ -910,6 +911,16 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
   编辑器里属性是大纲 kind 7 / 补全 kind 10（detail 带 `auto/computed` 与 `get,set`）。
 - **P2 ✅**：索引器 `public index(i int64) int64 { get … set … }`（含多参数 `index(row, col)`），`g[i]` 读/写/`+=`/`++`，只读/只写/元数/类型/重复 六种报错。
 - **P3 待做**：反射新增 `(properties …)` / `(property-kind …)`；`get; private set;` 之类的访问器级可见性。
+
+**trait（Rust 风格，静态那半）**：
+
+- **T1+T2 ✅**：`trait Shape { func area() float64; func name() string { … } }`（签名 + 默认实现）、
+  `impl Shape for Circle { func area() float64 { … } }`、`T: Shape` 约束（**按名字解析**：是 trait 就是
+  trait 门，否则还是 `T: numeric?` 那种 lisp 谓词）。实现里的 `this` 是隐式接收者（和访问器同一机制），
+  impl 方法进 `ClassInfo.Methods`，所以解释器一行没改。只有 class 能 impl，一个类一个 trait 只 impl 一次。
+  反射：`(traits)`、`(traits "Square")`、`(implements? "Rect" "Shape")`、`(trait-methods "Shape")`。
+- **T3 待做**：动态分派（`Shape` 当变量/参数/容器元素类型，运行期按实际类型找方法）；
+  **T4 待做**：泛型 impl（`impl[T] Show for Box[T]`）。
 
 其它待办（按价值排序）：
 

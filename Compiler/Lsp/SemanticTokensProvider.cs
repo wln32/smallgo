@@ -112,6 +112,7 @@ public static class SemanticTokensProvider {
             case SymbolKind.Parameter: return TypeVariable;
             case SymbolKind.Variable: return TypeVariable;
             case SymbolKind.TypeParameter: return TypeTypeParameter;
+            case SymbolKind.Trait: return TypeClass;
             default: return TypeVariable;
         }
     }

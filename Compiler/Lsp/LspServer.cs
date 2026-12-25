@@ -629,6 +629,7 @@ public sealed class LspServer {
             case SymbolKind.Constant: return 14;      // Constant
             case SymbolKind.Parameter: return 13;     // Variable
             case SymbolKind.TypeParameter: return 26; // TypeParameter
+            case SymbolKind.Trait: return 11;         // Interface
             default: return 13;
         }
     }

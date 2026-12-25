@@ -1,0 +1,1 @@
+type argument 'Blob' for 'T' does not implement trait 'Shape'

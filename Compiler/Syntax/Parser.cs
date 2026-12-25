@@ -360,6 +360,11 @@ public sealed class Parser {
             bool isPublic = ParseVisibility();
             if (Check(TokenKind.Class)) {
                 program.Decls.Add(ParseClass(start, isPublic));
+            } else if (Check(TokenKind.Trait)) {
+                program.Decls.Add(ParseTrait(start, isPublic));
+            } else if (Check(TokenKind.Impl)) {
+                if (isPublic) Fail(start, "an impl block has no visibility of its own: mark the trait or the methods");
+                program.Decls.Add(ParseImpl(start));
             } else if (Check(TokenKind.Func)) {
                 program.Decls.Add(ParseFunc(start, isPublic));
             } else if (Check(TokenKind.Var)) {
@@ -378,7 +383,7 @@ public sealed class Parser {
             } else if (Check(TokenKind.Import)) {
                 Fail(Current.Pos, "'import' must come before the other declarations");
             } else {
-                Fail(Current.Pos, $"expected 'class', 'func', 'var' or 'const', found {Describe(Current)}");
+                Fail(Current.Pos, $"expected 'class', 'trait', 'impl', 'func', 'var' or 'const', found {Describe(Current)}");
             }
         }
     }
@@ -538,6 +543,79 @@ public sealed class Parser {
             Fail(start, $"{what} needs a 'get' or a 'set' accessor");
         }
         return (hasGetter, getter, hasSetter, setter);
+    }
+
+    /// <summary><c>trait Shape { func area() float64; func name() string { … } }</c></summary>
+    private TraitDecl ParseTrait(SourcePos start, bool isPublic) {
+        Expect(TokenKind.Trait, "'trait'");
+        var namePos = Current.Pos;
+        string name = ExpectIdent("a trait name");
+        var decl = new TraitDecl(start, name, isPublic, _file) { NamePos = namePos };
+        Expect(TokenKind.LBrace, "'{'");
+        while (true) {
+            while (Check(TokenKind.Semi)) Advance();
+            if (Check(TokenKind.RBrace)) break;
+            if (Check(TokenKind.EOF)) {
+                Fail(Current.Pos, $"expected '}}' to close trait '{name}', found end of file");
+            }
+            if (!Check(TokenKind.Func)) {
+                Fail(Current.Pos, $"expected 'func' inside trait '{name}', found {Describe(Current)}");
+            }
+            Advance();                                  // 'func'
+            var methodPos = Current.Pos;
+            string methodName = ExpectIdent("a method name");
+            if (Check(TokenKind.LBracket)) {
+                Fail(Current.Pos, "a trait method cannot have type parameters");
+            }
+            var parameters = ParseParamList();
+            TypeRef? returnType = null;
+            if (!Check(TokenKind.LBrace) && !Check(TokenKind.Semi) && !Check(TokenKind.RBrace)) {
+                returnType = ParseTypeRef("or '{' to start the default body");
+            }
+            BlockStmt? body = null;
+            if (Check(TokenKind.LBrace)) body = ParseBlock();
+            Accept(TokenKind.Semi);
+            decl.Methods.Add(new TraitMethodDecl(methodPos, methodName, parameters, returnType, body) { NamePos = methodPos });
+        }
+        Expect(TokenKind.RBrace, "'}' to close the trait");
+        return Finish(decl);
+    }
+
+    /// <summary><c>impl Shape for Circle { func area() float64 { … } }</c></summary>
+    private ImplDecl ParseImpl(SourcePos start) {
+        Expect(TokenKind.Impl, "'impl'");
+        var trait = ParseTypeRef("for the trait being implemented");
+        if (trait.Args.Count > 0) Fail(trait.Pos, "a trait cannot take type arguments");
+        Expect(TokenKind.For, "'for'");
+        var receiver = ParseTypeRef("for the class that implements the trait");
+        if (receiver.Args.Count > 0) {
+            Fail(receiver.Pos, "impls are for classes only (not for a generic instance like Box[int64])");
+        }
+        var decl = new ImplDecl(start, trait, receiver, _file);
+        Expect(TokenKind.LBrace, "'{'");
+        while (true) {
+            while (Check(TokenKind.Semi)) Advance();
+            if (Check(TokenKind.RBrace)) break;
+            if (Check(TokenKind.EOF)) {
+                Fail(Current.Pos, $"expected '}}' to close the impl block of '{receiver}', found end of file");
+            }
+            if (!Check(TokenKind.Func)) {
+                Fail(Current.Pos, $"expected 'func' in the impl block of '{receiver}', found {Describe(Current)}");
+            }
+            var methodStart = Current.Pos;
+            var method = ParseFunc(methodStart, isPublic: false);
+            if (method.Receiver != null) {
+                Fail(method.Receiver.Pos,
+                    "an impl method takes its receiver from the impl block: write 'func area() float64 { … }' and use 'this'");
+            }
+            if (method.TypeParams.Count > 0) {
+                Fail(method.Pos, "an impl method cannot declare type parameters");
+            }
+            decl.Methods.Add(method);
+            Accept(TokenKind.Semi);
+        }
+        Expect(TokenKind.RBrace, "'}' to close the impl block");
+        return Finish(decl);
     }
 
     private FuncDecl ParseFunc(SourcePos start, bool isPublic) {

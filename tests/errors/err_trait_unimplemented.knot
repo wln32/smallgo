@@ -1,0 +1,20 @@
+trait Shape {
+    func area() float64
+}
+
+public class Blob {
+    public size int64
+}
+
+// T: Shape is a gate: Blob never promised anything
+func Total[T: Shape](xs List[T]) float64 {
+    var sum float64 = 0
+    for _, x := range xs {
+        sum += x.area()
+    }
+    return sum
+}
+
+public func main() {
+    println(Total[Blob](List[Blob]{Blob{size: 1}}))
+}

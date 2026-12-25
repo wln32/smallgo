@@ -1,0 +1,24 @@
+trait Shape {
+    func area() float64
+}
+
+public class Square {
+    public side float64
+}
+
+impl Shape for Square {
+    func area() float64 {
+        return 0
+    }
+}
+
+// a class implements a trait once
+impl Shape for Square {
+    func area() float64 {
+        return 1
+    }
+}
+
+public func main() {
+    println(Square{side: 2}.area())
+}

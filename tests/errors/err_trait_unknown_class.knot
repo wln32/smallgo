@@ -1,0 +1,14 @@
+trait Shape {
+    func area() float64
+}
+
+// Cicrle does not exist: only classes can implement traits
+impl Shape for Cicrle {
+    func area() float64 {
+        return 0
+    }
+}
+
+public func main() {
+    println(1)
+}

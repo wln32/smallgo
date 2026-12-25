@@ -62,10 +62,45 @@ public sealed class ComptimeHost : IComptimeHost {
                             if (!_globalNames.Contains(vd.Name)) _globalNames.Add(vd.Name);
                         }
                         break;
+                    case TraitDecl trait: {
+                        if (!_traitNames.Contains(trait.Name)) _traitNames.Add(trait.Name);
+                        var list = new List<string>();
+                        foreach (var method in trait.Methods) list.Add(method.Name);
+                        _traitMethods[trait.Name] = list;
+                        break;
+                    }
+                    case ImplDecl impl: {
+                        string class2 = impl.Receiver.Name;
+                        if (!_traitsOfClass.TryGetValue(class2, out var traits)) {
+                            traits = new List<string>();
+                            _traitsOfClass[class2] = traits;
+                        }
+                        if (!traits.Contains(impl.Trait.Name)) traits.Add(impl.Trait.Name);
+                        break;
+                    }
                 }
             }
         }
     }
+
+    // ---- traits: what a class promised, and what a trait asks for
+
+    private readonly List<string> _traitNames = new();
+    private readonly Dictionary<string, List<string>> _traitMethods = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _traitsOfClass = new(StringComparer.Ordinal);
+
+    public IReadOnlyList<string> TraitNames => _traitNames;
+
+    public IReadOnlyList<string> TraitsOfClass(string className) =>
+        _traitsOfClass.TryGetValue(className, out var traits) ? traits : Array.Empty<string>();
+
+    public bool Implements(string className, string traitName) =>
+        _traitsOfClass.TryGetValue(className, out var traits) && traits.Contains(traitName);
+
+    public IReadOnlyList<string> TraitMethodNames(string traitName) =>
+        _traitMethods.TryGetValue(traitName, out var methods) ? methods : Array.Empty<string>();
+
+    public bool IsTrait(string name) => _traitNames.Contains(name);
 
     public string Version => CompilerVersion;
     public IReadOnlyList<string> SourceFiles => _sourceFiles;

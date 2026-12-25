@@ -1,0 +1,22 @@
+trait Shape {
+    func area() float64
+}
+
+public class Square {
+    public side float64
+}
+
+// Square already has its own area method
+public func (s Square) area() float64 {
+    return s.side
+}
+
+impl Shape for Square {
+    func area() float64 {
+        return this.side * this.side
+    }
+}
+
+public func main() {
+    println(Square{side: 2}.area())
+}

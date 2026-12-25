@@ -249,6 +249,59 @@ public sealed class ValueDecl : Decl {
     }
 }
 
+// ------------------------------------------------------------------ traits
+
+/// <summary>
+/// A trait: a set of method signatures a class can promise to provide. A method with a body is a
+/// default: it is used by every implementing class that does not override it.
+/// </summary>
+public sealed class TraitDecl : Decl {
+    public string Name { get; }
+    public SourcePos NamePos { get; set; }
+    public bool IsPublic { get; }
+    public string File { get; }
+    public List<TraitMethodDecl> Methods { get; } = new();
+
+    public TraitDecl(SourcePos pos, string name, bool isPublic, string file) : base(pos) {
+        Name = name;
+        IsPublic = isPublic;
+        File = file;
+    }
+}
+
+/// <summary>One method of a trait: <c>func area() float64</c> (required) or with a body (default).</summary>
+public sealed class TraitMethodDecl : Node {
+    public string Name { get; }
+    public SourcePos NamePos { get; set; }
+    public List<Param> Params { get; }
+    public TypeRef? ReturnType { get; }
+    public BlockStmt? Body { get; }
+
+    public TraitMethodDecl(SourcePos pos, string name, List<Param> parameters, TypeRef? returnType, BlockStmt? body) : base(pos) {
+        Name = name;
+        Params = parameters;
+        ReturnType = returnType;
+        Body = body;
+    }
+}
+
+/// <summary>
+/// <c>impl Shape for Circle { func area() float64 { … } }</c>: the methods a class provides for a
+/// trait. Only classes can implement traits, and a class implements a trait once.
+/// </summary>
+public sealed class ImplDecl : Decl {
+    public TypeRef Trait { get; }
+    public TypeRef Receiver { get; }
+    public string File { get; }
+    public List<FuncDecl> Methods { get; } = new();
+
+    public ImplDecl(SourcePos pos, TypeRef trait, TypeRef receiver, string file) : base(pos) {
+        Trait = trait;
+        Receiver = receiver;
+        File = file;
+    }
+}
+
 // ------------------------------------------------------------- statements
 
 public abstract class Stmt : Node {

@@ -192,6 +192,9 @@ public sealed class ComptimeExpander {
 
         foreach (var p in typeParams) {
             if (p.Bound == null) continue;
+            // 'T: Shape' names a trait, which the checker verifies against the impl blocks; only
+            // a bound that is not a trait is a lisp predicate to dry-run here
+            if (_host != null && _host.IsTrait(p.Bound)) continue;
             // a false result is expected with a placeholder argument; only real errors (unknown
             // procedure, non-boolean return, lisp error) produce a diagnostic here
             EvalTypeParamBound(p.Bound, $"<{p.Name}>", p.Pos);

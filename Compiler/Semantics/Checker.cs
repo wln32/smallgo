@@ -177,7 +177,9 @@ public sealed class Checker {
 
     private void Run() {
         CollectClasses();
+        CollectTraits();
         CollectFunctions();
+        RegisterImpls();
         RegisterGlobals();
         CheckGlobalInitializers();
         CheckFunctionBodies();
@@ -185,6 +187,177 @@ public sealed class Checker {
         ReportUnusedImports();
         SortOccurrences();
     }
+
+    /// <summary>
+    /// Traits first (so a constraint can resolve a name to a trait), then their impl blocks: the
+    /// methods an impl writes become ordinary methods of the class, and the trait's defaults are
+    /// copied in for whichever methods the impl left out.
+    /// </summary>
+    private void CollectTraits() {
+        foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
+            foreach (var decl in file.Program.Decls) {
+                if (decl is not TraitDecl trait) continue;
+                string name = Qualified(trait.Name, trait.File);
+                if (_result.Traits.ContainsKey(name)) {
+                    Error(trait.Pos, $"trait '{trait.Name}' is already declared at {_result.Traits[name].Pos}");
+                    continue;
+                }
+                if (_result.Classes.ContainsKey(name)) {
+                    Error(trait.Pos, $"'{trait.Name}' is already declared as a class");
+                    continue;
+                }
+                var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
+                info.Symbol = DeclareSymbol(trait.Name, SymbolKind.Trait,
+                    trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos, SgType.Error, trait.IsPublic, null, trait.End);
+                foreach (var method in trait.Methods) {
+                    var paramTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray();
+                    var minfo = new TraitMethodInfo(method.Name, method, method.Pos) {
+                        ParamTypes = paramTypes,
+                        ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType),
+                    };
+                    if (info.MethodByName.ContainsKey(method.Name)) {
+                        Error(method.Pos, $"trait '{trait.Name}' already has a method named '{method.Name}'");
+                        continue;
+                    }
+                    minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
+                        method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
+                        minfo.ReturnType, trait.IsPublic, info.Symbol, method.Body?.End ?? method.Pos);
+                    info.Methods.Add(minfo);
+                    info.MethodByName[method.Name] = minfo;
+                }
+                _result.Traits[name] = info;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Impl blocks run once the classes' own methods are known, so a clash between an impl method
+    /// and a method the class declares is reported at the impl — which is where the promise was made.
+    /// </summary>
+    private void RegisterImpls() {
+        foreach (var file in _files) {
+            _currentFile = file.Path;
+            _currentPackage = file.Package;
+            foreach (var decl in file.Program.Decls) {
+                if (decl is not ImplDecl impl) continue;
+                RegisterImpl(impl);
+            }
+        }
+    }
+
+    private void RegisterImpl(ImplDecl impl) {
+        string traitName = Qualified(impl.Trait.Name, impl.File);
+        if (!_result.Traits.TryGetValue(traitName, out var trait)) {
+            Error(impl.Trait.Pos, $"unknown trait '{impl.Trait}'");
+            return;
+        }
+        if (!Visible(trait.IsPublic, trait.File)) {
+            Error(impl.Trait.Pos, $"trait '{trait.Name}' is private to package '{PackageOf(trait.File)}' (declared in {trait.File})");
+        }
+
+        string className = Qualified(impl.Receiver.Name, impl.File);
+        if (!_result.Classes.TryGetValue(className, out var cls)) {
+            if (_genericClasses.ContainsKey(className)) {
+                Error(impl.Receiver.Pos, $"impls for generic classes are not supported yet ('{impl.Receiver}' is a template)");
+            } else {
+                Error(impl.Receiver.Pos, $"unknown class '{impl.Receiver}' (only classes can implement traits)");
+            }
+            return;
+        }
+        if (cls.ImplOf(trait.Name) is { } existing) {
+            Error(impl.Pos, $"class '{cls.Name}' already implements '{trait.Name}' at {existing.Pos}");
+            return;
+        }
+
+        var info = new ImplInfo(trait, cls, impl.Pos, impl.File);
+        var attempted = new HashSet<string>();
+        foreach (var method in impl.Methods) {
+            attempted.Add(method.Name);
+            if (!trait.MethodByName.TryGetValue(method.Name, out var signature)) {
+                Error(method.Pos, $"'{method.Name}' is not a method of trait '{trait.Name}'");
+                continue;
+            }
+            if (cls.Methods.ContainsKey(method.Name)) {
+                Error(method.Pos, $"class '{cls.Name}' already has a method named '{method.Name}' at {cls.Methods[method.Name].Pos}");
+                continue;
+            }
+            if (DeclareImplMethod(cls, trait, method, signature) != null) info.Provided.Add(method.Name);
+        }
+
+        // trait defaults fill in whatever the impl left out (a method the impl tried to write but
+        // got wrong is reported as wrong, not as missing)
+        foreach (var signature in trait.Methods) {
+            if (cls.Methods.ContainsKey(signature.Name) || attempted.Contains(signature.Name)) continue;
+            if (signature.Decl?.Body == null) {
+                Error(impl.Pos, $"impl {trait.Name} for {cls.Name} is missing '{signature.Name}' ({signature.Signature})");
+                continue;
+            }
+            DeclareTraitDefault(cls, trait, signature);
+        }
+
+        cls.Impls.Add(info);
+    }
+
+    /// <summary>
+    /// Turns one impl (or trait-default) method into a method of the class. The receiver is the
+    /// implicit <c>this</c>, exactly like a property accessor's.
+    /// </summary>
+    private FuncInfo? DeclareImplMethod(ClassInfo cls, TraitInfo trait, FuncDecl method, TraitMethodInfo signature) =>
+        DeclareImplMethod(cls, trait, signature, method.Pos, method.NamePos, method.File,
+            method.Params, method.ReturnType, method.Body!, fromTrait: false);
+
+    /// <summary>A trait default copied into a class that did not override it.</summary>
+    private FuncInfo? DeclareTraitDefault(ClassInfo cls, TraitInfo trait, TraitMethodInfo signature) =>
+        DeclareImplMethod(cls, trait, signature, signature.Pos,
+            signature.Decl!.NamePos.Line > 0 ? signature.Decl.NamePos : signature.Pos, trait.File,
+            signature.Decl.Params, signature.Decl.ReturnType, signature.Decl.Body!, fromTrait: true);
+
+    private FuncInfo? DeclareImplMethod(ClassInfo cls, TraitInfo trait, TraitMethodInfo signature,
+        SourcePos pos, SourcePos namePos, string file, List<Param> parameters, TypeRef? returnType,
+        BlockStmt body, bool fromTrait) {
+        var receiver = new Param(pos, "this", LocalClassRefFor(cls)) { NamePos = SourcePos.None };
+        var decl = new FuncDecl(pos, signature.Name, trait.IsPublic, file, receiver, parameters, returnType, body) {
+            NamePos = namePos,
+        };
+
+        var info = new FuncInfo(signature.Name, trait.IsPublic, decl.File, decl.Pos, decl) {
+            Owner = cls,
+            ReceiverType = SgType.Class(cls.Name),
+        };
+        info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
+        info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
+        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+
+        // the signature has to be the trait's, or the promise is not kept
+        string got = $"{signature.Name}({string.Join(", ", info.ParamTypes.Select(t => t.Display))}) : {info.ReturnType.Display}";
+        bool matches = info.ParamTypes.Length == signature.ParamTypes.Length;
+        for (int i = 0; matches && i < info.ParamTypes.Length; i++) {
+            matches = info.ParamTypes[i].SameAs(signature.ParamTypes[i]);
+        }
+        if (!fromTrait && (!matches || !info.ReturnType.SameAs(signature.ReturnType))) {
+            Error(pos, $"method '{signature.Name}' of impl {trait.Name} for {cls.Name} does not match the trait: " +
+                       $"expected {signature.Signature}, got {got}");
+            return null;
+        }
+
+        // a default keeps the trait method's symbol (its declaration position); an impl method
+        // declares its own
+        if (!fromTrait) {
+            info.Symbol = DeclareSymbol(signature.Name, SymbolKind.Method,
+                namePos.Line > 0 ? namePos : pos, pos,
+                info.ReturnType, trait.IsPublic, cls.Symbol, decl.End);
+        }
+        cls.Methods[signature.Name] = info;
+        cls.MethodOrder.Add(info);
+        _result.Methods.Add(info);
+        return info;
+    }
+
+    /// <summary>The type a method of this class receives (the class itself).</summary>
+    private static TypeRef LocalClassRefFor(ClassInfo cls) =>
+        new TypeRef(SourcePos.None, cls.Name, new List<TypeRef>());
 
     /// <summary>An import nobody referenced is worth a warning, never an error (user request).</summary>
     private void ReportUnusedImports() {
@@ -397,26 +570,42 @@ public sealed class Checker {
     /// </summary>
     private bool ConstraintsSatisfied(List<TypeParamDecl> typeParams, List<SgType> argTypes,
         ComptimeExpr? where, string declaredName, SourcePos usePos) {
-        if (_expander == null) return true; // no lisp engine available: nothing to check with
-
-        var values = TypeParamValues(typeParams, argTypes);
-        string bindings = string.Join(", ", values.Select(kv => $"{kv.Key} = \"{kv.Value}\""));
-
         // inline bounds first: they are the cheap, most common case
         for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
             string? bound = typeParams[i].Bound;
             if (bound == null) continue;
-            if (_expander.EvalTypeParamBound(bound, argTypes[i].Display, usePos)) continue;
+
+            // 'T: Shape' names a trait when one is declared with that name; anything else stays a
+            // lisp predicate (T: numeric?), exactly as before
+            if (TraitBound(bound) is { } trait) {
+                if (SatisfiesTrait(argTypes[i], trait)) continue;
+                Error(usePos, $"type argument '{argTypes[i].Display}' for '{typeParams[i].Name}' does not implement trait '{trait.Name}'");
+                return false;
+            }
+            if (_expander == null || _expander.EvalTypeParamBound(bound, argTypes[i].Display, usePos)) continue;
             Error(usePos,
                 $"type argument '{argTypes[i].Display}' for '{typeParams[i].Name}' does not satisfy '{typeParams[i].Name}: {bound}' of '{declaredName}'");
             return false;
         }
 
         if (where == null) return true;
+        if (_expander == null) return true;
+        var values = TypeParamValues(typeParams, argTypes);
+        string bindings = string.Join(", ", values.Select(kv => $"{kv.Key} = \"{kv.Value}\""));
         if (_expander.EvalCondition(where, values, usePos)) return true;
         Error(usePos, $"the type arguments do not satisfy 'where{where.Source}' of '{declaredName}' (evaluated with {bindings})");
         return false;
     }
+
+    /// <summary>The trait an inline constraint names, or null when the name is not a trait.</summary>
+    private TraitInfo? TraitBound(string bound) {
+        string name = LocalRef(bound);
+        return _result.Traits.TryGetValue(name, out var trait) ? trait : null;
+    }
+
+    /// <summary>True when the type implements the trait (impls exist for classes only).</summary>
+    private bool SatisfiesTrait(SgType type, TraitInfo trait) =>
+        type.IsClass && _result.Classes.TryGetValue(type.ClassName!, out var cls) && cls.ImplOf(trait.Name) != null;
 
     // ------------------------------------------------------------ instantiation
 
@@ -1079,7 +1268,9 @@ public sealed class Checker {
             if (fn.Decl.Receiver != null) {
                 var receiver = fn.Decl.Receiver;
                 Symbol? receiverSymbol = null;
-                if (!fn.IsSynthetic) {
+                // a receiver named 'this' is the implicit one an accessor or impl method gets: it
+                // is not a name in the source, so it gets no symbol
+                if (!fn.IsSynthetic && receiver.Name != "this") {
                     receiverSymbol = DeclareSymbol(receiver.Name, SymbolKind.Parameter,
                         receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos, receiver.Pos,
                         fn.ReceiverType ?? SgType.Error, false, _currentCallableSymbol, receiver.Type.End);

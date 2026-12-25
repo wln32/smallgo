@@ -55,6 +55,25 @@ public static class AstCloner {
                 };
             case TopLevelComptime tc:
                 return new TopLevelComptime((ComptimeExpr)Expr(tc.Form));
+            case TraitDecl trait: {
+                var copy = new TraitDecl(trait.Pos, trait.Name, trait.IsPublic, trait.File) { NamePos = trait.NamePos };
+                foreach (var method in trait.Methods) {
+                    copy.Methods.Add(new TraitMethodDecl(method.Pos, method.Name,
+                        method.Params.Select(Param).ToList(),
+                        method.ReturnType == null ? null : Type(method.ReturnType),
+                        method.Body == null ? null : Block(method.Body)) {
+                        NamePos = method.NamePos,
+                    });
+                }
+                return copy;
+            }
+            case ImplDecl impl: {
+                var copy = new ImplDecl(impl.Pos, Type(impl.Trait), Type(impl.Receiver), impl.File);
+                foreach (var method in impl.Methods) {
+                    copy.Methods.Add((FuncDecl)Decl(method));
+                }
+                return copy;
+            }
             default:
                 throw new InvalidOperationException($"AstCloner: unhandled declaration {decl.GetType().Name}");
         }

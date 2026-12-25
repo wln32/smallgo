@@ -1,0 +1,19 @@
+trait Shape {
+    func area() float64
+    func name() string
+}
+
+public class Square {
+    public side float64
+}
+
+// the trait asks for 'name' and gives no default
+impl Shape for Square {
+    func area() float64 {
+        return this.side * this.side
+    }
+}
+
+public func main() {
+    println(Square{side: 2}.area())
+}
