@@ -1,0 +1,6 @@
+// Two directories on one command line are two packages, not one program (see the .files list).
+package main
+
+public func main() {
+    println("never compiles")
+}

@@ -546,10 +546,49 @@ public sealed class ComptimeExpr : Expr {
     }
 }
 
+/// <summary>
+/// One <c>import "app/shapes"</c> line (or one entry of an <c>import ( ... )</c> group). The path
+/// is a module-relative import path resolved by the loader; <see cref="Alias"/> renames the
+/// package for qualified access (<c>import s "app/shapes"</c>).
+/// </summary>
+public sealed class ImportDecl : Node {
+    public string Path { get; }
+    public string? Alias { get; }
+
+    public ImportDecl(SourcePos pos, string path, string? alias = null) : base(pos) {
+        Path = path;
+        Alias = alias;
+    }
+
+    /// <summary>The name qualified access uses: the alias, else the last element of the path.</summary>
+    public string LocalName {
+        get {
+            if (Alias != null) return Alias;
+            int slash = Path.LastIndexOf('/');
+            return slash >= 0 ? Path.Substring(slash + 1) : Path;
+        }
+    }
+}
+
 public sealed class ParsedFile {
     public string Path { get; }
     public string Source { get; }
     public ProgramNode Program { get; }
+
+    /// <summary>Declared package name, or null when the file has no <c>package</c> clause.</summary>
+    public string? PackageName { get; set; }
+
+    /// <summary>
+    /// Package this file ended up in: the declared name, or what the rest of its directory
+    /// declares, or <c>main</c>. Filled in by the driver before anything is checked.
+    /// </summary>
+    public string Package { get; set; } = "main";
+
+    /// <summary>Position of the package name (for diagnostics); Line 0 when there is no clause.</summary>
+    public SourcePos PackageNamePos { get; set; }
+
+    /// <summary>Import declarations in source order.</summary>
+    public List<ImportDecl> Imports { get; } = new();
 
     public ParsedFile(string path, string source, ProgramNode program) {
         Path = path;

@@ -334,6 +334,8 @@ public sealed class Lexer {
             case "private": return TokenKind.Private;
             case "where": return TokenKind.Where;
             case "range": return TokenKind.Range;
+            case "package": return TokenKind.Package;
+            case "import": return TokenKind.Import;
             default: return TokenKind.Identifier;
         }
     }

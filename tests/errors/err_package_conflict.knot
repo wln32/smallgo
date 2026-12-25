@@ -1,0 +1,6 @@
+// One directory is one package: two package clauses in the same directory must agree.
+package other
+
+public func main() {
+    println("conflict")
+}

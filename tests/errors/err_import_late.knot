@@ -1,0 +1,8 @@
+// imports belong in the file header, before any declaration
+package main
+
+func helper() int64 {
+    return 1
+}
+
+import "app/shapes"

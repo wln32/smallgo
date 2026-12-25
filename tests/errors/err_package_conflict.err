@@ -1,0 +1,1 @@
+package 'demo' conflicts with 'other' in tests/errors/err_package_conflict.knot (one directory is one package)

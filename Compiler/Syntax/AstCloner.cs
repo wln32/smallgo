@@ -8,8 +8,15 @@ namespace Knot.Syntax;
 /// (what the compiler checks: dead branches are gone) can both be kept.
 /// </summary>
 public static class AstCloner {
-    public static ParsedFile File(ParsedFile file) =>
-        new ParsedFile(file.Path, file.Source, Program(file.Program));
+    public static ParsedFile File(ParsedFile file) {
+        var copy = new ParsedFile(file.Path, file.Source, Program(file.Program)) {
+            PackageName = file.PackageName,
+            PackageNamePos = file.PackageNamePos,
+            Package = file.Package,
+        };
+        copy.Imports.AddRange(file.Imports);   // import declarations are immutable
+        return copy;
+    }
 
     public static ProgramNode Program(ProgramNode program) {
         var copy = new ProgramNode(program.Pos);

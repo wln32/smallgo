@@ -4,6 +4,7 @@
 #
 # cases/<name>.knot      must exit 0, print exactly <name>.out on stdout and nothing on stderr
 # cases/<name>.files   optional list of files to pass (paths relative to the repo root)
+# cases/<dir>/<name>.knot  a case in a subdirectory (used for module fixtures with a knot.mod)
 # errors/<name>.knot     must fail and every line of <name>.err must appear in the output
 
 param([switch]$Update)
@@ -69,12 +70,21 @@ function Invoke-Knot([string[]]$runArgs, [string]$mode = 'run') {
     $proc.Dispose()
 }
 
+function Get-Cases([string]$kind) {
+    # <kind>/*.knot plus <kind>/<dir>/*.knot, so a case can own a directory (module fixtures)
+    $root = Join-Path $PSScriptRoot $kind
+    $list = @()
+    $list += Get-ChildItem (Join-Path $root '*.knot') -ErrorAction SilentlyContinue
+    $list += Get-ChildItem (Join-Path $root '*\*.knot') -ErrorAction SilentlyContinue
+    return $list | Sort-Object FullName
+}
+
 $pass = 0
 $fail = 0
 
 # ---------------------------------------------------------------- output cases
 
-foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.knot') | Sort-Object Name) {
+foreach ($case in Get-Cases 'cases') {
     if ($case.Name -like '*.part.knot') { continue }
     $expectedFile = [IO.Path]::ChangeExtension($case.FullName, '.out')
     Invoke-Knot (Get-ArgList $case.FullName) (Get-CaseMode $case.FullName)
@@ -123,7 +133,7 @@ foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'cases\*.knot') | Sort-
 
 # ----------------------------------------------------------------- error cases
 
-foreach ($case in Get-ChildItem (Join-Path $PSScriptRoot 'errors\*.knot') | Sort-Object Name) {
+foreach ($case in Get-Cases 'errors') {
     if ($case.Name -like '*.part.knot') { continue }
     $errFile = [IO.Path]::ChangeExtension($case.FullName, '.err')
     Invoke-Knot (Get-ArgList $case.FullName)

@@ -1,0 +1,1 @@
+tests/errors/badmod/knot.mod:2: error: unknown directive in knot.mod: 'modul app' (expected 'module <path>')

@@ -1,0 +1,7 @@
+// The entry package of a module: see knot.mod next to this file.
+// Run by the test suite as: knot check --dump-packages (see packages.mode)
+package main
+
+public func main() {
+    println("module fixture")
+}

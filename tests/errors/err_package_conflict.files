@@ -1,0 +1,2 @@
+tests/errors/err_package_conflict.knot
+tests/errors/err_package_conflict_lib.part.knot

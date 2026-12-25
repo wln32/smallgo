@@ -77,6 +77,9 @@ internal static class Program {
                 case "--dump-parse-ast":
                     opts.DumpParseAst = true;
                     continue;
+                case "--dump-packages":
+                    opts.DumpPackages = true;
+                    continue;
                 case "--trace-comptime":
                     opts.TraceComptime = true;
                     continue;
@@ -235,6 +238,7 @@ internal static class Program {
               --dump-ast              print the AST
               --dump-types            print the AST with resolved types
               --dump-tokens           print the token stream (single file)
+              --dump-packages         print the module, its packages and the load order
               --trace-comptime        print output of (print ...) inside comptime code
               --allow-file-read       let comptime lisp code call (read-file "path")
               --max-comptime-steps N  lisp step budget (default 2000000)
@@ -247,6 +251,9 @@ internal static class Program {
               exprs     binary operators, calls, field/method access, class literals
               comptime  comptime ( ... ) evaluates lisp at compile time;
                         'if comptime (...)' only compiles the selected branch
+              packages  one directory is one package ('package name' at the top of a file);
+                        a module is the tree under knot.mod ('module app'), and imports use
+                        module-relative paths: import "app/shapes" -- use it as shapes.Point
             """);
     }
 }

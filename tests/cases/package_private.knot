@@ -1,0 +1,14 @@
+// One directory is one package: names without 'public' are visible in every file of the package,
+// not just the file that declares them. (Cross-package privacy is a Phase 2 error case.)
+package demo
+
+public func main() {
+    c := Counter{value: 10}
+    c.Add(5)
+    // private field and private method of Counter, declared in the sibling file
+    println(c.step)
+    println(c.value)
+    // private top-level function, declared in the sibling file
+    println(hiddenTopLevel())
+    println(describe(c))
+}

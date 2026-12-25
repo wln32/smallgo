@@ -20,6 +20,12 @@ public sealed class Checker {
     /// <summary>Symbol of the callable being checked (instances resolve to their template's).</summary>
     private Symbol? _currentCallableSymbol;
     private string _currentFile = "";
+
+    /// <summary>Package of the file being checked: what "private" is relative to.</summary>
+    private string _currentPackage = "main";
+
+    /// <summary>Package of every file in this compilation, keyed by path.</summary>
+    private readonly Dictionary<string, string> _packageOf = new(StringComparer.OrdinalIgnoreCase);
     private int _loopDepth;
 
     // ---- generics
@@ -49,7 +55,17 @@ public sealed class Checker {
         _files = files;
         _diags = diags;
         _expander = expander;
+        foreach (var file in files) _packageOf[file.Path] = file.Package;
     }
+
+    /// <summary>
+    /// Visibility rule: <c>public</c> is visible across packages, anything else only inside its
+    /// own package. A package is a directory, so this is the "same directory" rule.
+    /// </summary>
+    private bool Visible(bool isPublic, string declaredIn) =>
+        isPublic || PackageOf(declaredIn) == _currentPackage;
+
+    private string PackageOf(string file) => _packageOf.TryGetValue(file, out var package) ? package : "";
 
     public static CheckResult Check(List<ParsedFile> files, DiagnosticBag diags,
         Knot.Comptime.ComptimeExpander? expander = null) {
@@ -637,6 +653,7 @@ public sealed class Checker {
     private void CheckGlobalInitializers() {
         foreach (var info in _result.GlobalOrder) {
             _currentFile = info.File;
+            _currentPackage = PackageOf(info.File);
             _currentClass = null;
             _currentFunction = null;
             _scope = new Scope(null);
@@ -673,6 +690,7 @@ public sealed class Checker {
 
     private void CheckFunctionBody(FuncInfo fn) {
         _currentFile = fn.File;
+        _currentPackage = PackageOf(fn.File);
         _currentClass = fn.Owner;
         _currentFunction = fn;
         _loopDepth = 0;
@@ -1033,8 +1051,8 @@ public sealed class Checker {
             Error(usePos, $"'{g.Name}' must be declared before it is used (top-level declarations are initialized in source order)");
             return;
         }
-        if (!g.IsPublic && g.File != _currentFile) {
-            Error(usePos, $"'{g.Name}' is private to {g.File}");
+        if (!Visible(g.IsPublic, g.File)) {
+            Error(usePos, $"'{g.Name}' is private to package '{PackageOf(g.File)}' (declared in {g.File})");
         }
     }
 
@@ -1476,8 +1494,8 @@ public sealed class Checker {
                 foreach (var a in c.Args) CheckExpr(a);
                 return SgType.Error;
             }
-            if (!generic.IsPublic && generic.File != _currentFile) {
-                Error(id.Pos, $"function '{name}' is private to {generic.File}");
+            if (!Visible(generic.IsPublic, generic.File)) {
+                Error(id.Pos, $"function '{name}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
             }
             var instance = InstantiateFunction(generic, argTypes, c.TypeArgs, c.Pos);
             if (instance == null) {
@@ -1498,8 +1516,8 @@ public sealed class Checker {
                 if (_genericFunctionSymbols.TryGetValue(templateName, out var templateSymbol)) callSymbol = templateSymbol;
             }
             UseSymbol(name, id.Pos, callSymbol);
-            if (!fn.IsPublic && fn.File != _currentFile) {
-                Error(id.Pos, $"function '{name}' is private to {fn.File}");
+            if (!Visible(fn.IsPublic, fn.File)) {
+                Error(id.Pos, $"function '{name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
             }
             CheckArguments(c, name, fn.ParamTypes);
             return fn.ReturnType;
@@ -1548,8 +1566,8 @@ public sealed class Checker {
             return SgType.Error;
         }
         UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, method.Symbol ?? cls.Symbol);
-        if (!method.IsPublic && method.File != _currentFile) {
-            Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' is private (declared in {method.File})");
+        if (!Visible(method.IsPublic, method.File)) {
+            Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' is private to package '{PackageOf(method.File)}' (declared in {method.File})");
         }
         CheckArguments(c, $"{cls.Name}.{sel.Name}", method.ParamTypes);
         if (sel.IsNullSafe || targetNullable) {
@@ -1617,8 +1635,8 @@ public sealed class Checker {
         var cls = _result.Classes[targetType.ClassName!];
         if (cls.FieldByName.TryGetValue(sel.Name, out var field)) {
             UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, field.Symbol);
-            if (!field.IsPublic && cls.File != _currentFile) {
-                Error(sel.Pos, $"field '{sel.Name}' of class '{cls.Name}' is private (declared in {cls.File})");
+            if (!Visible(field.IsPublic, cls.File)) {
+                Error(sel.Pos, $"field '{sel.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
             }
             // '?.' starts a null-safe chain: everything read through it may be nil
             if (sel.IsNullSafe || targetNullable) {
@@ -1750,8 +1768,8 @@ public sealed class Checker {
             return SgType.Error;
         }
         var cls = _result.Classes[literalType.ClassName!];
-        if (!cls.IsPublic && cls.File != _currentFile) {
-            Error(cl.Pos, $"class '{cls.Name}' is private to {cls.File}");
+        if (!Visible(cls.IsPublic, cls.File)) {
+            Error(cl.Pos, $"class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
         }
 
         var assigned = new bool[cls.Fields.Count];
@@ -1775,8 +1793,8 @@ public sealed class Checker {
                 CheckExpr(init.Value);
                 continue;
             }
-            if (!field.IsPublic && cls.File != _currentFile) {
-                Error(init.Pos, $"field '{field.Name}' of class '{cls.Name}' is private (declared in {cls.File})");
+            if (!Visible(field.IsPublic, cls.File)) {
+                Error(init.Pos, $"field '{field.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
             }
             assigned[field.Index] = true;
             CheckExpr(init.Value);

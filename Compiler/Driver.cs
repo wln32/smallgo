@@ -14,6 +14,7 @@ public sealed class CompileOptions {
     public bool DumpTypes;
     public bool DumpSymbols;
     public bool DumpParseAst;
+    public bool DumpPackages;
     public bool TraceComptime;
     public bool AllowFileRead;
     public long MaxComptimeSteps = 2_000_000;
@@ -46,6 +47,9 @@ public static class Driver {
             var parsed = Parser.Parse(source.Path, source.Text, diagnostics);
             if (parsed != null) parsedFiles.Add(parsed);
         }
+
+        // one package per directory: every file there must agree on the package name
+        ResolvePackages(parsedFiles, diagnostics);
 
         // The pristine parse tree is never expanded: an editor needs it (every line still exists),
         // while the compiler works on a clone whose dead branches are removed.
@@ -87,19 +91,73 @@ public static class Driver {
         return new Compilation(diagnostics, parsedFiles, files, info, opts);
     }
 
+    /// <summary>
+    /// Settles the package of every file. A file's <c>package</c> clause wins; a file without one
+    /// takes the name its directory declares, and a directory where nobody declares anything is
+    /// the default <c>main</c> package. Files in one directory must not disagree.
+    /// </summary>
+    private static void ResolvePackages(List<ParsedFile> files, DiagnosticBag diagnostics) {
+        var byDirectory = new Dictionary<string, List<ParsedFile>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files) {
+            string directory;
+            try {
+                directory = Path.GetDirectoryName(Path.GetFullPath(file.Path)) ?? "";
+            } catch (Exception) {
+                directory = Path.GetDirectoryName(file.Path) ?? "";
+            }
+            if (!byDirectory.TryGetValue(directory, out var list)) {
+                list = new List<ParsedFile>();
+                byDirectory[directory] = list;
+            }
+            list.Add(file);
+        }
+
+        foreach (var group in byDirectory.Values) {
+            ParsedFile? first = null;
+            string name = "main";
+            foreach (var file in group) {
+                if (file.PackageName == null) continue;
+                if (first == null) {
+                    first = file;
+                    name = file.PackageName;
+                    continue;
+                }
+                if (file.PackageName != name) {
+                    diagnostics.Error(file.PackageNamePos,
+                        $"package '{file.PackageName}' conflicts with '{name}' in {first.Path} (one directory is one package)");
+                }
+            }
+            foreach (var file in group) file.Package = name;
+        }
+    }
+
     /// <summary>CLI entry point: read files, compile, report diagnostics, optionally run.</summary>
     public static int CompileAndRun(List<string> paths, CompileOptions opts) {
+        // which files make up the program is decided by the module, not by the command line
+        var load = Knot.Modules.ModuleLoader.Load(paths);
+        if (load.Errors.Count > 0) {
+            foreach (var (where, message) in load.Errors) opts.Err.WriteLine($"{where}: error: {message}");
+            return 1;
+        }
         var sources = new List<SourceFile>();
-        foreach (var path in paths) {
-            try {
-                sources.Add(new SourceFile(path, File.ReadAllText(path)));
-            } catch (Exception ex) {
-                opts.Err.WriteLine($"{path}: error: cannot read source file: {ex.Message}");
-                return 1;
+        foreach (var package in load.Graph!.Order) {
+            foreach (var path in package.SourcePaths) {
+                try {
+                    sources.Add(new SourceFile(load.Graph.Display(path), File.ReadAllText(path)));
+                } catch (Exception ex) {
+                    opts.Err.WriteLine($"{load.Graph.Display(path)}: error: cannot read source file: {ex.Message}");
+                    return 1;
+                }
             }
         }
 
         var compilation = Compile(sources, opts);
+
+        // after parsing, so the dump can show the package names the files declare
+        if (opts.DumpPackages) {
+            load.Graph.AssignNames(compilation.Parsed);
+            load.Graph.Describe(opts.Out);
+        }
 
         if (compilation.HasErrors) {
             compilation.Diagnostics.ReportAll(opts.Err);

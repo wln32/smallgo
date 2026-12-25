@@ -1,0 +1,6 @@
+// The package clause only counts at the top of a file.
+func helper() int64 {
+    return 1
+}
+
+package late

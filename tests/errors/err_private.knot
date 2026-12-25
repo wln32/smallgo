@@ -1,5 +1,0 @@
-public func main() {
-    s := Secret{visible: 1}
-    println(s.visible)
-    println(s.hidden)
-}

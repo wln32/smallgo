@@ -1,0 +1,31 @@
+// Sibling file of the same package (see package_private.files).
+package demo
+
+public class Counter {
+    public value int64
+    private step int64
+}
+
+public func (c Counter) Add(n int64) {
+    c.value += n
+    c.bump()
+}
+
+// private method: callable from anywhere in package demo
+private func (c Counter) bump() {
+    c.step++
+}
+
+private func hiddenTopLevel() int64 {
+    return 7
+}
+
+// private class used inside the package only
+class Tag {
+    public name string
+}
+
+func describe(c Counter) string {
+    t := Tag{name: "counter"}
+    return t.name
+}

@@ -1,0 +1,6 @@
+// This whole directory is a module whose knot.mod is malformed (see knot.mod here).
+package main
+
+public func main() {
+    println("never compiles")
+}

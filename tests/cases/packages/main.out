@@ -1,0 +1,4 @@
+module app
+packages (dependencies first):
+  app  package main  (1 file(s))  <- entry
+    main.knot

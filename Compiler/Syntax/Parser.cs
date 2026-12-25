@@ -15,6 +15,11 @@ public sealed class Parser {
     /// </summary>
     private bool _noLiteral;
 
+    /// <summary>Package clause of the file being parsed (null when there is none).</summary>
+    private string? _packageName;
+    private SourcePos _packageNamePos;
+    private readonly List<ImportDecl> _imports = new();
+
     private Parser(string file, List<Token> tokens, DiagnosticBag diags) {
         _file = file;
         _tokens = tokens;
@@ -31,7 +36,12 @@ public sealed class Parser {
         var parser = new Parser(file, tokens, diags);
         try {
             var program = parser.ParseProgram();
-            return new ParsedFile(file, source, program);
+            var parsed = new ParsedFile(file, source, program) {
+                PackageName = parser._packageName,
+                PackageNamePos = parser._packageNamePos,
+            };
+            parsed.Imports.AddRange(parser._imports);
+            return parsed;
         } catch (ParseAbort) {
             // only reached if recovery itself ran out of room; keep the file out of the pipeline
             return null;
@@ -252,6 +262,7 @@ public sealed class Parser {
 
     private ProgramNode ParseProgram() {
         var program = new ProgramNode(Current.Pos);
+        ParseHeader();
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
             if (Check(TokenKind.EOF)) break;
@@ -264,6 +275,67 @@ public sealed class Parser {
             }
         }
         return program;
+    }
+
+    /// <summary>
+    /// The optional file header: <c>package name</c> (at most once, must come first) followed by the
+    /// <c>import</c> declarations. Both are file-level metadata, not declarations.
+    /// </summary>
+    private void ParseHeader() {
+        while (Check(TokenKind.Semi)) Advance();
+        if (Check(TokenKind.Package)) {
+            Advance();
+            _packageNamePos = Current.Pos;
+            _packageName = ExpectIdent("a package name, e.g. 'package shapes'");
+            while (Check(TokenKind.Semi)) Advance();
+        }
+
+        while (Check(TokenKind.Import)) {
+            var start = Current.Pos;
+            Advance();
+            if (Check(TokenKind.LParen)) {
+                Advance();
+                while (true) {
+                    while (Check(TokenKind.Semi)) Advance();
+                    if (Check(TokenKind.RParen)) {
+                        Advance();
+                        break;
+                    }
+                    if (Check(TokenKind.EOF)) {
+                        _diags.Error(Current.Pos, "expected ')' to close the import block, found end of file");
+                        break;
+                    }
+                    // one bad line must not swallow the rest of the block
+                    try {
+                        ParseOneImport(start);
+                    } catch (ParseAbort) {
+                        SyncToStatementStart();
+                    }
+                }
+            } else {
+                try {
+                    ParseOneImport(start);
+                } catch (ParseAbort) {
+                    SyncToStatementStart();
+                }
+            }
+            while (Check(TokenKind.Semi)) Advance();
+        }
+    }
+
+    /// <summary>One import: <c>"path"</c> or <c>alias "path"</c>.</summary>
+    private void ParseOneImport(SourcePos start) {
+        string? alias = null;
+        if (Check(TokenKind.Identifier)) alias = Advance().Text;
+        if (!Check(TokenKind.String)) {
+            Fail(Current.Pos, $"expected an import path in double quotes, found {Describe(Current)}");
+        }
+        var path = Advance();
+        if (path.Text.Length == 0) {
+            _diags.Error(path.Pos, "an import path cannot be empty");
+            return;
+        }
+        _imports.Add(new ImportDecl(start, path.Text, alias));
     }
 
     private void ParseOneDeclaration(ProgramNode program, SourcePos start) {
@@ -284,6 +356,10 @@ public sealed class Parser {
                 }
                 var form = Advance();
                 program.Decls.Add(new TopLevelComptime(new ComptimeExpr(start, form.Text)));
+            } else if (Check(TokenKind.Package)) {
+                Fail(Current.Pos, "'package' must be the first declaration in a file");
+            } else if (Check(TokenKind.Import)) {
+                Fail(Current.Pos, "'import' must come before the other declarations");
             } else {
                 Fail(Current.Pos, $"expected 'class', 'func', 'var' or 'const', found {Describe(Current)}");
             }
