@@ -1,0 +1,34 @@
+// error recovery: a duplicate declaration is one error. The program below it is still analyzed,
+// so nothing downstream turns into a phantom error — and the repeated bodies are checked too.
+
+public class Box {
+    public x int64
+}
+
+// the second Box is the error; its 'y' still joins the class the first one created
+public class Box {
+    public y int64
+}
+
+public func (b Box) Sum() int64 {
+    return b.x + b.y
+}
+
+const Limit = 10
+const Limit = 20
+
+func helper() int64 {
+    return Limit
+}
+
+// the second helper keeps its own body, which is a real body: this bug is still reported
+func helper() int64 {
+    var z int64 = "not a number"
+    return z
+}
+
+public func main() {
+    b := Box{x: 1, y: 2}
+    println(b.Sum())
+    println(helper())
+}

@@ -117,6 +117,25 @@ $editedText = ($fixtureText + "`npublic func added() int64 {`n    return 7`n}`n"
 $session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"' + $fixtureVsUri + '","version":2},"contentChanges":[{"text":"' + $editedText + '"}]}}')
 $session += Frame ('{"jsonrpc":"2.0","id":41,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":21,"character":13}}}')
 
+# ---- a file full of duplicate declarations: the repeats are errors, the analysis goes on
+$dupDir = Join-Path $fixtureDir 'duplicates'
+$dupFile = Join-Path $dupDir 'main.knot'
+$dupUri = 'file:///' + ((Resolve-Path $dupFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $dupFile).Path.Substring(2).Replace('\', '/'))
+# published diagnostics arrive with the server's own URI form, not the VS Code one above
+$dupServerUri = ([System.Uri](Resolve-Path $dupFile).Path).AbsoluteUri
+$dupText = ([System.IO.File]::ReadAllText($dupFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $dupUri + '","languageId":"knot","version":1,"text":"' + $dupText + '"}}}')
+# line 23: "    var z int64 = Limit" inside the SECOND helper: its body is still checked
+$session += Frame ('{"jsonrpc":"2.0","id":50,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $dupUri + '"},"position":{"line":23,"character":8}}}')
+# line 12: "    return b.x + b.y" -> the 'y' of the second class Box
+$session += Frame ('{"jsonrpc":"2.0","id":51,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $dupUri + '"},"position":{"line":12,"character":19}}}')
+# line 30: println(helper()) -> the first helper, the one the program can name
+$session += Frame ('{"jsonrpc":"2.0","id":52,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $dupUri + '"},"position":{"line":30,"character":13}}}')
+# line 23: the 'Limit' of the second const, read from inside the duplicate body
+$session += Frame ('{"jsonrpc":"2.0","id":53,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $dupUri + '"},"position":{"line":23,"character":18}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":54,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $dupUri + '"}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":55,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"' + $dupUri + '"}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -366,6 +385,54 @@ $missingDiag = $fixmeDiagnostics | Where-Object { $_.message -like '*undefined*'
 Check (($missingDiag.range.end.character - $missingDiag.range.start.character) -eq 'colours'.Length) "an undefined package underlines the whole name"
 
 $shutdown = $messages | Where-Object { $_.id -eq 14 } | Select-Object -First 1
+Check ($null -ne $shutdown) "shutdown answered"
+
+# ---- duplicate declarations: three errors, and every editor feature still works below them
+$dupPublished = $published | Where-Object { $_.params.uri -eq $dupServerUri -and @($_.params.diagnostics).Count -gt 0 } | Select-Object -Last 1
+$dupDiagnostics = @($dupPublished.params.diagnostics)
+Check ($dupDiagnostics.Count -eq 3) "a file with three duplicates reports exactly three errors (no cascade)"
+Check (@($dupDiagnostics | Where-Object { $_.message -like "*class 'Box'*already declared*" }).Count -eq 1) "the repeated class is reported"
+Check (@($dupDiagnostics | Where-Object { $_.message -like "*'Limit'*already declared*" }).Count -eq 1) "the repeated constant is reported"
+Check (@($dupDiagnostics | Where-Object { $_.message -like "*function 'helper'*already declared*" }).Count -eq 1) "the repeated function is reported"
+$dupClassDiag = $dupDiagnostics | Where-Object { $_.message -like "*class 'Box'*" } | Select-Object -First 1
+Check (($dupClassDiag.range.end.character - $dupClassDiag.range.start.character) -eq 'Box'.Length) "the repeated class underlines only its name"
+$dupFuncDiag = $dupDiagnostics | Where-Object { $_.message -like "*'function 'helper'*" -or $_.message -like "*function 'helper'*" } | Select-Object -First 1
+Check (($dupFuncDiag.range.end.character - $dupFuncDiag.range.start.character) -eq 'helper'.Length) "the repeated function underlines only its name"
+
+$dupHover = $messages | Where-Object { $_.id -eq 50 } | Select-Object -First 1
+Check ($null -ne $dupHover.result) "hover works inside the body of a duplicate function"
+Check ($dupHover.result.contents.value -like '*z : int64*') "the duplicate body keeps the type of its local"
+
+$dupMember = $messages | Where-Object { $_.id -eq 51 } | Select-Object -First 1
+Check ($null -ne $dupMember.result) "a member of the duplicate class is not a phantom error"
+Check ($dupMember.result.range.start.line -eq 8) "the member jumps to the property of the second class"
+
+$dupCall = $messages | Where-Object { $_.id -eq 52 } | Select-Object -First 1
+Check ($dupCall.result.range.start.line -eq 18) "a call to a duplicated function goes to the first declaration"
+
+$dupGlobal = $messages | Where-Object { $_.id -eq 53 } | Select-Object -First 1
+Check ($dupGlobal.result.range.start.line -eq 15) "a duplicated constant inside a duplicate body resolves to the first one"
+
+$dupSymbols = @(($messages | Where-Object { $_.id -eq 54 } | Select-Object -First 1).result)
+$dupSymbolNames = @($dupSymbols | ForEach-Object { $_.name })
+Check (@($dupSymbolNames | Where-Object { $_ -eq 'Box' }).Count -eq 2) "the outline lists both classes"
+Check (@($dupSymbolNames | Where-Object { $_ -eq 'helper' }).Count -eq 2) "the outline lists both functions"
+
+$dupTokenResponse = $messages | Where-Object { $_.id -eq 55 } | Select-Object -First 1
+$dupTokenData = @($dupTokenResponse.result.data)
+$dupTokens = @()
+$dupLine = 0
+$dupChar = 0
+for ($i = 0; $i -lt $dupTokenData.Count; $i += 5) {
+    $deltaLine = $dupTokenData[$i]
+    $deltaChar = $dupTokenData[$i + 1]
+    if ($deltaLine -gt 0) { $dupLine += $deltaLine; $dupChar = $deltaChar } else { $dupChar += $deltaChar }
+    $dupTokens += [pscustomobject]@{
+        Line = $dupLine; Char = $dupChar; Length = $dupTokenData[$i + 2]
+        Type = $dupTokenData[$i + 3]; Modifiers = $dupTokenData[$i + 4]
+    }
+}
+Check (@($dupTokens | Where-Object { $_.Line -eq 23 -and $_.Char -eq 8 -and $_.Type -eq 5 }).Count -eq 1) "semanticTokens colours the local of a duplicate body"
 Check ($null -ne $shutdown) "shutdown answered"
 
 Write-Host ""

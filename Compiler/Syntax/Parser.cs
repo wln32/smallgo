@@ -443,9 +443,10 @@ public sealed class Parser {
             Fail(start, "'index' needs at least one index parameter, e.g. index(i int64) int64");
         }
         var valueType = ParseTypeRef("for the value the indexer reads");
-        if (decl.Indexer != null) {
-            Fail(start, $"class '{decl.Name}' already has an indexer");
-        }
+        // a second indexer is an error, but the class is still the class it was: report it and
+        // read the rest of the declaration so nothing below it loses its parse
+        bool duplicate = decl.Indexer != null;
+        if (duplicate) _diags.Error(start, $"class '{decl.Name}' already has an indexer");
 
         var indexer = new IndexerDecl(start, valueType, isPublic) { NamePos = namePos };
         indexer.Params.AddRange(parameters);
@@ -454,7 +455,7 @@ public sealed class Parser {
         indexer.Getter = getter;
         indexer.HasSetter = hasSetter;
         indexer.Setter = setter;
-        decl.Indexer = indexer;
+        if (!duplicate) decl.Indexer = indexer;
     }
 
     /// <summary>
@@ -515,25 +516,33 @@ public sealed class Parser {
                 }
                 body = ParseBlock();
             }
+            // the accessors of one declaration are read to the end even when they are wrong: the
+            // first 'get' and the first 'set' are kept, the rest are reported and dropped
             if (generated && !allowAuto) {
-                Fail(accessorPos, $"{what} cannot be automatic: write a '{accessor} {{ … }}' body");
+                _diags.Error(accessorPos, $"{what} cannot be automatic: write a '{accessor} {{ … }}' body");
             }
 
             // an auto accessor and a written one cannot be mixed (same rule as C#)
             if (generated && bodySeen) {
-                Fail(accessorPos, $"{what} mixes ';' and a body: an auto-property cannot have a hand-written accessor");
+                _diags.Error(accessorPos, $"{what} mixes ';' and a body: an auto-property cannot have a hand-written accessor");
             }
             if (!generated && autoSeen) {
-                Fail(accessorPos, $"{what} mixes ';' and a body: an auto-property cannot have a hand-written accessor");
+                _diags.Error(accessorPos, $"{what} mixes ';' and a body: an auto-property cannot have a hand-written accessor");
             }
             if (generated) autoSeen = true; else bodySeen = true;
 
             if (accessor == "get") {
-                if (hasGetter) Fail(accessorPos, $"{what} already has a 'get'");
+                if (hasGetter) {
+                    _diags.Error(accessorPos, $"{what} already has a 'get'");
+                    continue;
+                }
                 hasGetter = true;
                 getter = body;
             } else {
-                if (hasSetter) Fail(accessorPos, $"{what} already has a 'set'");
+                if (hasSetter) {
+                    _diags.Error(accessorPos, $"{what} already has a 'set'");
+                    continue;
+                }
                 hasSetter = true;
                 setter = body;
             }
@@ -541,7 +550,11 @@ public sealed class Parser {
         Expect(TokenKind.RBrace, $"'}}' to close {what}");
 
         if (!hasGetter && !hasSetter) {
-            Fail(start, $"{what} needs a 'get' or a 'set' accessor");
+            // an empty block is an error, and the property still gets both accesses so that the
+            // declarations after it keep working (an editor should not go dark over one '{}')
+            _diags.Error(start, $"{what} needs a 'get' or a 'set' accessor");
+            hasGetter = true;
+            hasSetter = true;
         }
         return (hasGetter, getter, hasSetter, setter);
     }

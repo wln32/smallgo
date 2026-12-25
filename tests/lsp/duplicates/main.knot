@@ -1,0 +1,32 @@
+// A file full of duplicate declarations. Every name here is declared twice on purpose: the
+// editor must report the repeats and still answer hover / definition / tokens below them.
+
+public class Box {
+    public x int64
+}
+
+public class Box {
+    public y int64
+}
+
+public func (b Box) Sum() int64 {
+    return b.x + b.y
+}
+
+const Limit = 10
+const Limit = 20
+
+func helper() int64 {
+    return Limit
+}
+
+func helper() int64 {
+    var z int64 = Limit
+    return z + 1
+}
+
+public func main() {
+    b := Box{x: 1, y: 2}
+    println(b.Sum())
+    println(helper())
+}

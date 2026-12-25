@@ -51,6 +51,23 @@ public sealed class Checker {
     /// <summary>Type parameters currently in scope (set while instantiating).</summary>
     private Dictionary<string, TypeRef>? _typeSubstitution;
 
+    /// <summary>
+    /// Functions the program cannot name because another declaration already owns that name, but
+    /// whose bodies are still checked. A duplicate is an error, not a reason for every line below
+    /// it to lose its symbols: editors would otherwise go blank inside the repeated function.
+    /// </summary>
+    private readonly List<FuncInfo> _shadowFunctions = new();
+
+    /// <summary>Globals a duplicate declaration lost the name to, still checked for the same reason.</summary>
+    private readonly List<VarInfo> _shadowGlobals = new();
+
+    /// <summary>
+    /// Which class a <c>class</c> declaration belongs to. Two declarations of the same name share
+    /// one class, so the members of the loser still land somewhere an expression can find them.
+    /// </summary>
+    private readonly Dictionary<ClassDecl, ClassInfo> _classOf =
+        new(ReferenceEqualityComparer.Instance);
+
     /// <summary>Instance bodies still waiting to be checked.</summary>
     private readonly Queue<Action> _pendingInstances = new();
 
@@ -267,7 +284,10 @@ public sealed class Checker {
             return;
         }
         if (cls.ImplOf(trait.Name) is { } existing) {
+            // the trait is taken, but the methods written here are still code: check them
+            // without letting them take a name (or the class would gain two of everything)
             Error(impl.Pos, $"class '{cls.Name}' already implements '{trait.Name}' at {existing.Pos}");
+            foreach (var method in impl.Methods) CheckImplMethodOnly(cls, trait, method);
             return;
         }
 
@@ -277,10 +297,12 @@ public sealed class Checker {
             attempted.Add(method.Name);
             if (!trait.MethodByName.TryGetValue(method.Name, out var signature)) {
                 Error(method.Pos, $"'{method.Name}' is not a method of trait '{trait.Name}'");
+                CheckImplMethodOnly(cls, trait, method);
                 continue;
             }
             if (cls.Methods.ContainsKey(method.Name)) {
                 Error(method.Pos, $"class '{cls.Name}' already has a method named '{method.Name}' at {cls.Methods[method.Name].Pos}");
+                CheckImplMethodOnly(cls, trait, method);
                 continue;
             }
             if (DeclareImplMethod(cls, trait, method, signature) != null) info.Provided.Add(method.Name);
@@ -314,6 +336,28 @@ public sealed class Checker {
             signature.Decl!.NamePos.Line > 0 ? signature.Decl.NamePos : signature.Pos, trait.File,
             signature.Decl.Params, signature.Decl.ReturnType, signature.Decl.Body!, fromTrait: true);
 
+    /// <summary>
+    /// Checks the body of an impl method that cannot take a name on the class: a repeat of a trait
+    /// the class already implements, a method the trait does not have, or one the class declares
+    /// itself. The body is still code someone wrote, so it is type-checked — it just never becomes
+    /// <c>cls.Methods[name]</c>, which stays the method the class really has.
+    /// </summary>
+    private void CheckImplMethodOnly(ClassInfo cls, TraitInfo trait, FuncDecl method) {
+        var receiver = new Param(method.Pos, "this", LocalClassRefFor(cls)) { NamePos = SourcePos.None };
+        var decl = new FuncDecl(method.Pos, method.Name, trait.IsPublic, method.File, receiver,
+            method.Params, method.ReturnType, method.Body ?? new BlockStmt(method.Pos, new List<Stmt>())) {
+            NamePos = method.NamePos,
+        };
+        var info = new FuncInfo(method.Name, trait.IsPublic, decl.File, decl.Pos, decl) {
+            Owner = cls,
+            ReceiverType = SgType.Class(cls.Name),
+        };
+        info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
+        info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
+        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        _shadowFunctions.Add(info);
+    }
+
     private FuncInfo? DeclareImplMethod(ClassInfo cls, TraitInfo trait, TraitMethodInfo signature,
         SourcePos pos, SourcePos namePos, string file, List<Param> parameters, TypeRef? returnType,
         BlockStmt body, bool fromTrait) {
@@ -330,6 +374,14 @@ public sealed class Checker {
         info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
         info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
 
+        // a default keeps the trait method's symbol (its declaration position); an impl method
+        // declares its own
+        if (!fromTrait) {
+            info.Symbol = DeclareSymbol(signature.Name, SymbolKind.Method,
+                namePos.Line > 0 ? namePos : pos, pos,
+                info.ReturnType, trait.IsPublic, cls.Symbol, decl.End);
+        }
+
         // the signature has to be the trait's, or the promise is not kept
         string got = $"{signature.Name}({string.Join(", ", info.ParamTypes.Select(t => t.Display))}) : {info.ReturnType.Display}";
         bool matches = info.ParamTypes.Length == signature.ParamTypes.Length;
@@ -339,16 +391,12 @@ public sealed class Checker {
         if (!fromTrait && (!matches || !info.ReturnType.SameAs(signature.ReturnType))) {
             Error(pos, $"method '{signature.Name}' of impl {trait.Name} for {cls.Name} does not match the trait: " +
                        $"expected {signature.Signature}, got {got}");
+            // the class does not gain a method with the wrong signature, but the body the author
+            // wrote is still checked
+            _shadowFunctions.Add(info);
             return null;
         }
 
-        // a default keeps the trait method's symbol (its declaration position); an impl method
-        // declares its own
-        if (!fromTrait) {
-            info.Symbol = DeclareSymbol(signature.Name, SymbolKind.Method,
-                namePos.Line > 0 ? namePos : pos, pos,
-                info.ReturnType, trait.IsPublic, cls.Symbol, decl.End);
-        }
         cls.Methods[signature.Name] = info;
         cls.MethodOrder.Add(info);
         _result.Methods.Add(info);
@@ -869,7 +917,12 @@ public sealed class Checker {
                 }
 
                 if (_result.Classes.ContainsKey(name)) {
+                    // the second declaration is an error, but its members still have to be checked:
+                    // they join the class the first declaration created (see the pass below)
                     Error(cls.NamePos, $"class '{cls.Name}' is already declared at {_result.Classes[name].Pos}");
+                    DeclareSymbol(cls.Name, SymbolKind.Class,
+                        cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(name), cls.IsPublic, null, cls.End);
+                    _classOf[cls] = _result.Classes[name];
                     continue;
                 }
                 var info = new ClassInfo(name, cls.IsPublic, cls.File, cls.Pos);
@@ -877,6 +930,7 @@ public sealed class Checker {
                     cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(name), cls.IsPublic, null, cls.End);
                 _result.Classes[name] = info;
                 _result.ClassOrder.Add(info);
+                _classOf[cls] = info;
             }
         }
 
@@ -885,11 +939,13 @@ public sealed class Checker {
             _currentPackage = file.Package;
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ClassDecl cls) continue;
-                string name = Qualified(cls.Name, cls.File);
-                if (!_result.Classes.TryGetValue(name, out var info)) continue;
-                if (info.Pos.File != cls.Pos.File || info.Pos.Offset != cls.Pos.Offset) continue;
+                // a repeated class name maps to the class its first declaration created: the
+                // members of the second one are analyzed as if they were written in the first
+                if (!_classOf.TryGetValue(cls, out var info)) continue;
 
-                int slot = 0;
+                // a second declaration of the same class name continues the slot numbering of the
+                // first one, so merging its members cannot make two properties share a slot
+                int slot = info.Fields.Count;
                 foreach (var property in cls.Properties) {
                     var type = ResolveType(property.Type);
                     if (info.PropertyByName.ContainsKey(property.Name)) {
@@ -1126,13 +1182,15 @@ public sealed class Checker {
 
                 if (fn.Receiver == null) {
                     string functionName = Qualified(fn.Name, fn.File);
+                    // a duplicate keeps its name out of the program, but the declaration and its
+                    // body are still analyzed: no blank editor, no error avalanche below it
+                    bool duplicate = false;
                     if (_result.Functions.ContainsKey(functionName)) {
                         Error(fn.NamePos, $"function '{fn.Name}' is already declared at {_result.Functions[functionName].Pos}");
-                        continue;
-                    }
-                    if (_result.Classes.ContainsKey(functionName)) {
+                        duplicate = true;
+                    } else if (_result.Classes.ContainsKey(functionName)) {
                         Error(fn.NamePos, $"'{fn.Name}' is already declared as a class");
-                        continue;
+                        duplicate = true;
                     }
                     info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Function,
                         fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, null, fn.End);
@@ -1140,6 +1198,10 @@ public sealed class Checker {
                         var p = fn.Params[i];
                         info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,
                             p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol, p.Type.End));
+                    }
+                    if (duplicate) {
+                        _shadowFunctions.Add(info);
+                        continue;
                     }
                     _result.Functions[functionName] = info;
                     continue;
@@ -1149,13 +1211,13 @@ public sealed class Checker {
                     Error(fn.Receiver.Pos, $"unknown receiver type '{fn.Receiver.Type}' (methods must be declared on a class)");
                     continue;
                 }
+                bool methodDuplicate = false;
                 if (owner.PropertyByName.ContainsKey(fn.Name)) {
                     Error(fn.NamePos, $"class '{owner.Name}' already has a property named '{fn.Name}'");
-                    continue;
-                }
-                if (owner.Methods.ContainsKey(fn.Name)) {
+                    methodDuplicate = true;
+                } else if (owner.Methods.ContainsKey(fn.Name)) {
                     Error(fn.NamePos, $"class '{owner.Name}' already has a method named '{fn.Name}' at {owner.Methods[fn.Name].Pos}");
-                    continue;
+                    methodDuplicate = true;
                 }
                 if (seen.Contains(fn.Receiver.Name)) {
                     Error(fn.Receiver.Pos, $"receiver '{fn.Receiver.Name}' collides with a parameter name");
@@ -1172,6 +1234,11 @@ public sealed class Checker {
                     info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,
                         p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, info.ParamTypes[i], false, info.Symbol, p.Type.End));
                 }
+                if (methodDuplicate) {
+                    // the class keeps its first method, the second one is only checked
+                    _shadowFunctions.Add(info);
+                    continue;
+                }
                 owner.Methods[fn.Name] = info;
                 owner.MethodOrder.Add(info);
                 _result.Methods.Add(info);
@@ -1186,17 +1253,22 @@ public sealed class Checker {
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ValueDecl vd) continue;
                 string globalName = Qualified(vd.Name, vd.File);
+                bool duplicate = false;
                 if (_result.Globals.ContainsKey(globalName)) {
                     Error(vd.NamePos, $"'{vd.Name}' is already declared at {_result.Globals[globalName].Pos}");
-                    continue;
-                }
-                if (_result.Functions.ContainsKey(globalName) || _result.Classes.ContainsKey(globalName)) {
+                    duplicate = true;
+                } else if (_result.Functions.ContainsKey(globalName) || _result.Classes.ContainsKey(globalName)) {
                     Error(vd.NamePos, $"'{vd.Name}' is already declared as a {(vd.IsConst ? "constant" : "variable")} name that collides with another declaration");
-                    continue;
+                    duplicate = true;
                 }
                 var info = new VarInfo(globalName, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
                 info.Symbol = DeclareSymbol(vd.Name, vd.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
                     vd.NamePos.Line > 0 ? vd.NamePos : vd.Pos, vd.Pos, SgType.Error, vd.IsPublic, null, vd.Init?.End ?? vd.Type?.End ?? vd.NamePos);
+                if (duplicate) {
+                    // checked like any other global, just not reachable under that name
+                    _shadowGlobals.Add(info);
+                    continue;
+                }
                 _result.Globals[globalName] = info;
                 _result.GlobalOrder.Add(info);
             }
@@ -1206,41 +1278,47 @@ public sealed class Checker {
     // --------------------------------------------------------- global checking
 
     private void CheckGlobalInitializers() {
-        foreach (var info in _result.GlobalOrder) {
-            _currentFile = info.File;
-            _currentPackage = PackageOf(info.File);
-            _currentClass = null;
-            _currentFunction = null;
-            _scope = new Scope(null);
+        foreach (var info in _result.GlobalOrder) CheckGlobal(info);
+        // a duplicate global is an error, but its initializer is still an expression in this
+        // program: checking it keeps the errors about *it* and not about everything after it
+        foreach (var info in _shadowGlobals) CheckGlobal(info);
+    }
 
-            SgType? declared = null;
-            if (info.DeclaredType != null) declared = ResolveType(info.DeclaredType);
+    private void CheckGlobal(VarInfo info) {
+        _currentFile = info.File;
+        _currentPackage = PackageOf(info.File);
+        _currentClass = null;
+        _currentFunction = null;
+        _scope = new Scope(null);
 
-            if (info.Init != null) {
-                var initType = CheckExpr(info.Init);
-                if (declared != null) {
-                    Pin(info.Init, declared, info.Init.Pos, $"the initializer of '{info.Name}'");
-                    info.Type = declared;
-                } else if (info.IsConst) {
-                    info.Type = initType;
-                } else {
-                    info.Type = Default(info.Init, initType);
-                }
-            } else if (declared != null) {
+        SgType? declared = null;
+        if (info.DeclaredType != null) declared = ResolveType(info.DeclaredType);
+
+        if (info.Init != null) {
+            var initType = CheckExpr(info.Init);
+            if (declared != null) {
+                Pin(info.Init, declared, info.Init.Pos, $"the initializer of '{info.Name}'");
                 info.Type = declared;
+            } else if (info.IsConst) {
+                info.Type = initType;
             } else {
-                Error(info.Pos, $"'{info.Name}' needs a type or an initial value");
-                info.Type = SgType.Error;
+                info.Type = Default(info.Init, initType);
             }
-            info.Checked = true;
-            if (info.Symbol != null) info.Symbol.Type = info.Type;
+        } else if (declared != null) {
+            info.Type = declared;
+        } else {
+            Error(info.Pos, $"'{info.Name}' needs a type or an initial value");
+            info.Type = SgType.Error;
         }
+        info.Checked = true;
+        if (info.Symbol != null) info.Symbol.Type = info.Type;
     }
 
     private void CheckFunctionBodies() {
         // snapshot: instantiation during checking adds new entries to these collections
         foreach (var fn in _result.Functions.Values.ToList()) CheckFunctionBody(fn);
         foreach (var m in _result.Methods.ToList()) CheckFunctionBody(m);
+        foreach (var fn in _shadowFunctions.ToList()) CheckFunctionBody(fn);
     }
 
     private void CheckFunctionBody(FuncInfo fn) {

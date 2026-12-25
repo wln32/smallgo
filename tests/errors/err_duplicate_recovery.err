@@ -1,0 +1,8 @@
+class 'Box' is already declared at
+'Limit' is already declared at
+function 'helper' is already declared at
+cannot use value of type string as int64 in the initializer of 'z'
+!has no property or method 'y'
+!has no property named 'y'
+!undefined: y
+!unknown type 'Box'

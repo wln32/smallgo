@@ -6,6 +6,7 @@
 # cases/<name>.files   optional list of files to pass (paths relative to the repo root)
 # cases/<dir>/<name>.knot  a case in a subdirectory (used for module fixtures with a knot.mod)
 # errors/<name>.knot     must fail and every line of <name>.err must appear in the output
+#                        (a line starting with '!' must NOT appear — error recovery must stay quiet)
 
 param([switch]$Update)
 
@@ -166,13 +167,28 @@ foreach ($case in Get-Cases 'errors') {
         continue
     }
     $missing = @()
+    $unexpected = @()
     foreach ($needle in (Get-Content $errFile | Where-Object { $_.Trim() -ne '' })) {
+        $text = $needle.Trim()
+        # a line starting with '!' must NOT appear: used to pin down error recovery (a duplicate
+        # declaration is one error, not an avalanche of follow-up ones)
+        if ($text.StartsWith('!')) {
+            $banned = $text.Substring(1).Trim()
+            if ($lastStderr.Contains($banned)) { $unexpected += $banned }
+            continue
+        }
         # plain substring match: wildcards would treat '[' ']' in messages as character classes
-        if (-not $lastStderr.Contains($needle.Trim())) { $missing += $needle.Trim() }
+        if (-not $lastStderr.Contains($text)) { $missing += $text }
     }
-    if ($missing.Count -gt 0) {
-        Write-Host "FAIL $($case.Name): missing expected diagnostic(s)" -ForegroundColor Red
-        foreach ($m in $missing) { Write-Host "  expected: $m" }
+    if ($missing.Count -gt 0 -or $unexpected.Count -gt 0) {
+        if ($missing.Count -gt 0) {
+            Write-Host "FAIL $($case.Name): missing expected diagnostic(s)" -ForegroundColor Red
+            foreach ($m in $missing) { Write-Host "  expected: $m" }
+        }
+        if ($unexpected.Count -gt 0) {
+            Write-Host "FAIL $($case.Name): diagnostic(s) that must not appear" -ForegroundColor Red
+            foreach ($m in $unexpected) { Write-Host "  unexpected: $m" }
+        }
         Write-Host "--- actual stderr ---"
         Write-Host $lastStderr
         $fail++

@@ -766,6 +766,18 @@ examples/  tests/cases/  tests/errors/  tests/run-tests.ps1
    ```
 5. **限额**：编译期有步数预算 + 递归深度；运行期有步数预算（默认 5000 万）+ 调用深度（1 万），
    编译不会因为一段死循环 lisp 卡死。
+6. **报错之后继续分析（error recovery）**：重复声明是**一个**错误，不是让后面全线崩塌的理由。
+   被重复的那份声明拿不到名字（`_result.Functions` / `Classes` / `Globals` 里仍然是**第一份**，
+   于是"调用/引用解析到先声明的那一个"），但它**照样被检查**：函数体和全局初始化器进
+   `_shadowFunctions` / `_shadowGlobals` 排着队被检查，所以里面的类型错误仍然会报出来、
+   局部变量的符号/悬停/跳转也都还在；重复的 `class` 则把成员**合并**进第一份建的那个 `ClassInfo`
+   （槽位从第一份的 `info.Fields.Count` 接着编，不会撞车），于是 `b.y`、`Box{x: 1, y: 2}`
+   这些写法不会变成"没有这个属性"的幻影错误。解析层同理：重复的 `index` 声明、重复的
+   `get`/`set`、`;` 和函数体混写——以前会 `Fail` 掉整个 class（连带下面的代码一起没类型），
+   现在只报诊断、保留先写的那个访问器，把声明读完。
+   代价要说清楚：被合并的类在运行期语义上并不"正确"（程序本来就编不过），这么做只是为了
+   **编辑器的可用性**——语义着色、hover、F12 都走同一张符号表，一份声明被丢掉，它那一整片
+   就全变灰了。
 
 ---
 
@@ -777,6 +789,8 @@ tests/cases/<name>.warn        （可选）用例照常跑，但 stderr 必须�
 tests/cases/<目录>/<name>.knot  子目录里的用例：给自己的模块夹具（knot.mod 等）用
 tests/cases/<name>.files     多文件用例：逐行列出要传给 knot 的文件（相对仓库根）
 tests/errors/<name>.knot       必须失败，且 <name>.err 的每一行都要出现在输出里
+                               （以 `!` 开头的一行表示"不许出现"：用来钉死错误恢复，见
+                               err_duplicate_recovery —— 重复声明只报一条，不许连带幻影错误）
 tests/errors/<name>.files    同上，用于多文件错误用例
 tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 ```
