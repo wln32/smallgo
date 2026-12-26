@@ -37,6 +37,8 @@ internal static class Program {
                 return EvalLisp(rest);
             case "build":
                 return BuildC(rest);
+            case "gen":
+                return Generate(rest);
             case "lsp":
                 // the server is a separate executable: this CLI has no LSP loop in it, and
                 // saying so beats a confusing "unknown command"
@@ -361,6 +363,19 @@ internal static class Program {
         }
     }
 
+    /// <summary>
+    /// 'knot gen <seed>' writes one random program to stdout. The differential tester
+    /// (tests/test-differential.ps1) runs each program twice - interpreter and C++ - and compares.
+    /// </summary>
+    private static int Generate(List<string> args) {
+        if (args.Count != 1 || !int.TryParse(args[0], out int seed)) {
+            Console.Error.WriteLine("knot: gen takes one integer seed (knot gen 42)");
+            return 2;
+        }
+        Console.Out.Write(Knot.Fuzz.ProgramGenerator.Generate(seed));
+        return 0;
+    }
+
     private static void PrintUsage() {
         Console.WriteLine("""
             Knot compiler 0.1.0 - a small Go-like language with compile-time lisp evaluation
@@ -376,6 +391,7 @@ internal static class Program {
               knot build  <files...> [-o out] [--gc]
                                                  compile to C++ (needs g++) and build a native exe
               knot lisp   <expr> [--program <files...>]   evaluate a lisp expression
+              knot gen    <seed>                 print a random program (differential testing)
               knot version | help
 
             the language server is a separate program: knot-lsp.exe (LSP on stdin/stdout)

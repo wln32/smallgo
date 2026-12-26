@@ -39,6 +39,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
 .\tests\test-panic.ps1                     # panic：退出码 2，release 不打堆栈 / --debug 打堆栈
 .\tests\test-extern.ps1                    # extern func：C shim 走 --link-arg，类型跨界，解释器拒绝
+.\tests\test-differential.ps1              # 随机程序（knot gen <seed>）：解释器 vs C++ 后端逐字节比对
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
 dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      2.41 MB
@@ -1479,6 +1480,34 @@ stdout 必须和同一个 `.out` 逐字节相等：当前 40/40（`.mode` 的 du
 `tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
 **峰值工作集要小一个数量级以上**（本机 256.6 MiB → 5.2 MiB，49×）。工具链上没有 bdwgc 时脚本直接
 跳过（退出码 0），不会误报失败。
+
+### 差分测试：解释器 vs C++ 后端
+
+`tests/test-differential.ps1` 不需要人想用例。它按种子生成随机程序（`knot gen <seed>`），把**同一个
+程序**分别走解释器和 C++ 后端，然后比对三件东西：
+
+- stdout **逐字节**；
+- 退出码（0 / 1 运行错误 / 2 panic）；
+- stderr 的第一条消息，**含 `文件:行:列`**（两边的路径写法不同，只比路径之后的部分）。
+
+生成器是**类型导向**的：它带着一张"当前作用域里有哪些变量、各是什么类型"的表，只写上下文要的那个
+类型的表达式，所以绝大多数种子产出的程序能编译（80/80）。编不过的种子被计数后跳过——那不是 bug。
+两边结果不一致才是：那是其中一边有 bug，脚本会把程序、它生成的 C++ 和复现命令都留在工作目录里。
+
+覆盖的形状：标量算术（含 `int64` 溢出、`int32` 环绕、`float64` 打印）、字符串（含多字节 UTF-8）、
+`List`/`Map`（字面量、下标读写、`append`、`has`、排序迭代）、`for` 三段式与 `for range`（List /
+Map / string / 计数 / `int32` 计数）、闭包（捕获局部、闭包调用）、`class`/字段/方法、`trait` + `is`、
+泛型（含带函数类型参数的泛型与泛型体里的闭包）、`panic`。
+
+```powershell
+.\tests\test-differential.ps1                    # 40 个种子（1..40）
+.\tests\test-differential.ps1 -Seeds 200         # 跑更多
+.\tests\test-differential.ps1 -Start 500 -Seeds 100 -Verbose
+```
+
+它第一次跑起来就抓到一个真的不一致：Windows 上原生 exe 的 stdout 是文本模式，`\n` 被翻译成 `\r\n`，
+解释器写的是 `\n`。现在运行时在 `main` 开头把 stdout 切成二进制模式（Go 在 Windows 上也不翻译），
+两边逐字节相同。
 
 ---
 
