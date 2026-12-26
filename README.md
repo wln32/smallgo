@@ -39,7 +39,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
-dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      2.37 MB
+dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      2.41 MB
 dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true   # -> knot-lsp.exe  2.61 MB
 ```
 
@@ -88,7 +88,7 @@ System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就
 | 构建 | 体积 | 依赖 | `knot version` | `knot check traits.knot` |
 |---|---|---|---|---|
 | `dotnet build`（Debug，框架依赖） | 529 KB / 5 个文件 | 需要 .NET 10 运行时 | 76 ms | 226 ms |
-| `knot.exe` 原生 + `KnotNative` | **2.37 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
+| `knot.exe` 原生 + `KnotNative` | **2.41 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
 | `knot-lsp.exe` 原生 + `KnotNative` | **2.61 MB** / 1 个文件 | 无 | — | 首次编译 **1 ms** |
 | 参照：hello world 的 NativeAOT exe | 0.75 MB | 无 | — | — |
 
@@ -100,7 +100,7 @@ System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就
 `.\tests\size-report.ps1` 解析 ILC 的 `--map` 输出（`obj\...\native\*.map.xml`，每个节点带长度），
 按来源汇总——这是唯一能诚实回答"这 1.9 MB 是什么"的办法（`--mstat` 是二进制 blob，符号名混在
 里面，没法按节点拆）。下表是拆出 LSP、去掉 Regex 那一版量的（1.90 MB / 2.57 MB）；之后加的
-trait 动态分派、函数值和闭包把 `knot.exe` 推到 2.37 MB，比例没变：
+trait 动态分派、函数值和闭包把 `knot.exe` 推到 2.41 MB，比例没变：
 
 | | `knot.exe` 1.90 MB | `knot-lsp.exe` 2.57 MB |
 |---|---|---|
