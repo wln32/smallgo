@@ -251,6 +251,9 @@ $session += Frame ('{"jsonrpc":"2.0","id":102,"method":"textDocument/hover","par
 $session += Frame ('{"jsonrpc":"2.0","id":103,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":8,"character":17}}}')
 # line 9 (0-based 8): println(list.Range(0, 2)) - a plain function, hovered for its parameters
 $session += Frame ('{"jsonrpc":"2.0","id":104,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":8,"character":20}}}')
+# go to definition of a container method: the jump lands in the copy written out for the editor,
+# which the second session below opens
+$session += Frame ('{"jsonrpc":"2.0","id":105,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":6,"character":17}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -712,6 +715,85 @@ Check ($cmPackage -notcontains 'Contains') "container method: 'list.' does not o
 $cmFunction = ($messages | Where-Object { $_.id -eq 104 } | Select-Object -First 1).result.contents.value
 Check ($cmFunction.Contains('Range : func(from int64, to int64) List[int64]')) "a plain function: hover shows its parameters, not just what it returns"
 
+# ------------------------------------------- inside the standard library's own source
+# Jumping to a standard library function opens the copy knot-lsp.exe wrote out for the editor
+# (an embedded source is not a file). That copy is not a program of its own: opening it has to keep
+# answering from the program that imported the package. Otherwise the parameters inside the
+# library's method bodies - the thing to hover while reading them - answer nothing at all, which
+# is exactly what a jump from `xs.Contains(2)` into `impl List[T]` used to show.
+$cmDefinition = ($messages | Where-Object { $_.id -eq 105 } | Select-Object -First 1).result
+Check ($null -ne $cmDefinition.uri) "container method: definition answers a location"
+$copyPath = if ($cmDefinition.uri) { ([System.Uri]$cmDefinition.uri).LocalPath } else { '' }
+Check (Test-Path -LiteralPath $copyPath) "container method: the jump lands in a file that exists ($copyPath)"
+
+# the hover target is found in the copy itself, so no assertion depends on a line number
+$copyLines = @(Get-Content -LiteralPath $copyPath)
+$containsLine = -1
+$paramLine = -1
+$paramChar = -1
+$inContains = $false
+for ($i = 0; $i -lt $copyLines.Count; $i++) {
+    if ($copyLines[$i] -like '*public func Contains(*') { $containsLine = $i; $inContains = $true; continue }
+    if ($inContains -and $copyLines[$i] -like '*x == v*') {
+        $paramLine = $i
+        $paramChar = $copyLines[$i].LastIndexOf('v')
+        break
+    }
+}
+Check ($containsLine -ge 0 -and $paramLine -gt $containsLine -and $paramChar -ge 0) "the standard library copy holds the body these assertions read"
+
+$copyUri = $cmDefinition.uri
+$copyText = ([System.IO.File]::ReadAllText($copyPath)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+
+$inside = @()
+$inside += Frame ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"' + $fixtureRoot + '","capabilities":{}}}')
+$inside += Frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+$inside += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $methodUri + '","languageId":"knot","version":1,"text":"' + $methodText + '"}}}')
+# the editor opens the copy after the file that imported the package: that order must not matter
+$inside += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $copyUri + '","languageId":"knot","version":1,"text":"' + $copyText + '"}}}')
+# hover the 'v' of 'if x == v {' inside Contains
+$inside += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $copyUri + '"},"position":{"line":' + $paramLine + ',"character":' + $paramChar + '}}}')
+# its declaration is the parameter of the method a few lines above
+$inside += Frame ('{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $copyUri + '"},"position":{"line":' + $paramLine + ',"character":' + $paramChar + '}}}')
+# the outline of the library itself: impl List[T] and everything in it
+$inside += Frame ('{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $copyUri + '"}}}')
+# and a request on the importing file must still be answered by the same program
+$inside += Frame ('{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":6,"character":17}}}')
+$inside += Frame '{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}'
+$inside += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+
+$in2 = Join-Path $temp 'knot-lsp-in2.txt'
+$out2 = Join-Path $temp 'knot-lsp-out2.txt'
+$err2 = Join-Path $temp 'knot-lsp-err2.txt'
+[System.IO.File]::WriteAllBytes($in2, [System.Text.Encoding]::UTF8.GetBytes(($inside -join '')))
+$proc2 = Start-Process -FilePath $exe -WorkingDirectory $repo -NoNewWindow -PassThru `
+    -RedirectStandardInput $in2 -RedirectStandardOutput $out2 -RedirectStandardError $err2
+if (-not $proc2.WaitForExit(20000)) { $proc2.Kill(); Write-Host "FAIL the second session did not exit" -ForegroundColor Red; exit 1 }
+$messages2 = @(Read-Messages ([System.IO.File]::ReadAllText($out2)))
+$stderr2 = [System.IO.File]::ReadAllText($err2)
+
+$paramHover = ($messages2 | Where-Object { $_.id -eq 2 } | Select-Object -First 1).result
+Check ($null -ne $paramHover) "standard library source: hover inside a method body answers"
+if ($paramHover) {
+    $paramText = $paramHover.contents.value
+    Check ($paramText.Contains('v : ')) "standard library source: hovering a parameter shows its type"
+    Check ($paramText -like '*parameter in Contains*') "standard library source: the hover says which method the parameter belongs to"
+    Check ($paramText -notlike '*<error>*') "standard library source: the parameter's type is resolved, not an error"
+}
+$paramDefinition = ($messages2 | Where-Object { $_.id -eq 3 } | Select-Object -First 1).result
+Check ($null -ne $paramDefinition.uri) "standard library source: definition on a parameter answers a location"
+Check ($paramDefinition.range.start.line -eq $containsLine) "standard library source: the jump lands on the parameter of the method"
+$copySymbols = @(($messages2 | Where-Object { $_.id -eq 4 } | Select-Object -First 1).result)
+$copyOutline = @($copySymbols | ForEach-Object { $_.name })
+Check ($copyOutline -contains 'Contains') "standard library source: the outline of the library file lists its methods"
+# the parameter of the method is a child of it, and its range stays inside the file
+$containsSymbol = $copySymbols | Where-Object { $_.name -eq 'Contains' } | Select-Object -First 1
+$vSymbol = @($containsSymbol.children) | Where-Object { $_.name -eq 'v' } | Select-Object -First 1
+Check ($null -ne $vSymbol) "standard library source: the parameter is part of the method's outline entry"
+Check ($vSymbol.range.start.line -le $vSymbol.range.end.line) "standard library source: the parameter's range is a real span, not one that ends before it starts"
+$stillHover = ($messages2 | Where-Object { $_.id -eq 5 } | Select-Object -First 1).result.contents.value
+Check ($stillHover.Contains('Contains : func[T](v T) bool')) "standard library source: the program that imported the package is still the one being answered"
+Check ($stderr2 -like '*keeping the current program*') "standard library source: the server says why it did not switch programs"
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
     Write-Host "--- server stderr ---"

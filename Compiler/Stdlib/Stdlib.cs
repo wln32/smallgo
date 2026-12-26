@@ -50,6 +50,45 @@ public static class Stdlib {
         return written != null && written.TryGetValue(displayPath, out string? path) ? path : null;
     }
 
+    /// <summary>
+    /// The display path ('std/list/list.knot') of one of the files written out for the editor, or
+    /// null when the path is not one of them. The editor can only open files, so a jump into the
+    /// standard library lands on that copy; the language server needs to recognise it, both to
+    /// answer questions asked inside it and to keep it out of the program being compiled - the
+    /// copy is a convenience for the editor, not a source file of anybody's module.
+    /// </summary>
+    public static string? DisplayPathOf(string path) {
+        if (path.Length == 0) return null;
+        string full;
+        try {
+            full = Path.GetFullPath(path);
+        } catch (Exception) {
+            return null;
+        }
+        return ByDiskPath() is { } map && map.TryGetValue(full, out string? display) ? display : null;
+    }
+
+    private static Dictionary<string, string>? _byDiskPath;
+
+    /// <summary>Written copy's full path → display path, built once per process.</summary>
+    private static Dictionary<string, string>? ByDiskPath() {
+        lock (OnDiskLock) {
+            if (_byDiskPath != null) return _byDiskPath;
+            var written = OnDisk();
+            if (written == null) return null;
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in written) {
+                try {
+                    map[Path.GetFullPath(entry.Value)] = entry.Key;
+                } catch (Exception) {
+                    // an unwritable temp directory is already handled by OnDisk
+                }
+            }
+            _byDiskPath = map;
+            return map;
+        }
+    }
+
     private static Dictionary<string, string>? _onDisk;
     private static readonly object OnDiskLock = new();
 

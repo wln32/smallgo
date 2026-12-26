@@ -222,6 +222,15 @@ public sealed class LspServer {
 
         _documents.Open(path, text ?? "");
         Log($"didOpen {path}");
+        // a standard library copy the editor was pointed at is not a program of its own: the
+        // package is already compiled into whichever program imported it, and switching to the
+        // copy would compile that one file alone - which is how hovering a parameter inside it
+        // used to answer nothing
+        string? stdPackage = Knot.Stdlib.Stdlib.DisplayPathOf(path);
+        if (stdPackage != null) {
+            Log($"{path} is the standard library package {stdPackage}: keeping the current program");
+            return;
+        }
         _activePath = path;
         Recompile();
     }
@@ -236,6 +245,12 @@ public sealed class LspServer {
         // textDocumentSync = 1 (full): the last change carries the whole buffer
         string text = LspJson.Str(changes[changes.Count - 1], "text") ?? "";
         _documents.Change(path, text);
+        if (Knot.Stdlib.Stdlib.DisplayPathOf(path) != null) {
+            // the compiled copy is the one embedded in this executable: an edit to the file the
+            // editor opened changes nothing, and must not take the program down with it
+            Log($"{path} is a written-out standard library copy: the edit is ignored");
+            return;
+        }
         _activePath = path;
         // typing is debounced (see Run): compile after a short quiet period, or immediately when a
         // request needs the result
@@ -307,7 +322,7 @@ public sealed class LspServer {
         foreach (var diagnostic in compilation.Diagnostics.Sorted()) {
             // a diagnostic without a position (an import that cannot be resolved, a broken
             // knot.mod) is shown on the document the user is working on
-            string file = diagnostic.Pos.Line <= 0 && _activePath != null ? _activePath : AbsolutePath(diagnostic.Pos.File);
+            string file = diagnostic.Pos.Line <= 0 && _activePath != null ? _activePath : EditorPath(diagnostic.Pos.File);
             if (!byFile.TryGetValue(file, out var list)) {
                 list = new List<Diagnostic>();
                 byFile[file] = list;
@@ -352,13 +367,25 @@ public sealed class LspServer {
     }
 
     /// <summary>
-    /// The URI of a file a feature points at. A standard library file has no path of its own - it
-    /// is embedded in this executable - so it is answered with the copy the compiler wrote out for
-    /// the editor (see <see cref="Knot.Stdlib.Stdlib.PathOnDisk"/>); everything else is the file
-    /// the compilation read.
+    /// The path the editor knows a compiled file by. A standard library file has no path of its own
+    /// - it is embedded in this executable - so the editor was pointed at the copy the compiler
+    /// wrote out for it (see <see cref="Knot.Stdlib.Stdlib.PathOnDisk"/>); everything else is the
+    /// file the compilation read. Requests arrive with these paths, so every lookup that goes from
+    /// a document to a compiled file has to go through here.
     /// </summary>
-    private string UriFor(string file) =>
-        LspJson.ToUri(Knot.Stdlib.Stdlib.PathOnDisk(file) ?? AbsolutePath(file));
+    private string EditorPath(string file) =>
+        Knot.Stdlib.Stdlib.PathOnDisk(file) ?? AbsolutePath(file);
+
+    /// <summary>The URI of a file a feature points at: see <see cref="EditorPath"/>.</summary>
+    private string UriFor(string file) => LspJson.ToUri(EditorPath(file));
+
+    /// <summary>
+    /// Two paths that name the same file. Clients spell the drive letter their own way (VS Code
+    /// sends <c>file:///c%3A/...</c>, Path APIs produce <c>C:\...</c>), and a file's path is only
+    /// ever compared with another, so the platform's own rules for ignoring case decide.
+    /// </summary>
+    private static bool SamePath(string a, string b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private void Publish(string path, JsonArray items) {
         _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
@@ -460,6 +487,9 @@ public sealed class LspServer {
         FlushPending();                                    // a pending edit is compiled first
         if (path == null) return false;
         if (InProgram(path)) return true;
+        // a written-out standard library copy is never a program root: it answers from the program
+        // that imported it, and when nothing did, there is nothing to compile for it
+        if (Knot.Stdlib.Stdlib.DisplayPathOf(path) != null) return false;
         if (!_documents.IsOpen(path)) return false;        // not a buffer: nothing we can compile for
         if (_activePath == path) return false;             // already tried this one
         _activePath = path;
@@ -469,7 +499,7 @@ public sealed class LspServer {
     }
 
     private bool InProgram(string path) =>
-        _compilation != null && _compilation.Parsed.Any(f => AbsolutePath(f.Path) == path);
+        _compilation != null && _compilation.Parsed.Any(f => SamePath(EditorPath(f.Path), path));
 
     /// <summary>Resolves a request's (path, position) into a source position of the current compile.</summary>
     private (string? Path, SourcePos Pos) ResolvePosition(JsonNode? parameters) {
@@ -484,12 +514,12 @@ public sealed class LspServer {
 
         // use the text that was actually compiled: it may be an open buffer, not the file on disk
         EnsureCompiled(path);
-        var parsed = _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        var parsed = _compilation?.Parsed.FirstOrDefault(f => SamePath(EditorPath(f.Path), path));
         if (parsed == null) {
             Log($"{path} is not part of the current program ({_compilation?.Parsed.Count ?? 0} file(s))");
             return (path, SourcePos.None);
         }
-        return (path, new LineIndex(parsed.Source).ToSourcePos(path, line, character));
+        return (path, new LineIndex(parsed.Source).ToSourcePos(parsed.Path, line, character));
     }
 
     private void HandleHover(JsonNode? id, JsonNode? parameters) {
@@ -617,13 +647,13 @@ public sealed class LspServer {
 
     private void HandleCompletion(JsonNode? id, JsonNode? parameters) {
         var (path, pos) = ResolvePosition(parameters);
-        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path);
+        var parsed = path == null ? null : _compilation?.Parsed.FirstOrDefault(f => SamePath(EditorPath(f.Path), path));
         if (path == null || parsed == null || _compilation == null) {
             _connection.Respond(id, new JsonObject { ["isIncomplete"] = false, ["items"] = new JsonArray() });
             return;
         }
 
-        var items = CompletionProvider.Build(_compilation, AbsolutePath(parsed.Path), parsed.Source, pos.Offset);
+        var items = CompletionProvider.Build(_compilation, parsed.Path, parsed.Source, pos.Offset);
         _connection.Respond(id, new JsonObject {
             ["isIncomplete"] = false,
             ["items"] = items,
@@ -721,7 +751,7 @@ public sealed class LspServer {
         string? path = uri == null ? null : LspJson.ToPath(uri);
         if (path == null) return (null, null);
         EnsureCompiled(path);
-        return (path, _compilation?.Parsed.FirstOrDefault(f => AbsolutePath(f.Path) == path));
+        return (path, _compilation?.Parsed.FirstOrDefault(f => SamePath(EditorPath(f.Path), path)));
     }
 
     private void HandleFoldingRange(JsonNode? id, JsonNode? parameters) {
@@ -755,9 +785,9 @@ public sealed class LspServer {
         var start = LspJson.Obj(LspJson.Obj(parameters, "range"), "start");
         int line = LspJson.Int(start, "line") ?? 0;
         int character = LspJson.Int(start, "character") ?? 0;
-        var pos = new LineIndex(parsed.Source).ToSourcePos(AbsolutePath(parsed.Path), line, character);
+        var pos = new LineIndex(parsed.Source).ToSourcePos(parsed.Path, line, character);
 
-        var actions = CodeActionProvider.Build(_compilation, parsed.Path, parsed.Source, pos, AbsolutePath, ToLspDiagnostic);
+        var actions = CodeActionProvider.Build(_compilation, parsed.Path, parsed.Source, pos, EditorPath, ToLspDiagnostic);
         _connection.Respond(id, actions);
     }
 
@@ -770,7 +800,7 @@ public sealed class LspServer {
 
         // every symbol declared in this file, nested through Owner (class → field/method,
         // callable → parameter/local)
-        var inFile = _compilation.Result.Symbols.Where(s => s.File == path).ToList();
+        var inFile = _compilation.Result.Symbols.Where(s => SamePath(EditorPath(s.File), path)).ToList();
         var included = new HashSet<Symbol>(inFile);
         var children = new Dictionary<Symbol, List<Symbol>>();
         foreach (var symbol in inFile) {
@@ -798,7 +828,11 @@ public sealed class LspServer {
             ["name"] = symbol.Name,
             ["detail"] = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.DisplayType,
             ["kind"] = LspSymbolKind(symbol.Kind),
-            ["range"] = symbol.DeclaredEnd.Line > 0 ? SpanRange(symbol.Scope, symbol.DeclaredEnd) : PositionRange(symbol.Declaration, symbol.Name.Length),
+            // a span that ends before it starts (or in another file) would be an invalid range:
+            // the declaration's own name is the honest answer then
+            ["range"] = symbol.DeclaredEnd.Line > 0 && SamePath(symbol.DeclaredEnd.File, symbol.Scope.File)
+                ? SpanRange(symbol.Scope, symbol.DeclaredEnd)
+                : PositionRange(symbol.Declaration, symbol.Name.Length),
             ["selectionRange"] = PositionRange(symbol.Declaration, symbol.Name.Length),
         };
         if (children.TryGetValue(symbol, out var nested) && nested.Count > 0) {

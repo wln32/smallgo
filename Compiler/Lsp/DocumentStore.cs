@@ -90,6 +90,10 @@ public sealed class DocumentStore {
 
         void Add(string path) {
             string full = Path.GetFullPath(path);
+            // a copy of a standard library package the compiler wrote out for the editor is not a
+            // source file: the real one is embedded in the compiler, and compiling both would
+            // declare the package twice
+            if (Knot.Stdlib.Stdlib.DisplayPathOf(full) != null) return;
             if (seen.Add(full)) paths.Add(full);
         }
 

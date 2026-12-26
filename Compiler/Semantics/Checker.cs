@@ -2235,7 +2235,8 @@ public sealed class Checker {
                 if (!fn.IsSynthetic && receiver.Name != "this") {
                     receiverSymbol = DeclareSymbol(receiver.Name, SymbolKind.Parameter,
                         receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos, receiver.Pos,
-                        fn.ReceiverType ?? KnType.Error, false, _currentCallableSymbol, receiver.Type.End);
+                        fn.ReceiverType ?? KnType.Error, false, _currentCallableSymbol,
+                        TypeEndOf(receiver.Type, receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos));
                 }
                 var receiverType = fn.ReceiverType ?? KnType.Error;
                 _scope.Define(receiver.Name, receiverType, isConst: false, receiverSymbol);
@@ -2247,7 +2248,8 @@ public sealed class Checker {
                 if (parameterSymbol == null && !fn.IsSynthetic && i < fn.Decl.Params.Count) {
                     var p = fn.Decl.Params[i];
                     parameterSymbol = DeclareSymbol(p.Name, SymbolKind.Parameter,
-                        p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, fn.ParamTypes[i], false, _currentCallableSymbol, p.Type.End);
+                        p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, fn.ParamTypes[i], false, _currentCallableSymbol,
+                        TypeEndOf(p.Type, p.NamePos.Line > 0 ? p.NamePos : p.Pos));
                 }
                 _scope.Define(fn.ParamNames[i], fn.ParamTypes[i], isConst: false, parameterSymbol);
             }
@@ -2267,6 +2269,21 @@ public sealed class Checker {
             _currentCallableSymbol = null;
             _currentClass = null;
         }
+    }
+
+    /// <summary>
+    /// Where a parameter's type ends, for the span an editor underlines. A monomorphized copy
+    /// substitutes the type argument that was written at the call site, so the type reference can
+    /// come from another file entirely: that position describes nothing in this declaration, and
+    /// an outline built from it pointed past the end of the parameter (or into another file).
+    /// </summary>
+    private static SourcePos TypeEndOf(TypeRef type, SourcePos parameter) {
+        var end = type.End;
+        if (end.Line <= 0 || !string.Equals(end.File, parameter.File, StringComparison.OrdinalIgnoreCase) ||
+            end.Offset <= parameter.Offset) {
+            return SourcePos.None;
+        }
+        return end;
     }
 
     private static bool DefinitelyReturns(Stmt? s) {
