@@ -14,6 +14,27 @@ public sealed class Checker {
     private readonly List<ParsedFile> _files;
 
     private Scope _scope = new Scope(null);
+
+    /// <summary>
+    /// The slot the next local declared in the function being checked will get, and which function
+    /// body that is: every function body - a function, a method, a literal - is a frame of its own,
+    /// so the counter starts again when one opens, and the depth tells a capture from a use of the
+    /// function's own variable.
+    /// </summary>
+    private int _nextSlot;
+    private int _functionDepth;
+    private readonly List<LocalInfo> _frameLocals = new();
+
+    /// <summary>
+    /// Declares a local in the current scope and gives it the next frame slot. The slot is what the
+    /// interpreter will index its frame array with, so every declaration the checker sees - a
+    /// variable, a parameter, a loop variable, the receiver - has to go through here.
+    /// </summary>
+    private LocalInfo DeclareLocal(KnType type, bool isConst, Symbol? symbol, int reuseSlot = -2) {
+        var info = new LocalInfo(type, isConst, symbol, reuseSlot == -2 ? _nextSlot++ : reuseSlot, _functionDepth);
+        if (reuseSlot == -2) _frameLocals.Add(info);
+        return info;
+    }
     private ClassInfo? _currentClass;
     private FuncInfo? _currentFunction;
 
@@ -1085,10 +1106,23 @@ public sealed class Checker {
         public readonly bool IsConst;
         public readonly Symbol? Symbol;
 
-        public LocalInfo(KnType type, bool isConst, Symbol? symbol) {
+        /// <summary>The frame slot this variable lives in - see the Slot field on the declarations.</summary>
+        public readonly int Slot;
+
+        /// <summary>How many function bodies were open when it was declared: a name read from a
+        /// deeper one is a capture, and the difference is the number of frames to hop.</summary>
+        public readonly int Depth;
+
+        /// <summary>True once a nested function literal refers to it: it then lives in a cell, so
+        /// that the closure and the function that made it share one variable.</summary>
+        public bool Captured;
+
+        public LocalInfo(KnType type, bool isConst, Symbol? symbol, int slot, int depth) {
             Type = type;
             IsConst = isConst;
             Symbol = symbol;
+            Slot = slot;
+            Depth = depth;
         }
     }
 
@@ -1107,9 +1141,11 @@ public sealed class Checker {
             return null;
         }
 
-        public bool Define(string name, KnType type, bool isConst, Symbol? symbol = null) {
+        /// <summary>Binds a name to a variable. Two names may share one LocalInfo: 'this' and the
+        /// name a method gave its receiver are one variable, so they are one slot.</summary>
+        public bool Define(string name, LocalInfo info) {
             if (_vars.ContainsKey(name)) return false;
-            _vars[name] = new LocalInfo(type, isConst, symbol);
+            _vars[name] = info;
             return true;
         }
     }
@@ -2166,6 +2202,14 @@ public sealed class Checker {
         _currentFunction = fn;
         _loopDepth = 0;
         _scope = new Scope(null);
+        // a function body is a frame: its locals are numbered from the start, and anything a
+        // literal inside it refers to is one frame out
+        int savedSlots = _nextSlot;
+        var savedLocals = new List<LocalInfo>(_frameLocals);
+        _nextSlot = 0;
+        _frameLocals.Clear();
+        _functionDepth++;
+        fn.ParamSlots = new int[fn.ParamNames.Length];
         // a synthetic accessor has no name of its own: what it does is owned by the property
         _currentCallableSymbol = fn.IsSynthetic
             ? fn.Owner?.Symbol
@@ -2192,9 +2236,12 @@ public sealed class Checker {
                         fn.ReceiverType ?? KnType.Error, false, _currentCallableSymbol, receiver.Type.End);
                 }
                 var receiverType = fn.ReceiverType ?? KnType.Error;
-                _scope.Define(receiver.Name, receiverType, isConst: false, receiverSymbol);
-                // 'this' always names the receiver inside a method, whatever it was called
-                if (receiver.Name != "this") _scope.Define("this", receiverType, isConst: false, receiverSymbol);
+                var receiverLocal = DeclareLocal(receiverType, isConst: false, receiverSymbol);
+                _scope.Define(receiver.Name, receiverLocal);
+                fn.ReceiverSlot = receiverLocal.Slot;
+                // 'this' always names the receiver inside a method, whatever it was called - the
+                // same variable, so the same slot
+                if (receiver.Name != "this") _scope.Define("this", receiverLocal);
             }
             for (int i = 0; i < fn.ParamNames.Length; i++) {
                 Symbol? parameterSymbol = i < fn.ParameterSymbols.Count ? fn.ParameterSymbols[i] : null;
@@ -2203,10 +2250,13 @@ public sealed class Checker {
                     parameterSymbol = DeclareSymbol(p.Name, SymbolKind.Parameter,
                         p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, fn.ParamTypes[i], false, _currentCallableSymbol, p.Type.End);
                 }
-                _scope.Define(fn.ParamNames[i], fn.ParamTypes[i], isConst: false, parameterSymbol);
+                var parameterLocal = DeclareLocal(fn.ParamTypes[i], isConst: false, parameterSymbol);
+                _scope.Define(fn.ParamNames[i], parameterLocal);
+                fn.ParamSlots[i] = parameterLocal.Slot;
             }
 
             CheckStmt(fn.Decl.Body);
+            FinishFrame(fn);
 
             if (fn.ReturnType.Kind != TypeKind.Void && fn.ReturnType.Kind != TypeKind.Error &&
                 !DefinitelyReturns(fn.Decl.Body)) {
@@ -2217,10 +2267,36 @@ public sealed class Checker {
             }
         } finally {
             if (pushed) _diags.PopContext();
+            _functionDepth--;
+            _nextSlot = savedSlots;
+            _frameLocals.Clear();
+            _frameLocals.AddRange(savedLocals);
             _currentFunction = null;
             _currentCallableSymbol = null;
             _currentClass = null;
         }
+    }
+
+    /// <summary>
+    /// Hands the frame to the interpreter: how many slots the body needed, and which of them hold
+    /// a variable a nested literal captured (those live in cells both can share; the rest stay in
+    /// the frame array).
+    /// </summary>
+    private void FinishFrame(FuncInfo fn) {
+        fn.SlotCount = _nextSlot;
+        bool any = false;
+        foreach (var local in _frameLocals) {
+            if (local.Captured) { any = true; break; }
+        }
+        if (!any) {
+            fn.CellSlots = null;
+            return;
+        }
+        var cells = new bool[_nextSlot];
+        foreach (var local in _frameLocals) {
+            if (local.Slot >= 0 && local.Slot < cells.Length) cells[local.Slot] = local.Captured;
+        }
+        fn.CellSlots = cells;
     }
 
     private static bool DefinitelyReturns(Stmt? s) {
@@ -2268,9 +2344,11 @@ public sealed class Checker {
                 var type = declared ?? KnType.Error;
                 var localSymbol = DeclareSymbol(v.Name, v.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
                     v.NamePos.Line > 0 ? v.NamePos : v.Pos, v.Pos, type, false, _currentCallableSymbol, v.Init?.End ?? v.Type?.End ?? v.NamePos);
-                if (!_scope.Define(v.Name, type, v.IsConst, localSymbol)) {
+                var local = DeclareLocal(type, v.IsConst, localSymbol);
+                if (!_scope.Define(v.Name, local)) {
                     Error(v.NamePos.Line > 0 ? v.NamePos : v.Pos, $"'{v.Name}' is already declared in this block");
                 }
+                v.Slot = local.Slot;
                 _result.Types[v] = type;
                 break;
             }
@@ -2280,9 +2358,11 @@ public sealed class Checker {
                 var type = Default(sd.Init, initType);
                 var shortSymbol = DeclareSymbol(sd.Name, SymbolKind.Variable,
                     sd.NamePos.Line > 0 ? sd.NamePos : sd.Pos, sd.Pos, type, false, _currentCallableSymbol, sd.Init.End);
-                if (!_scope.Define(sd.Name, type, isConst: false, shortSymbol)) {
+                var shortLocal = DeclareLocal(type, isConst: false, shortSymbol);
+                if (!_scope.Define(sd.Name, shortLocal)) {
                     Error(sd.Pos, $"'{sd.Name}' is already declared in this block");
                 }
+                sd.Slot = shortLocal.Slot;
                 _result.Types[sd] = type;
                 break;
             }
@@ -2391,16 +2471,20 @@ public sealed class Checker {
                 if (r.KeyName != null && r.KeyName != "_") {
                     var keySymbol = DeclareSymbol(r.KeyName, SymbolKind.Variable, r.KeyPos.Line > 0 ? r.KeyPos : r.Pos,
                         r.Pos, keyType, false, _currentCallableSymbol, r.Subject.End);
-                    if (!_scope.Define(r.KeyName, keyType, isConst: false, keySymbol)) {
+                    var keyLocal = DeclareLocal(keyType, isConst: false, keySymbol);
+                    if (!_scope.Define(r.KeyName, keyLocal)) {
                         Error(r.Pos, $"'{r.KeyName}' is already declared in this block");
                     }
+                    r.KeySlot = keyLocal.Slot;
                 }
                 if (r.ValueName != null && r.ValueName != "_") {
                     var valueSymbol = DeclareSymbol(r.ValueName, SymbolKind.Variable,
                         r.ValuePos.Line > 0 ? r.ValuePos : r.Pos, r.Pos, valueType, false, _currentCallableSymbol, r.Subject.End);
-                    if (!_scope.Define(r.ValueName, valueType, isConst: false, valueSymbol)) {
+                    var valueLocal = DeclareLocal(valueType, isConst: false, valueSymbol);
+                    if (!_scope.Define(r.ValueName, valueLocal)) {
                         Error(r.Pos, $"'{r.ValueName}' is already declared in this block");
                     }
+                    r.ValueSlot = valueLocal.Slot;
                 }
                 _loopDepth++;
                 CheckStmt(r.Body);
@@ -2480,21 +2564,36 @@ public sealed class Checker {
                 for (int i = 0; i < m.Names.Count; i++) {
                     string name = m.Names[i];
                     if (m.IsDefine) {
-                        if (name == "_") continue;
+                        if (name == "_") {
+                            m.Slots.Add(-1);
+                            m.SlotHops.Add(0);
+                            continue;
+                        }
                         var elementPos = i < m.NamePositions.Count ? m.NamePositions[i] : m.Pos;
                         var elementSymbol = DeclareSymbol(name, SymbolKind.Variable, elementPos, m.Pos,
                             elements[i], false, _currentCallableSymbol, m.Value.End);
-                        if (!_scope.Define(name, elements[i], isConst: false, elementSymbol)) {
+                        var elementLocal = DeclareLocal(elements[i], isConst: false, elementSymbol);
+                        m.Slots.Add(elementLocal.Slot);
+                        m.SlotHops.Add(0);
+                        if (!_scope.Define(name, elementLocal)) {
                             Error(m.Pos, $"'{name}' is already declared in this block");
                         }
                     } else {
-                        if (name == "_") continue;
+                        if (name == "_") {
+                            m.Slots.Add(-1);
+                            m.SlotHops.Add(0);
+                            continue;
+                        }
                         var local = _scope.Lookup(name);
                         if (local != null) {
                             if (local.IsConst) Error(m.Pos, $"cannot assign to constant '{name}'");
                             if (!local.Type.SameAs(elements[i])) {
                                 Error(m.Pos, $"cannot use value of type {elements[i].Display} as {local.Type.Display} in this assignment");
                             }
+                            m.Slots.Add(local.Slot);
+                            int hops = _functionDepth - local.Depth;
+                            m.SlotHops.Add(hops);
+                            if (hops > 0) local.Captured = true;
                             continue;
                         }
                         if (_result.Globals.TryGetValue(name, out var g)) {
@@ -2554,6 +2653,11 @@ public sealed class Checker {
                 var local = _scope.Lookup(id.Name);
                 if (local != null) {
                     if (local.IsConst) Error(id.Pos, $"cannot assign to constant '{id.Name}'");
+                    // an assignment target is resolved here, not by CheckIdent: it needs the same
+                    // slot and hops so that the write knows where the variable is
+                    id.Slot = local.Slot;
+                    id.Hops = _functionDepth - local.Depth;
+                    if (id.Hops > 0) local.Captured = true;
                     _result.Types[id] = local.Type;
                     return local.Type;
                 }
@@ -2683,6 +2787,12 @@ public sealed class Checker {
         var local = _scope.Lookup(id.Name);
         if (local != null) {
             UseSymbol(id.Name, id.Pos, local.Symbol);
+            // how the interpreter finds it again: the slot, and how many frames out it is. A
+            // reference from inside a literal to a variable of the enclosing function is a capture -
+            // the variable moves into a cell both share.
+            id.Slot = local.Slot;
+            id.Hops = _functionDepth - local.Depth;
+            if (id.Hops > 0) local.Captured = true;
             return local.Type;
         }
 
@@ -3586,14 +3696,21 @@ public sealed class Checker {
             ParamNames = lit.Params.Select(p => p.Name).ToArray(),
             ParamTypes = parameters.ToArray(),
             ReturnType = returnType,
+            ParamSlots = new int[lit.Params.Count],
         };
         _result.Literals[lit] = info;
 
-        // the body is checked with the enclosing scope as its parent
+        // the body is checked with the enclosing scope as its parent, and it is a frame of its
+        // own: locals of the enclosing function that it refers to are one frame out
         var savedScope = _scope;
         var savedFunction = _currentFunction;
         var savedCallable = _currentCallableSymbol;
         int savedLoopDepth = _loopDepth;
+        int savedSlots = _nextSlot;
+        var savedLocals = new List<LocalInfo>(_frameLocals);
+        _nextSlot = 0;
+        _frameLocals.Clear();
+        _functionDepth++;
         _scope = new Scope(savedScope);
         _currentFunction = info;
         _currentCallableSymbol = DeclareSymbol(name, SymbolKind.Function,
@@ -3607,7 +3724,9 @@ public sealed class Checker {
             var symbol = DeclareSymbol(p.Name, SymbolKind.Parameter,
                 p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, parameters[i], false, info.Symbol, p.Type.End);
             info.ParameterSymbols.Add(symbol);
-            _scope.Define(p.Name, parameters[i], isConst: false, symbol);
+            var paramLocal = DeclareLocal(parameters[i], isConst: false, symbol);
+            _scope.Define(p.Name, paramLocal);
+            info.ParamSlots[i] = paramLocal.Slot;
         }
         try {
             CheckStmt(lit.Body);
@@ -3615,6 +3734,11 @@ public sealed class Checker {
                 Error(lit.Pos, $"a function literal that returns {returnType.Display} must end with a return statement");
             }
         } finally {
+            FinishFrame(info);
+            _functionDepth--;
+            _nextSlot = savedSlots;
+            _frameLocals.Clear();
+            _frameLocals.AddRange(savedLocals);
             _scope = savedScope;
             _currentFunction = savedFunction;
             _currentCallableSymbol = savedCallable;
@@ -3792,8 +3916,13 @@ public sealed class Checker {
         var local = _scope.Lookup(narrowed.Name);
         var saved = _scope;
         _scope = new Scope(saved);
-        // the same symbol, a sharper type: completion, hover and the backends keep seeing one variable
-        _scope.Define(narrowed.Name, narrowed.Type, local?.IsConst ?? false, local?.Symbol);
+        // the same symbol, a sharper type: completion, hover and the backends keep seeing one
+        // variable - and the interpreter one slot, so the name needs no copy at run time
+        var narrowedLocal = local == null
+            ? new LocalInfo(narrowed.Type, false, null, -1, _functionDepth)
+            : new LocalInfo(narrowed.Type, local.IsConst, local.Symbol, local.Slot, local.Depth)
+              { Captured = local.Captured };
+        _scope.Define(narrowed.Name, narrowedLocal);
         CheckStmt(branch);
         _scope = saved;
     }
