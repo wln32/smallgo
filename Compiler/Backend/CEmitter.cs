@@ -32,7 +32,7 @@ public sealed class CEmitter {
     private readonly List<FuncInfo> _methods = new();
 
     // per-function state
-    private readonly List<Dictionary<string, string>> _scopes = new();
+    private readonly List<Dictionary<string, Binding>> _scopes = new();
     private readonly Stack<(string Break, string Continue)> _loops = new();
     private int _temp;
     private int _local;
@@ -124,7 +124,7 @@ public sealed class CEmitter {
         }
         _sb.Append("\n/* ---- functions and methods ---- */\n");
         foreach (var (_, fn) in _info.Functions) {
-            _sb.Append($"static sg_value {_funcId[fn]}(sg_value* args);\n");
+            _sb.Append($"static {ReturnType(fn)} {_funcId[fn]}({Signature(fn)});\n");
         }
         foreach (var method in _methods) {
             _sb.Append($"static sg_value {_funcId[method]}(sg_object* self, sg_value* args);\n");
@@ -197,13 +197,19 @@ public sealed class CEmitter {
             string self = "_self";
             head.Append($"    sg_value {self} = sg_obj(self_arg);\n");
             string receiver = fn.ReceiverName ?? "this";
-            Scope()[receiver] = self;
-            Scope()["this"] = self;
+            Scope()[receiver] = new Binding(self, false);
+            Scope()["this"] = new Binding(self, false);
         }
         for (int i = 0; i < fn.ParamNames.Length; i++) {
             string paramName = NextLocal(fn.ParamNames[i]);
-            head.Append($"    sg_value {paramName} = args[{i}];\n");
-            Scope()[fn.ParamNames[i]] = paramName;
+            // a method receives args[]; a free function receives its parameters by value, already
+            // typed - an int64 parameter is then a machine integer for the whole body
+            bool native = i < fn.ParamTypes.Length && fn.ParamTypes[i].Kind == TypeKind.Int;
+            string incoming = isMethod ? $"args[{i}]" : $"p{i}";
+            head.Append(native
+                ? $"    int64_t {paramName} = {(isMethod ? $"sg_as_i64({incoming})" : incoming)};\n"
+                : $"    sg_value {paramName} = {incoming};\n");
+            Scope()[fn.ParamNames[i]] = new Binding(paramName, native);
         }
 
         EmitBlock(fn.Decl.Body, newScope: false);
@@ -213,15 +219,16 @@ public sealed class CEmitter {
         if (isMethod) {
             sb.Append($"static sg_value {cname}(sg_object* self_arg, sg_value* args) {{\n");
         } else {
-            sb.Append($"static sg_value {cname}(sg_value* args) {{\n");
-            sb.Append("    (void)args;\n");
+            sb.Append($"static {ReturnType(fn)} {cname}({Signature(fn)}) {{\n");
         }
         // '#line' so that a gcc diagnostic, and __FILE__/__LINE__ inside the emitted runtime
         // calls, point at the Knot source line this C came from
         sb.Append($"#line {Math.Max(1, fn.Decl.Body.Pos.Line)} \"{Escape(fn.Decl.Body.Pos.File ?? "")}\"\n");
         sb.Append(head);
         sb.Append(_body);
-        sb.Append("    return sg_nil();\n");
+        sb.Append(ReturnType(fn) == "int64_t"
+            ? "    sg_panic(\"(generated)\", 0, \"internal error: a value-returning function fell off its body\");\n    return 0;\n"
+            : "    return sg_nil();\n");
         sb.Append("}\n\n");
         sb.Append("#line 1 \"knot-generated\"\n");
         _fn = null;
@@ -260,7 +267,7 @@ public sealed class CEmitter {
         _sb.Append("    sg_steps = 0;\n");
         if (_info.Functions.ContainsKey("main")) {
             var main = _info.Functions["main"];
-            _sb.Append($"    {{ sg_value a[1]; (void)a; {_funcId[main]}(a); }}\n");
+            _sb.Append($"    (void){_funcId[main]}();\n");
         } else {
             _sb.Append("    sg_panic(\"(program)\", 0, \"no 'main' function found\");\n");
         }
@@ -289,24 +296,53 @@ public sealed class CEmitter {
                 break;
 
             case LocalVarDecl v: {
-                string value = v.Init != null
-                    ? Coerce(EmitExpr(v.Init), TypeOf(v))
-                    : ZeroTemp(TypeOf(v));
-                string cname = NextLocal(v.Name);
-                Line($"sg_value {cname} = {value};");
-                Scope()[v.Name] = cname;
+                var type = TypeOf(v);
+                string value;
+                if (type is { Kind: TypeKind.Int }) {
+                    // an int64 local is a C int64_t: no box, no helper call
+                    string cname = NextLocal(v.Name);
+                    Line($"int64_t {cname} = {(v.Init != null ? EmitInt64(v.Init) : "0")};");
+                    Scope()[v.Name] = new Binding(cname, true);
+                    break;
+                }
+                value = v.Init != null
+                    ? Coerce(EmitExpr(v.Init), type, TypeOf(v.Init))
+                    : ZeroTemp(type);
+                string boxed = NextLocal(v.Name);
+                Line($"sg_value {boxed} = {value};");
+                Scope()[v.Name] = new Binding(boxed, false);
                 break;
             }
 
             case ShortDeclStmt sd: {
-                string value = Coerce(EmitExpr(sd.Init), TypeOf(sd));
+                var type = TypeOf(sd);
+                if (type is { Kind: TypeKind.Int }) {
+                    string native = NextLocal(sd.Name);
+                    Line($"int64_t {native} = {EmitInt64(sd.Init)};");
+                    Scope()[sd.Name] = new Binding(native, true);
+                    break;
+                }
+                string value = Coerce(EmitExpr(sd.Init), type, TypeOf(sd.Init));
                 string cname = NextLocal(sd.Name);
                 Line($"sg_value {cname} = {value};");
-                Scope()[sd.Name] = cname;
+                Scope()[sd.Name] = new Binding(cname, false);
                 break;
             }
 
             case AssignStmt a: {
+                // 'x op= v' on an int64 local stays in machine arithmetic: no box per iteration
+                if (a.Target is IdentExpr nativeTarget && a.Op != "=" &&
+                    LookupScope(nativeTarget.Name) is { NativeInt: true } binding &&
+                    TypeOf(a.Value) is { Kind: TypeKind.Int } && a.Op is "+=" or "-=" or "*=" or "/=" or "%=") {
+                    string rhs = EmitInt64(a.Value);
+                    string op = a.Op.Substring(0, 1);
+                    Line(op switch {
+                        "/" => $"{binding.Code} = sg_idiv({binding.Code}, {rhs}, {CString(FileOf(a.Pos))}, {a.Pos.Line});",
+                        "%" => $"{binding.Code} = sg_imod({binding.Code}, {rhs}, {CString(FileOf(a.Pos))}, {a.Pos.Line});",
+                        _ => $"{binding.Code} = (int64_t)((uint64_t){binding.Code} {op} (uint64_t){rhs});",
+                    });
+                    break;
+                }
                 string value = EmitExpr(a.Value);
                 if (a.Op == "=") {
                     AssignTo(a.Target, value);
@@ -320,6 +356,11 @@ public sealed class CEmitter {
             }
 
             case IncDecStmt id: {
+                if (id.Target is IdentExpr nativeTarget &&
+                    LookupScope(nativeTarget.Name) is { NativeInt: true } binding) {
+                    Line($"{binding.Code} = (int64_t)((uint64_t){binding.Code} {(id.IsIncrement ? "+" : "-")} 1);");
+                    break;
+                }
                 ReadModifyWrite(id.Target, current => {
                     string one = Temp("sg_int(1)");
                     return BinaryOp(id.IsIncrement ? "+" : "-", current, one, id.Pos);
@@ -359,8 +400,8 @@ public sealed class CEmitter {
                 _loops.Push((brk, cont));
                 Line($"{again}: ;");
                 if (f.Cond != null) {
-                    string cond = EmitExpr(f.Cond);
-                    Line($"if (!sg_truthy({cond})) goto {brk};");
+                    string cond = EmitCond(f.Cond, negate: true);
+                    Line($"if ({cond}) goto {brk};");
                 }
                 Line("sg_check_steps(__FILE__, __LINE__);");
                 _indent++;
@@ -383,7 +424,11 @@ public sealed class CEmitter {
                 if (r.Values.Count == 0) {
                     Line("return sg_nil();");
                 } else if (r.Values.Count == 1) {
-                    string value = Coerce(EmitExpr(r.Values[0]), _fn?.ReturnType);
+                    // a free function with an int64 return type returns the C int64_t itself
+                    bool typedInt = _fn != null && _fn.Owner == null && _fn.ReturnType.Kind == TypeKind.Int;
+                    string value = typedInt && TypeOf(r.Values[0]) is { Kind: TypeKind.Int }
+                        ? EmitInt64(r.Values[0])
+                        : Coerce(EmitExpr(r.Values[0]), _fn?.ReturnType, TypeOf(r.Values[0]));
                     Line($"return {value};");
                 } else {
                     string value = EmitTupleFrom(r.Values, TypeOf(r));
@@ -401,7 +446,7 @@ public sealed class CEmitter {
                     if (m.IsDefine) {
                         string cname = NextLocal(name);
                         Line($"sg_value {cname} = {item};");
-                        Scope()[name] = cname;
+                        Scope()[name] = new Binding(cname, false);
                     } else {
                         StoreName(name, item, m.Pos);
                     }
@@ -457,7 +502,7 @@ public sealed class CEmitter {
             Line($"else if (rangeval.kind == SG_MAP) {key} = sg_map_key_at(rangeval, rangekeys->items[{index}].u.i);");
             string cname = NextLocal(range.KeyName);
             Line($"sg_value {cname} = {key};");
-            Scope()[range.KeyName] = cname;
+            Scope()[range.KeyName] = new Binding(cname, false);
         }
         if (range.ValueName is not null and not "_") {
             string item = Temp("sg_nil()");
@@ -465,7 +510,7 @@ public sealed class CEmitter {
             Line($"else if (rangeval.kind == SG_MAP) {item} = sg_map_value_at(rangeval, rangekeys->items[{index}].u.i);");
             string cname = NextLocal(range.ValueName);
             Line($"sg_value {cname} = {item};");
-            Scope()[range.ValueName] = cname;
+            Scope()[range.ValueName] = new Binding(cname, false);
         }
 
         _loops.Push((brk, cont));
@@ -508,8 +553,8 @@ public sealed class CEmitter {
     }
 
     private void StoreName(string name, string value, SourcePos pos) {
-        if (LookupScope(name) is { } cname) {
-            Line($"{cname} = {value};");
+        if (LookupScope(name) is { } local) {
+            Line(local.NativeInt ? $"{local.Code} = sg_as_i64({value});" : $"{local.Code} = {value};");
             return;
         }
         if (LookupGlobal(name) is { } global) {
@@ -624,7 +669,46 @@ public sealed class CEmitter {
         }
     }
 
+    /// <summary>
+    /// The condition as a C boolean expression: an int64 comparison stays an operator, anything
+    /// else is truthiness of a boxed value. <paramref name="negate"/> flips it, so the loop
+    /// condition reads 'if (i &lt; n) goto ...' instead of 'if (!sg_truthy(...))'.
+    /// </summary>
+    private string EmitCond(Expr cond, bool negate = false) {
+        if (cond is BinaryExpr b && b.Op is "<" or "<=" or ">" or ">=" or "==" or "!=" && IsInt(b.Left) && IsInt(b.Right)) {
+            string mirror = b.Op switch {
+                "<" => ">=", "<=" => ">", ">" => "<=", ">=" => "<", "==" => "!=", _ => "==",
+            };
+            return $"{EmitInt64(b.Left)} {(negate ? mirror : b.Op)} {EmitInt64(b.Right)}";
+        }
+        if (cond is UnaryExpr { Op: "!" } u && u.Operand is BinaryExpr inner && IsCondition(inner)) {
+            return EmitCond(inner, !negate);
+        }
+        string value = EmitExpr(cond);
+        return negate ? $"!sg_truthy({value})" : $"sg_truthy({value})";
+    }
+
+    private bool IsCondition(BinaryExpr b) =>
+        b.Op is "<" or "<=" or ">" or ">=" or "==" or "!=" && IsInt(b.Left) && IsInt(b.Right);
     private string EmitBinary(BinaryExpr b) {
+        // int64 fast path: both sides are int64, so the whole operation is one C operator and the
+        // result is boxed once (a fresh sg_value) instead of calling a helper that re-dispatches
+        // on the value kinds
+        if (b.Op is "+" or "-" or "*" or "/" or "%" or "<" or "<=" or ">" or ">=" or "==" or "!=" &&
+            IsInt(b.Left) && IsInt(b.Right)) {
+            string left = EmitInt64(b.Left);
+            string right = EmitInt64(b.Right);
+            return b.Op switch {
+                "==" => Temp($"sg_bool({left} == {right})"),
+                "!=" => Temp($"sg_bool({left} != {right})"),
+                "<" => Temp($"sg_bool({left} < {right})"),
+                "<=" => Temp($"sg_bool({left} <= {right})"),
+                ">" => Temp($"sg_bool({left} > {right})"),
+                ">=" => Temp($"sg_bool({left} >= {right})"),
+                _ => Temp($"sg_int({NativeIntOp(b.Op, left, right, b.Pos)})"),
+            };
+        }
+
         switch (b.Op) {
             case "&&":
             case "||": {
@@ -830,10 +914,43 @@ public sealed class CEmitter {
         return Temp($"sg_call_method({target}, {CString(sel.Name)}, {dynArgs}, {file}, {sel.Pos.Line})");
     }
 
+    /// <summary>
+    /// The C type a free function returns: int64 as a plain <c>int64_t</c>, everything else boxed.
+    /// Free functions are only ever called statically - Knot has no function values yet - so their
+    /// signature can be typed. Methods keep the uniform <c>(sg_object*, sg_value*)</c> shape
+    /// because the class method table (trait dynamic dispatch) calls them through a pointer.
+    /// </summary>
+    private static string ReturnType(FuncInfo fn) =>
+        fn.Owner == null && fn.ReturnType.Kind == TypeKind.Int ? "int64_t" : "sg_value";
+
+    /// <summary>The parameter list of a free function, int64 parameters as C <c>int64_t</c>.</summary>
+    private static string Signature(FuncInfo fn) {
+        if (fn.ParamTypes.Length == 0) return "void";
+        return string.Join(", ", fn.ParamTypes.Select((t, i) =>
+            (t.Kind == TypeKind.Int ? "int64_t" : "sg_value") + " p" + i));
+    }
+
+    /// <summary>The arguments of a free-function call: native for int64, boxed for the rest.</summary>
+    private string EmitTypedArgs(CallExpr c, SgType[] paramTypes) {
+        var values = new List<string>();
+        for (int i = 0; i < c.Args.Count; i++) {
+            var wanted = i < paramTypes.Length ? paramTypes[i] : null;
+            values.Add(wanted is { Kind: TypeKind.Int }
+                ? EmitInt64(c.Args[i])
+                : Coerce(EmitExpr(c.Args[i]), wanted, TypeOf(c.Args[i])));
+        }
+        return string.Join(", ", values);
+    }
     private string EmitCallTo(FuncInfo fn, CallExpr c, string? receiver) {
+        // a free function with an int64 return type hands back a C int64_t: box it here so every
+        // EmitExpr result stays an sg_value. gcc folds sg_as_i64(sg_int(x)) back to x.
+        if (receiver == null) {
+            string call = $"{_funcId[fn]}({EmitTypedArgs(c, fn.ParamTypes)})";
+            bool typedInt = ReturnType(fn) == "int64_t";
+            return Temp(typedInt ? $"sg_int({call})" : call);
+        }
         string args = EmitArgs(c, fn.ParamTypes);
-        if (receiver != null) return Temp($"{_funcId[fn]}({receiver}.u.obj, {args})");
-        return Temp($"{_funcId[fn]}({args})");
+        return Temp($"{_funcId[fn]}({receiver}.u.obj, {args})");
     }
 
     /// <summary>Evaluates the arguments into a C array and returns its name.</summary>
@@ -841,7 +958,7 @@ public sealed class CEmitter {
         var values = new List<string>();
         for (int i = 0; i < c.Args.Count; i++) {
             var wanted = paramTypes != null && i < paramTypes.Length ? paramTypes[i] : null;
-            values.Add(Coerce(EmitExpr(c.Args[i]), wanted));
+            values.Add(Coerce(EmitExpr(c.Args[i]), wanted, TypeOf(c.Args[i])));
         }
         string name = $"args{_temp++}";
         string fixedPart = values.Count == 0 ? "sg_value " + name + "[1]; (void)" + name + ";" : $"sg_value {name}[{values.Count}] = {{ " + string.Join(", ", values) + " };";
@@ -1082,18 +1199,53 @@ public sealed class CEmitter {
     // ------------------------------------------------------------------ helpers
 
     private string ReadName(string name, SourcePos pos) {
-        if (LookupScope(name) is { } local) return local;
+        if (LookupScope(name) is { } local) {
+            // a native int64 local is boxed where a boxed value is wanted (this path); the
+            // arithmetic fast paths read it with EmitInt64 instead and never box
+            return local.NativeInt ? Temp($"sg_int({local.Code})") : local.Code;
+        }
         if (LookupGlobal(name) is { } global) return global;
         Line($"sg_panic({CString(FileOf(pos))}, {pos.Line}, \"internal error: unresolved identifier '{Escape(name)}'\");");
         return Temp("sg_nil()");
     }
 
-    private string? LookupScope(string name) {
+    private Binding? LookupScope(string name) {
         for (int i = _scopes.Count - 1; i >= 0; i--) {
-            if (_scopes[i].TryGetValue(name, out var cname)) return cname;
+            if (_scopes[i].TryGetValue(name, out var binding)) return binding;
         }
         return null;
     }
+
+    /// <summary>
+    /// The expression as a C <c>int64_t</c>: the arithmetic fast path. It handles what is cheap to
+    /// keep native - literals, int64 locals and parameters, unary minus, and the numeric operators
+    /// on int64 operands - and falls back to boxing whatever else then unboxing it, so the emitter
+    /// never has to reason about the whole language to stay correct.
+    /// </summary>
+    private string EmitInt64(Expr e) {
+        if (TypeOf(e) is { Kind: TypeKind.Int } or { Kind: TypeKind.UntypedInt }) {
+            switch (e) {
+                case IntLit i:
+                    return i.Value == long.MinValue
+                        ? "(-9223372036854775807LL - 1)"
+                        : i.Value.ToString(CultureInfo.InvariantCulture) + "LL";
+                case IdentExpr id when LookupScope(id.Name) is { NativeInt: true } binding:
+                    return binding.Code;
+                case UnaryExpr { Op: "-" } u:
+                    return $"(-({EmitInt64(u.Operand)}))";
+                case BinaryExpr b when b.Op is "+" or "-" or "*" or "/" or "%":
+                    return NativeIntOp(b.Op, EmitInt64(b.Left), EmitInt64(b.Right), b.Pos);
+            }
+        }
+        return $"sg_as_i64({EmitExpr(e)})";
+    }
+
+    /// <summary>int64 arithmetic with the interpreter's rules: wrapping + - *, checked / %.</summary>
+    private static string NativeIntOp(string op, string left, string right, SourcePos pos) => op switch {
+        "/" => $"sg_idiv({left}, {right}, {CString(FileOf(pos))}, {pos.Line})",
+        "%" => $"sg_imod({left}, {right}, {CString(FileOf(pos))}, {pos.Line})",
+        _ => $"(int64_t)((uint64_t){left} {op} (uint64_t){right})",
+    };
 
     private string? LookupGlobal(string name) {
         foreach (string candidate in new[] { MapName(name), name }) {
@@ -1117,10 +1269,16 @@ public sealed class CEmitter {
 
     private SgType? TypeOf(Node node) =>
         _info.Types.TryGetValue(node, out var type) ? type : null;
+
+    /// <summary>True for an expression that is an int64 (an untyped int literal counts: it is pinned).</summary>
+    private bool IsInt(Expr e) =>
+        TypeOf(e) is { Kind: TypeKind.Int } or { Kind: TypeKind.UntypedInt };
     private string TypeDisplay(Expr e) => TypeOf(e)?.Display ?? "value";
 
-    private string Coerce(string value, SgType? target) {
+    private string Coerce(string value, SgType? target, SgType? source = null) {
         if (target == null) return value;
+        // the value already has the wanted type: no conversion call at all
+        if (source != null && source.SameAs(target)) return value;
         if (target.Kind is TypeKind.Float or TypeKind.UntypedFloat) return Temp($"sg_to_float({value})");
         if (target.Kind == TypeKind.Int) return Temp($"sg_to_int({value})");
         return value;
@@ -1155,9 +1313,24 @@ public sealed class CEmitter {
 
     private string NextLabel(string what) => $"L_{what}_{_label++}";
 
-    private Dictionary<string, string> Scope() => _scopes[^1];
+    /// <summary>
+    /// One local name: the C variable and whether it is a native <c>int64_t</c> (an int64 local or
+    /// parameter) instead of a boxed <c>sg_value</c>. Boxing is what costs: a native local is a
+    /// machine register, and arithmetic on two of them is one C operator.
+    /// </summary>
+    private readonly struct Binding {
+        public readonly string Code;
+        public readonly bool NativeInt;
 
-    private void PushScope() => _scopes.Add(new Dictionary<string, string>(StringComparer.Ordinal));
+        public Binding(string code, bool nativeInt) {
+            Code = code;
+            NativeInt = nativeInt;
+        }
+    }
+
+    private Dictionary<string, Binding> Scope() => _scopes[^1];
+
+    private void PushScope() => _scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
 
     private void Line(string text) {
         if (_indent > 0) _body.Append(' ', _indent * 4);

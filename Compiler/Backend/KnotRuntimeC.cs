@@ -181,6 +181,34 @@ internal static class KnotRuntimeC {
             return v.kind == SG_FLOAT ? sg_int((int64_t)v.u.f) : v;
         }
 
+        /* ---- the unboxed fast path ----
+           An int64 local, parameter or arithmetic result is a plain C int64_t; these four are the
+           boundary between that and a boxed sg_value. sg_as_i64 accepts a float the way sg_to_int
+           does, so a value the checker pinned still converts the same way. */
+        static inline int64_t sg_as_i64(sg_value v) {
+            if (v.kind == SG_INT) return v.u.i;
+            if (v.kind == SG_FLOAT) return (int64_t)v.u.f;
+            sg_panic("(generated)", 0, "internal error: an int64 value was expected");
+            return 0;
+        }
+
+        static inline double sg_as_f64(sg_value v) {
+            if (v.kind == SG_FLOAT) return v.u.f;
+            if (v.kind == SG_INT) return (double)v.u.i;
+            sg_panic("(generated)", 0, "internal error: a float64 value was expected");
+            return 0;
+        }
+
+        static inline int64_t sg_idiv(int64_t a, int64_t b, const char* file, int line) {
+            if (b == 0) sg_panic(file, line, "integer division by zero");
+            return a / b;
+        }
+
+        static inline int64_t sg_imod(int64_t a, int64_t b, const char* file, int line) {
+            if (b == 0) sg_panic(file, line, "integer division by zero");
+            return a % b;
+        }
+
         /* ---- printing ---- */
         /* .NET prints a double with the shortest text that round-trips ("R"). Try 15, 16 then 17
            significant digits: the first one that parses back to the same double is that text. */
