@@ -1,0 +1,10 @@
+// A method of a builtin container can carry a `where` constraint: Sum only exists for a
+// List[int64], and the container's own element type is what the constraint is checked against.
+package main
+
+import "std/list"
+
+public func main() {
+    words := List[string]{"a", "b"}
+    println(words.Sum())
+}

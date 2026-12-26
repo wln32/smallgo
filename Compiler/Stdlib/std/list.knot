@@ -100,6 +100,25 @@ impl List[T] {
         return out
     }
 
+    /// Map: a new list holding f(x) for every x. U is the method's own type parameter, so it is
+    /// the one type argument the call writes: xs.Map[string](f).
+    public func Map[U](f func(T) U) List[U] {
+        var out List[U] = List[U]{}
+        for _, x := range this {
+            out = append(out, f(x))
+        }
+        return out
+    }
+
+    /// Fold: carry a value through the list left to right.
+    public func Fold[U](init U, f func(U, T) U) U {
+        acc := init
+        for _, x := range this {
+            acc = f(acc, x)
+        }
+        return acc
+    }
+
     /// Concat: a new list with this list's elements followed by the other's.
     public func Concat(other List[T]) List[T] {
         var out List[T] = List[T]{}
@@ -218,6 +237,64 @@ impl List[T] {
         }
         return out
     }
+
+    // ------------------------------------------------------- one element type
+
+    /// SortInts: a new list, ascending. The `where` says this method only exists for a
+    /// List[int64]: xs.SortInts() on any other list does not type check.
+    public func SortInts() List[T] where (= T "int64") {
+        return this.SortBy(func(a int64, b int64) bool { return a < b })
+    }
+
+    /// SortStrings: a new list, ascending by byte (i.e. by code point).
+    public func SortStrings() List[T] where (= T "string") {
+        return this.SortBy(func(a string, b string) bool { return a < b })
+    }
+
+    /// Sum: the total of the numbers (0 for an empty list).
+    public func Sum() int64 where (= T "int64") {
+        var total int64 = 0
+        for _, x := range this {
+            total += x
+        }
+        return total
+    }
+
+    /// Average: the mean, or false for an empty list.
+    public func Average() (float64, bool) where (= T "int64") {
+        if len(this) == 0 {
+            return 0.0, false
+        }
+        return float64(this.Sum()) / float64(len(this)), true
+    }
+
+    /// Min: the smallest value, or false for an empty list.
+    public func Min() (int64, bool) where (= T "int64") {
+        if len(this) == 0 {
+            return 0, false
+        }
+        best := this[0]
+        for _, x := range this {
+            if x < best {
+                best = x
+            }
+        }
+        return best, true
+    }
+
+    /// Max: the largest value, or false for an empty list.
+    public func Max() (int64, bool) where (= T "int64") {
+        if len(this) == 0 {
+            return 0, false
+        }
+        best := this[0]
+        for _, x := range this {
+            if x > best {
+                best = x
+            }
+        }
+        return best, true
+    }
 }
 
 /// Flatten: one list out of a list of lists. It cannot be a method of List[T]: its receiver would
@@ -233,25 +310,6 @@ public func Flatten[T](xs List[List[T]]) List[T] {
 }
 
 // ------------------------------------------------------- functions, not methods
-
-/// Map: a new list holding f(x) for every x. A method cannot introduce a type parameter, so this
-/// one is a function: list.Map[int64, string](xs, f).
-public func Map[T, U](xs List[T], f func(T) U) List[U] {
-    var out List[U] = List[U]{}
-    for _, x := range xs {
-        out = append(out, f(x))
-    }
-    return out
-}
-
-/// Fold: carry a value through the list left to right.
-public func Fold[T, U](xs List[T], init U, f func(U, T) U) U {
-    acc := init
-    for _, x := range xs {
-        acc = f(acc, x)
-    }
-    return acc
-}
 
 /// Zip: pairs of the two lists, up to the shorter one.
 public func Zip[A, B](a List[A], b List[B]) List[Tuple[A, B]] {
@@ -282,61 +340,4 @@ public func Repeat[T](v T, n int64) List[T] {
         out = append(out, v)
     }
     return out
-}
-
-// -------------------------------------------------- int64 lists: numbers
-
-/// SortInts: a new list, ascending.
-public func SortInts(xs List[int64]) List[int64] {
-    return xs.SortBy(func(a int64, b int64) bool { return a < b })
-}
-
-/// SortStrings: a new list, ascending by byte (i.e. by code point).
-public func SortStrings(xs List[string]) List[string] {
-    return xs.SortBy(func(a string, b string) bool { return a < b })
-}
-
-/// Sum: the total of the numbers (0 for an empty list).
-public func Sum(xs List[int64]) int64 {
-    var total int64 = 0
-    for _, x := range xs {
-        total += x
-    }
-    return total
-}
-
-/// Average: the mean, or false for an empty list.
-public func Average(xs List[int64]) (float64, bool) {
-    if len(xs) == 0 {
-        return 0.0, false
-    }
-    return float64(Sum(xs)) / float64(len(xs)), true
-}
-
-/// Min: the smallest value, or false for an empty list.
-public func Min(xs List[int64]) (int64, bool) {
-    if len(xs) == 0 {
-        return 0, false
-    }
-    best := xs[0]
-    for _, x := range xs {
-        if x < best {
-            best = x
-        }
-    }
-    return best, true
-}
-
-/// Max: the largest value, or false for an empty list.
-public func Max(xs List[int64]) (int64, bool) {
-    if len(xs) == 0 {
-        return 0, false
-    }
-    best := xs[0]
-    for _, x := range xs {
-        if x > best {
-            best = x
-        }
-    }
-    return best, true
 }

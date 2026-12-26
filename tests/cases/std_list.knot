@@ -2,8 +2,9 @@
 //
 // The methods come from an `impl List[T]` block in the standard library - the only package that
 // may add methods to a builtin container - so a call writes no type argument: the container's own
-// element type is what T is. What needs a type parameter the receiver cannot supply (Map, Fold,
-// Zip) stays a package function, and so do the ones with no list to be a method of (Range, Repeat).
+// element type is what T is, and a method may add the ones the receiver cannot supply (xs.Map[U]).
+// What stays a package function is what has no list to be a method of (Range, Repeat), what has
+// two receivers (Zip), and what would need a List[List[T]] receiver (Flatten).
 //
 // Nothing here changes the list it is called on: a list has reference semantics, so every method
 // that produces one produces a new one.
@@ -35,8 +36,8 @@ public func main() {
     // ordering
     println(xs.SortBy(func(a int64, b int64) bool { return a > b }))
     println(xs.Unique())
-    println(list.SortInts(xs))
-    println(list.SortStrings(List[string]{"pear", "apple", "fig"}))
+    println(xs.SortInts())
+    println(List[string]{"pear", "apple", "fig"}.SortStrings())
 
     // grouping
     println(xs.Chunk(2))
@@ -44,12 +45,13 @@ public func main() {
     println(list.Flatten[int64](xs.Chunk(2)))
 
     // the functions a method cannot be: they need a type parameter of their own, or no receiver
-    println(list.Map[int64, string](xs, func(v int64) string { return str(v) + "!" }))
-    println(list.Fold[int64, int64](xs, 0, func(acc int64, v int64) int64 { return acc + v }))
+    println(xs.Map[string](func(v int64) string { return str(v) + "!" }))
+    println(xs.Fold[int64](0, func(acc int64, v int64) int64 { return acc + v }))
     println(list.Zip[int64, string](List[int64]{1, 2, 3}, List[string]{"a", "b"}))
     println(list.Range(2, 6), list.Repeat[string]("ha", 3))
-    println(list.Sum(xs), list.Min(xs), list.Max(xs), list.Average(xs))
-    println(list.Min(List[int64]{}), list.Average(List[int64]{}))
+    println(xs.Sum(), xs.Min(), xs.Max(), xs.Average())
+    println(List[int64]{}.Min(), List[int64]{}.Average())
+    println(xs.SortInts())
 
     // methods chain: the receiver of one is the result of the last
     println(xs.Filter(func(v int64) bool { return v > 2 }).Unique().Reverse().Chunk(2))
@@ -60,8 +62,8 @@ public func main() {
 
     // a list of lists and a list of strings are lists too
     rows := List[List[int64]]{List[int64]{1, 2}, List[int64]{}, List[int64]{3}}
-    println(list.Flatten[int64](rows), list.Sum(list.Flatten[int64](rows)))
+    println(list.Flatten[int64](rows), list.Flatten[int64](rows).Sum())
     words := List[string]{"the", "quick", "brown"}
     println(words.Contains("quick"), words.SortBy(func(a string, b string) bool { return a < b }))
-    println(list.Map[string, int64](words, func(w string) int64 { return len(w) }))
+    println(words.Map[int64](func(w string) int64 { return len(w) }))
 }

@@ -1302,19 +1302,32 @@ xs.Chunk(2).Reverse()                            // 方法可以链式调用
 **只有标准库能这么写**：`List` / `Map` 没有声明它们的包，孤儿规则就把它们归给 `std/`——
 `impl List[T]` 写在别的包里会报错（`the builtin containers belong to the standard library`）。
 
-方法（`std/list`）：`Contains` `IndexOf` `FindIndex` `Any` `All` `Count` `Copy` `Filter` `Concat`
-`Slice` `Reverse` `Insert` `RemoveAt` `SortBy` `Unique` `Chunk`。
+**方法可以有自己的类型参数**，调用时只写它们（接收者的类型实参自动填前面的槽）：
+
+```go
+xs.Map[string](func(v int64) string { return str(v) + "!" })    // T 来自 xs，U 写在 [] 里
+xs.Fold[int64](0, func(acc int64, v int64) int64 { return acc + v })
+```
+
+**方法还能带 `where` 约束**，所以只对一种元素类型有意义的也能做成方法：
+
+```go
+xs.Sum()                                  // where (= T "int64")，对 List[int64] 才存在
+List[string]{"b", "a"}.SortStrings()      // where (= T "string")
+words.Sum()                               // 编译错误：the type arguments do not satisfy 'where(= T "int64")'
+```
+
+方法（`std/list`）：`Contains` `IndexOf` `FindIndex` `Any` `All` `Count` `Copy` `Filter` `Map[U]`
+`Fold[U]` `Concat` `Slice` `Reverse` `Insert` `RemoveAt` `SortBy` `Unique` `Chunk` `SortInts`
+`SortStrings` `Sum` `Average` `Min` `Max`。
 方法（`std/map`）：`Get`（带默认值，能区分"没有这个键"和"值是零值"）`Copy` `Merge` `Entries`
 `Filter` `Count` `Keys` `Values`。
 
-仍然是**包函数**的是「方法做不到」的那些：
+仍然是**包函数**的是「方法做不到」的那几个：
 
-- 需要新类型参数的——方法只能用到接收者声明的类型参数，所以 `Map` / `Fold` / `Zip` 还是函数：
-  `list.Map[int64, string](xs, f)`、`list.Zip[int64, string](a, b)`；
 - 没有容器可当接收者的：`list.Range(2, 6)`、`list.Repeat[string]("ha", 3)`；
 - 接收者不是 `List[T]` 而是 `List[List[T]]` 的：`list.Flatten[int64](rows)`；
-- 只对 `int64` 有意义的：`list.Sum` `list.Average` `list.Min` `list.Max` `list.SortInts`，
-  以及 `list.SortStrings`（它们要在 `impl` 上加约束，还没有）。
+- 有两个接收者的：`list.Zip[int64, string](a, b)`。
 
 基础的读、写、`has`、`delete`、`keys`、`values`、`len` 仍然是语言内建。
 

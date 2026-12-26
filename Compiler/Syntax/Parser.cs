@@ -739,8 +739,13 @@ public sealed class Parser {
                 Fail(method.Receiver.Pos,
                     "an impl method takes its receiver from the impl block: write 'func area() float64 { … }' and use 'this'");
             }
-            if (method.TypeParams.Count > 0) {
-                Fail(method.Pos, "an impl method cannot declare type parameters");
+            // A block on a builtin container declares its own parameters with its receiver
+            // ('impl List[T]'), so a method inside it may add the ones the receiver cannot supply:
+            // 'func Map[U](f func(T) U) List[U]'. Every other impl block takes its parameters from
+            // the class, so its methods declare none.
+            if (method.TypeParams.Count > 0 && receiver.Args.Count == 0) {
+                Fail(method.Pos, "an impl method cannot declare type parameters (only a block on a builtin " +
+                                 "container, impl List[T], declares its own)");
             }
             if (memberStatic) {
                 if (trait != null) {

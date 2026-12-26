@@ -846,8 +846,8 @@ public sealed class Checker {
             }
         }
         foreach (var method in impl.Methods) {
-            if (method.IsStatic || method.IsGeneric) {
-                Error(method.Pos, $"'{method.Name}' cannot be a static or generic method of '{receiver.Name}': " +
+            if (method.IsStatic) {
+                Error(method.Pos, $"'{method.Name}' cannot be a static method of '{receiver.Name}': " +
                                   "write it as a plain function in the package instead");
                 continue;
             }
@@ -868,14 +868,24 @@ public sealed class Checker {
         }
 
         // the method as a generic function: the container is the first parameter, the receiver's
-        // type arguments are the function's type parameters
+        // type arguments are the function's first type parameters, and any the method declares for
+        // itself follow - that is the order a call fills them in ('xs.Map[string](f)': T from the
+        // receiver, U written out)
         var parameters = new List<Param> { new(receiver.Pos, "this", receiver) };
         parameters.AddRange(method.Params);
         var decl = new FuncDecl(method.Pos, method.Name, method.IsPublic, impl.File, null, parameters,
             method.ReturnType, method.Body) {
             NamePos = method.NamePos,
+            Where = method.Where,
         };
         foreach (var arg in receiver.Args) decl.TypeParams.Add(new TypeParamDecl(arg.Pos, arg.Name));
+        foreach (var own in method.TypeParams) {
+            if (decl.TypeParams.Any(t => t.Name == own.Name)) {
+                Error(own.Pos, $"'{own.Name}' is already a type parameter of '{receiver.Name}'");
+                continue;
+            }
+            decl.TypeParams.Add(own);
+        }
 
         _genericFunctions[storedName] = decl;
         _containerMethods[(receiver.Name, method.Name)] = storedName;
@@ -2992,6 +3002,12 @@ public sealed class Checker {
                 if (import == null) return true;
                 string packageName = import.Target.Name ?? import.Target.DefaultName;
                 if (!_genericFunctions.ContainsKey(packageName + "." + sel.Name)) return true;
+                break;
+            case SelectorExpr sel when _containerMethods.Keys.Any(k => k.Method == sel.Name):
+                // 'xs.Map[string](f)': a method of a builtin container, which is a generic function
+                // once the receiver has been looked at. The name decides here - the receiver's type
+                // is not known yet - and a name that only a container method has cannot be a real
+                // index into anything else.
                 break;
             default:
                 return true;                               // 'a.b[i](x)': a method value, never generic
