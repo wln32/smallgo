@@ -14,10 +14,22 @@ public sealed class Interpreter {
     private readonly CheckResult _info;
     private readonly TextWriter _out;
     private readonly Env _root = new(null);
-    private readonly List<string> _frames = new();
+    /// <summary>One call on the stack: what it is called, and where the call was made from.</summary>
+    private readonly struct Frame {
+        public readonly string Name;
+        public readonly SourcePos CallSite;
+
+        public Frame(string name, SourcePos callSite) {
+            Name = name;
+            CallSite = callSite;
+        }
+    }
+
+    /// <summary>The frames that are on the stack right now, innermost last.</summary>
+    private readonly List<Frame> _frames = new();
 
     /// <summary>The call position of each frame in <see cref="_frames"/>, for the panic stack trace.</summary>
-    private readonly List<SourcePos> _framePositions = new();
+
 
     /// <summary>
     /// One deferred call: the callee and the arguments were evaluated where the <c>defer</c> was
@@ -33,7 +45,11 @@ public sealed class Interpreter {
     }
 
     /// <summary>The pending defers of every frame that is currently running, innermost last.</summary>
-    private readonly Stack<List<DeferredCall>> _defers = new();
+    /// <summary>
+    /// Per frame: the deferred calls it has collected, or null when it has none. A frame that
+    /// defers nothing - nearly all of them - allocates nothing.
+    /// </summary>
+    private readonly List<List<DeferredCall>?> _deferFrames = new();
 
     /// <summary>Per-loop answer to "could a closure here capture the loop variable?" - see <see cref="MayCaptureLoopVariable(ForStmt)"/>.</summary>
     private readonly Dictionary<Stmt, bool> _loopMayCapture = new();
@@ -96,7 +112,13 @@ public sealed class Interpreter {
     /// <summary>Package of the code being executed: names resolve relative to it.</summary>
     private string _currentPackage = "";
 
-    private void Enter(string file) => _currentPackage = PackageOf(file);
+    /// <summary>The file of the code being executed, so that a call within it changes nothing.</summary>
+    private string _currentFile = "";
+
+    private void Enter(string file) {
+        _currentFile = file;
+        _currentPackage = PackageOf(file);
+    }
 
     private string PackageOf(string file) =>
         _info.PackageOfFile.TryGetValue(file, out var package) ? package : "";
@@ -167,7 +189,7 @@ public sealed class Interpreter {
 
     private sealed class ContinueSignal : Exception { }
 
-    public string CallStack => string.Join(" -> ", _frames);
+    public string CallStack => string.Join(" -> ", _frames.Select(f => f.Name));
 
     /// <summary>
     /// The frames that are on the stack right now, innermost first, each with the position its call
@@ -176,7 +198,7 @@ public sealed class Interpreter {
     public List<(string Name, SourcePos Position)> Trace() {
         var trace = new List<(string Name, SourcePos Position)>();
         for (int i = _frames.Count - 1; i >= 0; i--) {
-            trace.Add((_frames[i], i < _framePositions.Count ? _framePositions[i] : SourcePos.None));
+                            trace.Add((_frames[i].Name, _frames[i].CallSite));
         }
         return trace;
     }
@@ -322,7 +344,12 @@ public sealed class Interpreter {
 
             case DeferStmt d: {
                 // callee and arguments are evaluated here and now; only the call is postponed
-                _defers.Peek().Add(PrepareDeferred(d, env));
+                var frame = _deferFrames[^1];
+                if (frame == null) {
+                    frame = new List<DeferredCall>();
+                    _deferFrames[^1] = frame;
+                }
+                frame.Add(PrepareDeferred(d, env));
                 break;
             }
 
@@ -1193,6 +1220,10 @@ public sealed class Interpreter {
         throw new SgRuntimeError(call.Pos, "internal error: expression is not callable");
     }
 
+    /// <summary>
+    /// Evaluates the arguments of a call, left to right. The array is exact: a builtin counts its
+    /// arguments by its length, so a buffer with room to spare would change what println prints.
+    /// </summary>
     private SgValue[] EvalArgs(List<Expr> args, Env env) {
         var values = new SgValue[args.Count];
         for (int i = 0; i < args.Count; i++) values[i] = Eval(args[i], env);
@@ -1219,12 +1250,13 @@ public sealed class Interpreter {
             throw new SgRuntimeError(callPos, $"stack overflow: call depth limit of {MaxDepth} exceeded in '{fn.DisplayName}'");
         }
         _depth++;
-        _frames.Add(fn.DisplayName);
-        _framePositions.Add(callPos);
+        _frames.Add(new Frame(fn.DisplayName, callPos));
+        // the package only has to be worked out when the call crossed a file: a call to a function
+        // of the same file - which is nearly all of them - changes nothing
+        bool switchedFile = fn.File != _currentFile;
         string savedPackage = _currentPackage;
-        Enter(fn.File);
-        var frameDefers = new List<DeferredCall>();
-        _defers.Push(frameDefers);
+        if (switchedFile) Enter(fn.File);
+        _deferFrames.Add(null);          // a frame that defers nothing allocates nothing
         try {
             var flow = ExecBlock(fn.Decl.Body, env);
             // the value is read before the finally runs: a defer may call a function of its own,
@@ -1233,12 +1265,12 @@ public sealed class Interpreter {
         } finally {
             // Go's defer: runs on every return path - and while a panic or a runtime error unwinds,
             // which is why it lives in a finally and not next to the return
-            _defers.Pop();
-            RunDefers(frameDefers);
+            var deferFrame = _deferFrames[^1];
+            _deferFrames.RemoveAt(_deferFrames.Count - 1);
+            if (deferFrame != null) RunDefers(deferFrame);
             _frames.RemoveAt(_frames.Count - 1);
-            _framePositions.RemoveAt(_framePositions.Count - 1);
             _depth--;
-            _currentPackage = savedPackage;
+            if (switchedFile) _currentPackage = savedPackage;
         }
     }
 
