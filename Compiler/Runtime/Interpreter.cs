@@ -336,6 +336,39 @@ public sealed class Interpreter {
             return;
         }
 
+        // An iterator: call Next() until it says the sequence is over. The loop needs no check for
+        // a nil List or Map - a nil iterator is a nil receiver, which is an error like any other.
+        if (_info.RangeIterators.TryGetValue(range, out var iterator)) {
+            string subjectName = _info.Types.TryGetValue(range.Subject, out var subjectStatic)
+                ? subjectStatic.Display : "value";
+            if (subject.Kind == SgKind.Nil) {
+                throw new SgRuntimeError(range.Pos,
+                    $"nil pointer dereference: cannot call method 'Next' on a nil {subjectName}");
+            }
+            var obj = subject.ObjectValue!;
+            if (!obj.Class.Methods.TryGetValue("Next", out var next)) {
+                throw new SgRuntimeError(range.Pos, $"internal error: class '{obj.Class.Name}' has no method 'Next'");
+            }
+            while (true) {
+                var step = CallMethod(next, obj, Array.Empty<SgValue>(), range.Pos);
+                if (step.Kind != SgKind.Tuple || step.TupleItems!.Length != 2) {
+                    throw new SgRuntimeError(range.Pos, "internal error: 'Next' did not return a (value, bool) tuple");
+                }
+                if (!step.TupleItems[1].BoolValue) break;
+                var iterationEnv = perIteration ? new Env(env) : loopEnv;
+                if (iterator.Destructured) {
+                    var halves = step.TupleItems[0].TupleItems!;
+                    if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, halves[0]);
+                    if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, halves[1]);
+                } else {
+                    if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, step.TupleItems[0]);
+                    if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, step.TupleItems[0]);
+                }
+                if (!RunRangeBody(range.Body, iterationEnv)) break;
+            }
+            return;
+        }
+
         // a nil List or Map has nothing to iterate over
     }
 

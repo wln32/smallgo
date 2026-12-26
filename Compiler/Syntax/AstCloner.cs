@@ -62,7 +62,10 @@ public static class AstCloner {
             case TopLevelComptime tc:
                 return new TopLevelComptime((ComptimeExpr)Expr(tc.Form));
             case TraitDecl trait: {
-                var copy = new TraitDecl(trait.Pos, trait.Name, trait.IsPublic, trait.File) { NamePos = trait.NamePos };
+                var copy = new TraitDecl(trait.Pos, trait.Name, trait.IsPublic, trait.File) {
+                    NamePos = trait.NamePos,
+                    TypeParams = trait.TypeParams.Select(TypeParam).ToList(),
+                };
                 foreach (var method in trait.Methods) {
                     copy.Methods.Add(new TraitMethodDecl(method.Pos, method.Name,
                         method.Params.Select(Param).ToList(),

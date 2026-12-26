@@ -69,6 +69,25 @@ internal sealed class Specializer {
         return copy;
     }
 
+    /// <summary>
+    /// A trait template with its type parameters replaced: <c>trait Iterator[T]</c> becomes the
+    /// declarations of <c>Iterator[int64]</c>. The methods are copied too - a default body may
+    /// mention a type parameter, and it has to be a real node of its own for the checker to give
+    /// it types.
+    /// </summary>
+    public TraitDecl Trait(TraitDecl decl, string newName) {
+        var copy = new TraitDecl(decl.Pos, newName, decl.IsPublic, decl.File) { NamePos = decl.NamePos };
+        foreach (var method in decl.Methods) {
+            var parameters = method.Params
+                .Select(p => new Param(p.Pos, p.Name, Sub(p.Type)) { NamePos = p.NamePos })
+                .ToList();
+            var returnType = method.ReturnType == null ? null : Sub(method.ReturnType);
+            copy.Methods.Add(new TraitMethodDecl(method.Pos, method.Name, parameters, returnType,
+                method.Body == null ? null : Block(method.Body)) { NamePos = method.NamePos });
+        }
+        return copy;
+    }
+
     private BlockStmt Block(BlockStmt block) =>
         new BlockStmt(block.Pos, block.Stmts.Select(StmtCopy).ToList());
 

@@ -308,11 +308,20 @@ public sealed class TraitDecl : Decl {
     public string File { get; }
     public List<TraitMethodDecl> Methods { get; } = new();
 
+    /// <summary>
+    /// Type parameters: <c>trait Iterator[T]</c>. A trait with any is a *template* - it is not a
+    /// type anybody can name, only an instantiation of it (<c>Iterator[int64]</c>) is, which is
+    /// exactly how a generic class works.
+    /// </summary>
+    public List<TypeParamDecl> TypeParams { get; set; } = new();
+
     public TraitDecl(SourcePos pos, string name, bool isPublic, string file) : base(pos) {
         Name = name;
         IsPublic = isPublic;
         File = file;
     }
+
+    public bool IsGeneric => TypeParams.Count > 0;
 }
 
 /// <summary>One method of a trait: <c>func area() float64</c> (required) or with a body (default).</summary>

@@ -632,6 +632,8 @@ public sealed class Parser {
         var namePos = Current.Pos;
         string name = ExpectIdent("a trait name");
         var decl = new TraitDecl(start, name, isPublic, _file) { NamePos = namePos };
+        // 'trait Iterator[T]': the same optional parameter list a class can have
+        decl.TypeParams = ParseTypeParamList();
         Expect(TokenKind.LBrace, "'{'");
         while (true) {
             while (Check(TokenKind.Semi)) Advance();
@@ -671,20 +673,22 @@ public sealed class Parser {
     private ImplDecl ParseImpl(SourcePos start) {
         Expect(TokenKind.Impl, "'impl'");
         var head = ParseTypeRef("for the trait or class being implemented");
-        if (head.Args.Count > 0) {
-            Fail(head.Pos, "an impl block is for a plain class or trait, not a generic instance like Box[int64]");
-        }
         TypeRef? trait = null;
         TypeRef receiver;
         if (Check(TokenKind.For)) {
             Advance();
-            trait = head;
+            trait = head;                          // 'impl Iterator[int64] for C': type arguments are the trait's
             receiver = ParseTypeRef("for the class that implements the trait");
             if (receiver.Args.Count > 0) {
                 Fail(receiver.Pos, "impls are for classes only (not for a generic instance like Box[int64])");
             }
         } else {
-            receiver = head;                       // 'impl Circle { … }': no trait, just the class
+            // 'impl Circle { … }': no trait, just the class - and a class template cannot be
+            // extended this way (its instances are what would need the methods)
+            if (head.Args.Count > 0) {
+                Fail(head.Pos, "an impl block is for a plain class, not a generic instance like Box[int64]");
+            }
+            receiver = head;
         }
         var decl = new ImplDecl(start, trait, receiver, _file);
         Expect(TokenKind.LBrace, "'{'");

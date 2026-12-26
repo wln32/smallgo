@@ -1,0 +1,16 @@
+class Countdown {
+    public at int64
+}
+
+func (c Countdown) Next() (int64, bool) {
+    if c.at <= 0 { return 0, false }
+    c.at = c.at - 1
+    return c.at + 1, true
+}
+
+public func main() {
+    c := Countdown{at: 2}
+    for k, v := range c {
+        println(k + v)
+    }
+}

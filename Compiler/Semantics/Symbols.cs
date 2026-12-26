@@ -123,6 +123,13 @@ public sealed class TraitInfo {
     public List<TraitMethodInfo> Methods { get; } = new();
     public Dictionary<string, TraitMethodInfo> MethodByName { get; } = new();
 
+    /// <summary>
+    /// The template this instance came from, or null for a trait that was declared as itself.
+    /// Two instances of the same template are two different traits here, but one class can only
+    /// ever implement one of them - see <c>RegisterImpl</c>.
+    /// </summary>
+    public TraitDecl? Template { get; set; }
+
     public TraitInfo(string name, bool isPublic, string file, SourcePos pos) {
         Name = name;
         IsPublic = isPublic;
@@ -309,9 +316,32 @@ public sealed class IsCheck {
         Type = type;
     }
 }
+/// <summary>
+/// One <c>for ... range it</c> over an iterator: what <c>Next()</c> yields, and whether the loop
+/// writes two names to destructure a Tuple element.
+/// </summary>
+public sealed class RangeIterator {
+    /// <summary>The element type - the <c>T</c> of <c>func Next() (T, bool)</c>.</summary>
+    public SgType Element { get; set; } = SgType.Error;
+
+    /// <summary>
+    /// True for <c>for k, v := range it</c> when the element is a <c>Tuple[A, B]</c>: the two
+    /// names are that tuple's two elements. False means the loop writes at most one name and it
+    /// gets the element itself.
+    /// </summary>
+    public bool Destructured { get; set; }
+}
+
 public sealed class CheckResult {
     /// <summary>What each <c>is</c> expression tests, and whether the checker answered it already.</summary>
     public Dictionary<Node, IsCheck> IsChecks { get; } = new();
+
+    /// <summary>
+    /// The <c>for ... range</c> loops that iterate an <c>Iterator</c> rather than a List or a Map.
+    /// A loop missing from here is a container loop, so both backends can tell the two apart
+    /// without re-deriving the protocol.
+    /// </summary>
+    public Dictionary<Node, RangeIterator> RangeIterators { get; } = new();
     /// <summary>
     /// The anonymous function behind each function literal (<c>func(x int64) int64 { … }</c>). It
     /// has no name in the source, so it is not in <see cref="Functions"/>.

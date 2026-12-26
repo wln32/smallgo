@@ -1,0 +1,170 @@
+// The range iterator protocol: anything with `func Next() (T, bool)` can be ranged over.
+//
+// The protocol is the *shape* of the method, not a name it has to be registered under, so a
+// trait (`Iterator[T]`) and a plain class both work. An iterator yields one value: `for v := range
+// it` binds that value; two names only make sense when the element is itself a Tuple[A, B].
+
+trait Iterator[T] {
+    func Next() (T, bool)
+}
+
+// ---- a trait iterator: 3, 2, 1 ------------------------------------------------
+
+class Countdown {
+    public at int64
+}
+
+impl Iterator[int64] for Countdown {
+    func Next() (int64, bool) {
+        if this.at <= 0 {
+            return 0, false
+        }
+        this.at = this.at - 1
+        return this.at + 1, true
+    }
+}
+
+// ---- a second trait iterator, to show that the list can be heterogeneous --------
+
+class Twos {
+    public at int64
+}
+
+impl Iterator[int64] for Twos {
+    func Next() (int64, bool) {
+        if this.at <= 0 {
+            return 0, false
+        }
+        this.at = this.at - 1
+        return 2, true
+    }
+}
+
+// ---- a plain class iterator: no trait at all, just the method ------------------
+
+class Squares {
+    public n int64
+    public at int64
+}
+
+func (s Squares) Next() (int64, bool) {
+    if s.at > s.n {
+        return 0, false
+    }
+    v := s.at * s.at
+    s.at = s.at + 1
+    return v, true
+}
+
+// ---- an iterator whose element is a Tuple: two names destructure it -------------
+
+class Words {
+    public left List[string]
+    public at int64
+}
+
+impl Iterator[Tuple[string, int64]] for Words {
+    func Next() (Tuple[string, int64], bool) {
+        if this.at >= len(this.left) {
+            return Tuple[string, int64]{"", 0}, false
+        }
+        w := this.left[this.at]
+        this.at = this.at + 1
+        return Tuple[string, int64]{w, len(w)}, true
+    }
+}
+
+// ---- a trait-typed parameter: the loop is a virtual call ------------------------
+
+func drain(it Iterator[int64]) int64 {
+    total := 0
+    for v := range it {
+        total += v
+    }
+    return total
+}
+
+public func main() {
+    // one name: the element itself
+    c := Countdown{at: 3}
+    for v := range c {
+        println(v)                              // 3 2 1
+    }
+
+    // '_' in front just says "no key": the value is still the element
+    c2 := Countdown{at: 2}
+    for _, v := range c2 {
+        println(v)                              // 2 1
+    }
+
+    // a class with Next() needs no trait to be ranged over
+    sq := Squares{n: 3, at: 1}
+    for v := range sq {
+        println(v)                              // 1 4 9
+    }
+
+    // two names: the element is a Tuple, so they are its two halves
+    ws := Words{left: List[string]{"hi", "there"}, at: 0}
+    for w, n := range ws {
+        println(w + "=" + str(n))               // hi=2, there=5
+    }
+
+    // both discarded: the loop still runs to the end
+    ticks := 0
+    c3 := Countdown{at: 4}
+    for range c3 {
+        ticks++
+    }
+    println(ticks)                              // 4
+
+    // break and continue work as they do anywhere else
+    odd := 0
+    c4 := Countdown{at: 6}
+    for v := range c4 {
+        if v == 4 {
+            continue
+        }
+        if v == 1 {
+            break
+        }
+        odd += v
+    }
+    println(odd)                                // 6 + 5 + 3 + 2
+
+    // the loop variable is per-iteration: a closure keeps the value it was made for
+    var fns List[func() int64] = List[func() int64]{}
+    c5 := Countdown{at: 3}
+    for v := range c5 {
+        fns = append(fns, func() int64 { return v })
+    }
+    for _, f := range fns {
+        println(f())                            // 3 2 1
+    }
+
+    // a trait-typed value: Next() is a virtual call
+    println(drain(Countdown{at: 5}))            // 15
+
+    // heterogeneous iterators in one list: the trait is what they have in common
+    var its List[Iterator[int64]] = List[Iterator[int64]]{
+        Countdown{at: 2},
+        Twos{at: 2},
+    }
+    for _, it := range its {
+        println(drain(it))                      // 3, then 4
+    }
+
+    // 'is' works on the instantiated trait
+    var it Iterator[int64] = Countdown{at: 1}
+    println(it is Iterator[int64])              // true
+    println(it is Iterator[string])             // false
+    println(it is Countdown)                    // true
+
+    // Next() can also be called by hand, of course
+    hand := Countdown{at: 2}
+    v, ok := hand.Next()
+    println(str(v) + " " + str(ok))             // 2 true
+    v, ok = hand.Next()
+    println(str(v) + " " + str(ok))             // 1 true
+    v, ok = hand.Next()
+    println(str(v) + " " + str(ok))             // 0 false
+}

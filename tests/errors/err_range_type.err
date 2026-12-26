@@ -1,1 +1,1 @@
-cannot range over int64 (only List[T] and Map[K, V] can be ranged over)
+cannot range over int64 (only List[T], Map[K, V] and an iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)

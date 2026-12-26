@@ -1,0 +1,20 @@
+trait Iterator[T] {
+    func Next() (T, bool)
+}
+
+class Box {
+    public n int64
+}
+
+impl Iterator[int64] for Box {
+    func Next() (int64, bool) { return 0, false }
+}
+
+impl Iterator[string] for Box {
+    func Next() (string, bool) { return "", false }
+}
+
+public func main() {
+    b := Box{n: 1}
+    println(b.n)
+}

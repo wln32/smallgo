@@ -1,0 +1,1 @@
+class 'Box' already implements 'Iterator[int64]': a class can implement only one instantiation of trait 'Iterator' (it has one 'Next' method)

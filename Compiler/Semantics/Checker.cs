@@ -48,6 +48,13 @@ public sealed class Checker {
     /// <summary>Method declarations whose receiver is a generic class, keyed by class name.</summary>
     private readonly Dictionary<string, List<FuncDecl>> _genericMethods = new();
 
+    /// <summary>
+    /// Trait templates: <c>trait Iterator[T]</c>. A template is not a type - only an instantiation
+    /// of it is - so it lives here instead of in <see cref="CheckResult.Traits"/>, the same way a
+    /// generic class lives in <see cref="_genericClasses"/> and not in the class table.
+    /// </summary>
+    private readonly Dictionary<string, TraitDecl> _genericTraits = new();
+
     /// <summary>Type parameters currently in scope (set while instantiating).</summary>
     private Dictionary<string, TypeRef>? _typeSubstitution;
 
@@ -224,8 +231,14 @@ public sealed class Checker {
             foreach (var decl in file.Program.Decls) {
                 if (decl is not TraitDecl trait) continue;
                 string name = Qualified(trait.Name, trait.File);
-                if (_result.Traits.ContainsKey(name)) {
-                    Error(trait.NamePos, $"trait '{trait.Name}' is already declared at {_result.Traits[name].Pos}");
+                if (_genericTraits.ContainsKey(name) || _result.Traits.ContainsKey(name)) {
+                    Error(trait.NamePos, $"trait '{trait.Name}' is already declared at {_genericTraits.GetValueOrDefault(name)?.Pos ?? _result.Traits[name].Pos}");
+                    continue;
+                }
+                if (trait.IsGeneric) {
+                    // a template is not a type: it is instantiated wherever it is named with type
+                    // arguments, so only the declaration is kept here
+                    _genericTraits[name] = trait;
                     continue;
                 }
                 var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
@@ -234,6 +247,90 @@ public sealed class Checker {
                 _result.Traits[name] = info;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a type can be ranged over as an iterator, and what it yields. The protocol is the
+    /// method's shape, not its name's owner: anything with <c>func Next() (T, bool)</c> - a class
+    /// or a trait - is an iterator, so a trait-typed value and a plain class both work.
+    /// </summary>
+    private bool TryIterator(SgType type, out SgType element) {
+        element = SgType.Error;
+        SgType returnType;
+        switch (type.Kind) {
+            case TypeKind.Trait: {
+                if (type.TraitName == null || !_result.Traits.TryGetValue(type.TraitName, out var trait)) return false;
+                if (!trait.MethodByName.TryGetValue("Next", out var signature)) return false;
+                if (signature.ParamTypes.Length != 0) return false;
+                returnType = signature.ReturnType;
+                break;
+            }
+            case TypeKind.Class: {
+                if (type.ClassName == null || !_result.Classes.TryGetValue(type.ClassName, out var cls)) return false;
+                if (!cls.Methods.TryGetValue("Next", out var method)) return false;
+                if (!method.IsInstanceMethod || method.ParamTypes.Length != 0) return false;
+                returnType = method.ReturnType;
+                break;
+            }
+            default:
+                return false;
+        }
+        // the protocol is '(T, bool)': a Tuple of exactly two elements, the second of them a bool
+        if (!returnType.IsTuple || returnType.Elements!.Count != 2) return false;
+        if (returnType.Elements[1].Kind != TypeKind.Bool) return false;
+        element = returnType.Elements[0];
+        return true;
+    }
+
+    /// <summary>
+    /// Creates (or returns) the monomorphized instance of a generic trait: <c>Iterator[int64]</c>.
+    /// The instance is an ordinary <see cref="TraitInfo"/> in the trait table, so everything that
+    /// already understands a trait - impls, trait-typed values, dispatch, `is` - works on it
+    /// without knowing it came from a template.
+    /// </summary>
+    private string? InstantiateTrait(TraitDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
+        string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
+        if (_result.Traits.TryGetValue(instanceName, out var existing)) return existing.Name;
+
+        var substitution = BuildSubstitution(generic.TypeParams, argRefs);
+        var specialized = new Specializer(substitution).Trait(generic, instanceName);
+        var info = new TraitInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
+        info.Symbol = DeclareSymbol(generic.Name, SymbolKind.Trait,
+            generic.NamePos.Line > 0 ? generic.NamePos : generic.Pos, generic.Pos, SgType.Trait(instanceName),
+            generic.IsPublic, null, generic.End);
+
+        var saved = _typeSubstitution;
+        _typeSubstitution = substitution;
+        // resolve in the declaring package, exactly like a class or function instantiation
+        string savedFile = _currentFile;
+        string savedPackage = _currentPackage;
+        _currentFile = generic.File;
+        _currentPackage = PackageOf(generic.File);
+        try {
+            foreach (var method in specialized.Methods) {
+                var minfo = new TraitMethodInfo(method.Name, method, method.Pos) {
+                    ParamTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray(),
+                    ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType),
+                };
+                if (info.MethodByName.ContainsKey(method.Name)) {
+                    Error(method.NamePos.Line > 0 ? method.NamePos : method.Pos,
+                        $"trait '{generic.Name}' already has a method named '{method.Name}'");
+                    continue;
+                }
+                minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
+                    method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
+                    minfo.ReturnType, generic.IsPublic, info.Symbol, method.Body?.End ?? method.Pos);
+                info.Methods.Add(minfo);
+                info.MethodByName[method.Name] = minfo;
+            }
+        } finally {
+            _typeSubstitution = saved;
+            _currentFile = savedFile;
+            _currentPackage = savedPackage;
+        }
+        _result.Traits[instanceName] = info;
+        _ = usePos;
+        return instanceName;
     }
 
     /// <summary>The method signatures of every trait, once the classes exist to resolve them.</summary>
@@ -297,7 +394,15 @@ public sealed class Checker {
             return;
         }
         string traitName = Qualified(impl.Trait.Name, impl.File);
-        if (!_result.Traits.TryGetValue(traitName, out var trait)) {
+        TraitInfo? trait;
+        if (_genericTraits.ContainsKey(traitName)) {
+            // 'impl Iterator[int64] for Countdown': the trait of the impl is an instantiation
+            var resolved = ResolveType(impl.Trait);
+            if (resolved.Kind != TypeKind.Trait) return;      // ResolveType has said what is wrong
+            trait = _result.Traits[resolved.TraitName!];
+        } else if (_result.Traits.TryGetValue(traitName, out var named)) {
+            trait = named;
+        } else {
             Error(impl.Trait.Pos, $"unknown trait '{impl.Trait}'");
             return;
         }
@@ -312,6 +417,17 @@ public sealed class Checker {
             } else {
                 Error(impl.Receiver.Pos, $"unknown class '{impl.Receiver}' (only classes can implement traits)");
             }
+            return;
+        }
+        // A class has one method namespace, so it can carry one 'Next' - which means one
+        // instantiation of a generic trait. (The C++ side has the same wall: two bases that each
+        // declare a pure virtual 'Next' with a different result cannot both be overridden.)
+        if (trait.Template != null && cls.Impls.FirstOrDefault(i => i.Trait.Template == trait.Template) is { } other) {
+            Error(impl.Pos,
+                $"class '{cls.Name}' already implements '{other.Trait.Name}': a class can implement only " +
+                $"one instantiation of trait '{trait.Template.Name}' (it has one " +
+                $"'{other.Trait.Methods[0].Name}' method)");
+            foreach (var method in impl.Methods) CheckImplMethodOnly(cls, trait, method);
             return;
         }
         if (cls.ImplOf(trait.Name) is { } existing) {
@@ -790,6 +906,22 @@ public sealed class Checker {
                 Error(type.Pos, $"class '{simpleName}' is private to package '{PackageOf(namedClass.File)}' (declared in {namedClass.File})");
             }
             return SgType.Class(storedName);
+        }
+
+        // a generic trait: 'Iterator[int64]' names one instantiation of the template, exactly the
+        // way a generic class is named
+        if (_genericTraits.TryGetValue(storedName, out var genericTrait)) {
+            if (!Visible(genericTrait.IsPublic, genericTrait.File)) {
+                Error(type.Pos, $"trait '{simpleName}' is private to package '{PackageOf(genericTrait.File)}' (declared in {genericTrait.File})");
+            }
+            if (type.Args.Count != genericTrait.TypeParams.Count) {
+                Error(type.Pos, $"trait '{simpleName}' needs {genericTrait.TypeParams.Count} type argument(s), got {type.Args.Count}");
+                return SgType.Error;
+            }
+            var traitArgs = type.Args.Select(ResolveType).ToList();
+            if (traitArgs.Any(t => t.Kind == TypeKind.Error)) return SgType.Error;
+            string? traitInstance = InstantiateTrait(genericTrait, traitArgs, type.Args, type.Pos);
+            return traitInstance == null ? SgType.Error : SgType.Trait(traitInstance);
         }
 
         // a trait used as a type: 'var s Show = …' holds any class that implements it, and a call
@@ -1807,8 +1939,29 @@ public sealed class Checker {
                 } else if (subjectType.Kind == TypeKind.Map) {
                     keyType = subjectType.KeyType!;
                     valueType = subjectType.ElemType!;
+                } else if (subjectType.Kind != TypeKind.Error && TryIterator(subjectType, out var element)) {
+                    // An iterator yields one value, so the single-name form binds that value
+                    // (also with a '_' in front of it). Two names only make sense when the element
+                    // is itself a Tuple: then they are its two halves.
+                    bool twoNames = r.KeyName is not null and not "_" && r.ValueName is not null and not "_";
+                    var record = new RangeIterator { Element = element, Destructured = twoNames };
+                    if (twoNames) {
+                        if (element.IsTuple && element.Elements!.Count == 2) {
+                            keyType = element.Elements[0];
+                            valueType = element.Elements[1];
+                        } else {
+                            Error(r.Pos, $"cannot bind two names in an iterator loop: an iterator yields " +
+                                         $"one value, and {element.Display} is not a Tuple[A, B]");
+                        }
+                    } else {
+                        // whichever name the loop writes gets the element
+                        keyType = element;
+                        valueType = element;
+                    }
+                    _result.RangeIterators[r] = record;
                 } else if (subjectType.Kind != TypeKind.Error) {
-                    Error(r.Pos, $"cannot range over {subjectType.Display} (only List[T] and Map[K, V] can be ranged over)");
+                    Error(r.Pos, $"cannot range over {subjectType.Display} (only List[T], Map[K, V] and an " +
+                                 $"iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)");
                 }
 
                 var saved = _scope;

@@ -462,7 +462,7 @@ if cond { } else if c2 { } else { }
 for { }                          // 无限循环
 for cond { }                     // while
 for i := 0; i < n; i++ { }       // 三句形式
-for i, v := range xs { }         // 遍历 List[T]（下标, 元素）或 Map[K,V]（键, 值）
+for i, v := range xs { }         // 遍历 List[T]（下标, 元素）或 Map[K,V]（键, 值），或迭代器（见下）
 for i := range xs { }            // 只要下标 / 只要键
 for _, v := range xs { }         // '_' 丢弃不要的那个
 for range xs { }                 // 两个都丢弃（仍然会迭代 len 次）
@@ -693,7 +693,7 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
   - `range` 是关键字；`_` 表示丢弃那个变量；循环变量在循环作用域内。
   - **长度只取一次**（对齐 Go 的切片语义）：循环体里 `append` 不会让循环无限加长。
   - 空的 / `nil` 容器迭代 0 次；`break`/`continue` 照常。
-  - 只能 range `List[T]` 和 `Map[K, V]`（`string` 不行——我们没有 rune/char 类型）。
+  - 只能 range `List[T]`、`Map[K, V]` 和**迭代器**（`func Next() (T, bool)`，见下节）；`string` 不行 —— 我们没有 rune/char 类型。
   - ⚠️ 和 `if`/`for` 头部一样，range 的**主语里写复合字面量要加括号**：`for _, v := range (List[int64]{1, 2}) {`。
 
 - 容器可以嵌套、可以做参数/返回值/类属性：`List[List[int64]]`、`Map[string, List[Point]]`。
@@ -715,6 +715,57 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
   再交给检查器按名字的类别改写成泛型调用。所以 `fns[i](x)` 能用，而
   `First[i](…)` 会明确报 `'i' is a variable, not a type: 'First' is a generic function, …`。
   `tests/cases/call_by_index.knot` 把这两种用法钉在一起。
+
+### 迭代器与 `for range`（`Iterator[T]`）
+
+`List[T]` 和 `Map[K, V]` 之外，**任何有 `func Next() (T, bool)` 的类型都能被 `range`**——
+协议认的是方法的形状，不是方法挂在哪：
+
+```knot
+trait Iterator[T] {
+    func Next() (T, bool)
+}
+
+class Countdown {
+    public at int64
+}
+
+impl Iterator[int64] for Countdown {
+    func Next() (int64, bool) {
+        if this.at <= 0 { return 0, false }
+        this.at = this.at - 1
+        return this.at + 1, true
+    }
+}
+
+c := Countdown{at: 3}
+for v := range c { println(v) }        // 3 2 1
+```
+
+- `Next()` 每轮调一次，**返回 `(值, false)` 就结束**（那一次的 `值` 丢掉）。
+- **迭代器只产出一个值**：`for v := range it` 里 `v` 就是它；`for _, v := range it` 一样
+  （`_` 只是"第二个我不需要"）；`for range it` 什么也不绑定，但仍然跑到结束。
+- **要绑定两个名字，元素得是 `Tuple[A, B]`**：`for k, v := range it` 时 `k`/`v` 就是那个元组的
+  `Item1`/`Item2`（任一边写 `_` 表示丢掉那半）。元素不是元组时两变量形式报
+  `cannot bind two names in an iterator loop`——不会凭空造一个假的下标出来。
+- 迭代器可以是 **trait 值**（`var it Iterator[int64]`，`Next()` 是虚调用）也可以是**普通类**
+  （有那个方法就行，不用实现 trait）。前者才能装进 `List[Iterator[int64]]`、当参数传，
+  后者零成本、不需要类型系统参与。
+- 循环变量和其他循环一样**每轮一份**（Go 1.22），所以循环里造的闭包各自留住自己那轮的值。
+- 主体只求值一次；**nil 迭代器**是普通的 nil 解引用运行时错误（退出码 1），不是"静默不循环"。
+- `List`/`Map` 的 range **没有**改成走这个协议：它们的下标/键语义、以及"长度只取一次"都保持不变。
+
+**泛型 trait**（`trait Iterator[T]`）是模板：它本身不是类型，`Iterator[int64]` 才是，和泛型类
+一个道理。`impl Iterator[int64] for Countdown` 里的方括号是 trait 的类型实参。
+
+> 一个类**只能实现同一泛型 trait 的一个实例**：Knot 没有方法重载，一个类里 `Next` 只能有一个，
+> 所以 `impl Iterator[int64] for Box` 和 `impl Iterator[string] for Box` 不能共存，检查器直接报
+> `class 'Box' already implements 'Iterator[int64]'`。（Rust 用关联类型 `type Item` 把这件事
+> 变成语法上不可能；C# 用显式接口实现把它们放进两个槽位。Knot v1 选的是禁止 + 说清楚。）
+
+`tests/cases/iterators.knot` 钉住了上面每一条：trait 迭代器、普通类迭代器、元组解构、
+`_, v` 与 `range it`、break/continue、闭包捕获循环变量、`List[Iterator[int64]]` 异构、
+`is Iterator[int64]` / `is Iterator[string]`，以及手动调 `Next()`。
 
 ### 空值处理：`Nullable[T]`、`?.` 与 `??`
 
@@ -967,6 +1018,12 @@ func (b Box[T]) Get() T { ... }       // 方法：接收者写 Box[T]，类型�
 func (b Box[T]) Set(v T) { ... }
 
 func First[T](xs List[T], fallback T) T { ... }    // 泛型函数
+
+trait Iterator[T] {                   // 泛型 trait：模板，本身不是类型（见"迭代器"一节）
+    func Next() (T, bool)
+}
+
+impl Iterator[int64] for Countdown { ... }          // impl 的方括号是 trait 的类型实参
 
 a := Box[int64]{value: 1}             // 构造时必须写类型实参
 b := Box[string]{value: "hi"}
