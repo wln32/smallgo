@@ -49,6 +49,46 @@ public sealed class Interpreter {
     public Interpreter(CheckResult info, TextWriter output) {
         _info = info;
         _out = output;
+        PrepareAst();
+    }
+
+    /// <summary>The functions the calls in this program name - see <see cref="PrepareAst"/>.</summary>
+    private readonly List<FuncInfo> _callees = new();
+
+    /// <summary>
+    /// One pass over what the checker recorded, so that evaluating a node reads a field instead of
+    /// probing a dictionary. Three answers are looked up over and over, and none of them can change
+    /// once checking is done, because all three are keyed by the node itself:
+    ///
+    ///   - how a value has to be coerced to its static type (an int32 to wrap, an int to widen);
+    ///   - the name an identifier is looked up under ('pkg.x' outside the entry package - building
+    ///     that string on every read was pure waste);
+    ///   - which function a call names: with the callee known, a call is a table read and an
+    ///     argument list, and a generic call no longer has to build its instantiation name.
+    /// </summary>
+    private void PrepareAst() {
+        foreach (var (node, type) in _info.Types) {
+            if (node is not Expr expr) continue;
+            expr.Coercion = type.Kind switch {
+                TypeKind.Int32 => CoerceKind.Int32,
+                TypeKind.Int => CoerceKind.Int,
+                TypeKind.Float or TypeKind.UntypedFloat => CoerceKind.Float,
+                _ => CoerceKind.None,
+            };
+            if (expr is IdentExpr id) id.ResolvedName = NameIn(id.Name, id.Pos.File);
+        }
+        foreach (var (node, resolved) in _info.PackageRefs) {
+            if (node is not CallExpr call) continue;
+            if (!_info.Functions.TryGetValue(resolved, out var function)) continue;
+            call.CalleeIndex = _callees.Count;
+            _callees.Add(function);
+        }
+    }
+
+    /// <summary>The name a declaration of <paramref name="file"/>'s package is stored under.</summary>
+    private string NameIn(string name, string file) {
+        string package = PackageOf(file);
+        return package.Length == 0 || package == _info.EntryPackage ? name : package + "." + name;
     }
 
     // --------------------------------------------------------------- packages
@@ -71,13 +111,14 @@ public sealed class Interpreter {
             : _currentPackage + "." + name;
 
     /// <summary>An identifier: a local (simple name), else a program-level name of this package.</summary>
-    private SgValue LookupIdent(string name, Env env, SourcePos pos) {
-        string mapped = MapName(name);
+    private SgValue LookupIdent(IdentExpr id, Env env) {
+        string name = id.Name;
+        string mapped = id.ResolvedName ?? MapName(name);
         if (mapped != name && _root.TryGet(mapped, out var global)) return global;
         if (env.TryGet(name, out var value)) return value;
         // a function name in a value position: the function itself (C1 first-class functions)
         if (LookupFunction(name) is { } fn) return SgValue.Function(fn);
-        throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+        throw new SgRuntimeError(id.Pos, $"internal error: unresolved identifier '{name}'");
     }
 
     private FuncInfo? LookupFunction(string name) {
@@ -155,6 +196,7 @@ public sealed class Interpreter {
             throw new SgRuntimeError(main.Pos, "'main' must not return a value");
         }
         CallFunction(main, Array.Empty<SgValue>(), main.Pos);
+
     }
 
     private void InitializeGlobals() {
@@ -618,8 +660,22 @@ public sealed class Interpreter {
 
     private SgValue Eval(Expr expr, Env env) {
         var value = EvalRaw(expr, env);
-        if (_info.Types.TryGetValue(expr, out var type)) return Coerce(value, type);
-        return value;
+        // what the node's static type asks of the value, worked out once (see PrepareAst): most
+        // expressions ask for nothing, and asking should cost a field read, not a lookup
+        switch (expr.Coercion) {
+            case CoerceKind.Int32:
+                return value.Kind switch {
+                    SgKind.Float => SgValue.Int(Wrap32((long)value.FloatValue)),
+                    SgKind.Int => SgValue.Int(Wrap32(value.IntValue)),
+                    _ => value,
+                };
+            case CoerceKind.Int:
+                return value.Kind == SgKind.Float ? SgValue.Int((long)value.FloatValue) : value;
+            case CoerceKind.Float:
+                return value.Kind == SgKind.Int ? SgValue.Float(value.IntValue) : value;
+            default:
+                return value;
+        }
     }
 
     private SgValue EvalRaw(Expr expr, Env env) {
@@ -633,7 +689,7 @@ public sealed class Interpreter {
             case NilLit: return SgValue.Nil;
             case ErrorExpr:
                 throw new SgRuntimeError(expr.Pos, "internal error: an expression failed to parse");
-            case IdentExpr id: return LookupIdent(id.Name, env, id.Pos);
+            case IdentExpr id: return LookupIdent(id, env);
             case UnaryExpr u: return EvalUnary(u, env);
             case BinaryExpr b: return EvalBinary(b, env);
             case CallExpr c: return EvalCall(c, env);
@@ -1052,6 +1108,11 @@ public sealed class Interpreter {
     }
 
     private SgValue EvalCall(CallExpr call, Env env) {
+        // the function this call names, if the checker could name one: no lookup, no name
+        // building, no instantiation name - the call is a table read and an argument list
+        if (call.CalleeIndex >= 0) {
+            return CallFunction(_callees[call.CalleeIndex], EvalArgs(call.Args, env), call.Pos);
+        }
         if (call.Callee is IdentExpr id) {
             if (IsBuiltinName(id.Name)) {
                 // the arguments are evaluated here, then the builtin is applied to them - which is
@@ -1390,33 +1451,6 @@ public sealed class Interpreter {
 
     private string TypeName(Expr target) {
         return _info.Types.TryGetValue(target, out var t) ? t.Display : "value";
-    }
-
-    private static SgValue Coerce(SgValue value, SgType type) {
-        switch (type.Kind) {
-            // An int32 is a 32-bit two's-complement integer: converting into one truncates, and
-            // every expression the checker typed int32 wraps. (The C++ side gets the same from
-            // int32_t and -fwrapv.)
-            case TypeKind.Int32:
-                return value.Kind switch {
-                    SgKind.Float => SgValue.Int(Wrap32((long)value.FloatValue)),
-                    SgKind.Int => SgValue.Int(Wrap32(value.IntValue)),
-                    _ => value,
-                };
-            case TypeKind.Int:
-                return value.Kind switch {
-                    SgKind.Float => SgValue.Int((long)value.FloatValue),
-                    _ => value,
-                };
-            case TypeKind.Float:
-            case TypeKind.UntypedFloat:
-                return value.Kind switch {
-                    SgKind.Int => SgValue.Float(value.IntValue),
-                    _ => value,
-                };
-            default:
-                return value;
-        }
     }
 
     /// <summary>Keeps only the low 32 bits, sign-extended - what an int32 operation does.</summary>

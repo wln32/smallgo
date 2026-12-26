@@ -547,6 +547,28 @@ public sealed class ContinueStmt : Stmt {
 
 public abstract class Expr : Node {
     protected Expr(SourcePos pos) : base(pos) { }
+
+    /// <summary>
+    /// How the interpreter has to turn this expression's value into its static type. Filled once
+    /// from the type the checker recorded, so evaluating the node reads a field instead of probing
+    /// the type dictionary again - and again for every iteration of every loop.
+    /// </summary>
+    public CoerceKind Coercion { get; set; }
+}
+
+/// <summary>The conversions a runtime value can need on its way to its static type.</summary>
+public enum CoerceKind {
+    /// <summary>The value already is what its type says.</summary>
+    None,
+
+    /// <summary>A 32-bit integer: the low 32 bits, sign-extended.</summary>
+    Int32,
+
+    /// <summary>An int64, which a float has to be cut down to.</summary>
+    Int,
+
+    /// <summary>A float64, which an int has to be widened to.</summary>
+    Float,
 }
 
 /// <summary>Placeholder for an expression the parser could not read (error recovery).</summary>
@@ -605,6 +627,12 @@ public sealed class NilLit : Expr {
 public sealed class IdentExpr : Expr {
     public string Name { get; }
 
+    /// <summary>
+    /// The name this identifier is looked up under: 'x' in the entry package, 'pkg.x' in any other.
+    /// Worked out once, so that reading a variable does not build a string every time.
+    /// </summary>
+    public string? ResolvedName { get; set; }
+
     public IdentExpr(SourcePos pos, string name) : base(pos) {
         Name = name;
     }
@@ -639,6 +667,15 @@ public sealed class CallExpr : Expr {
 
     /// <summary>Explicit type arguments of a generic function call: <c>First[int64](xs, 0)</c>.</summary>
     public List<TypeRef> TypeArgs { get; set; } = new();
+
+    /// <summary>
+    /// Where the function this call names lives in the interpreter's table, or -1 when the callee
+    /// is not a function it can name ahead of time (a value, a closure, a method of a class). The
+    /// checker knows which function a call means; without this the interpreter worked it out again
+    /// on every execution, by name, by dictionary lookup, and - for a generic - by building the
+    /// instantiation name string.
+    /// </summary>
+    public int CalleeIndex { get; set; } = -1;
 
     public CallExpr(SourcePos pos, Expr callee, List<Expr> args) : base(pos) {
         Callee = callee;

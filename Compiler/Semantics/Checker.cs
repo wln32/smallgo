@@ -3273,6 +3273,7 @@ public sealed class Checker {
                 return SgType.Error;
             }
             CheckArguments(c, InstanceName(LocalRef(name), argTypes), instance.ParamTypes);
+            _result.PackageRefs[c] = instance.Name;      // the instance this call is, for the interpreter
             return instance.ReturnType;
         }
 
@@ -3290,6 +3291,7 @@ public sealed class Checker {
                 Error(id.Pos, $"function '{name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
             }
             CheckArguments(c, name, fn.ParamTypes);
+            _result.PackageRefs[c] = fn.Name;            // the function this call is, for the interpreter
             return fn.ReturnType;
         }
 
