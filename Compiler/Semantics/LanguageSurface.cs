@@ -16,7 +16,7 @@ public static class LanguageSurface {
 
     /// <summary>Builtin type names (the ones that are not classes or traits of the program).</summary>
     public static readonly string[] BuiltinTypes = {
-        "int64", "float64", "bool", "string", "List", "Map", "Nullable", "Tuple",
+        "int64", "int32", "float64", "bool", "string", "List", "Map", "Nullable", "Tuple",
     };
 
     public readonly record struct Builtin(string Name, string Signature, string Doc);
@@ -66,6 +66,7 @@ public static class LanguageSurface {
 
     private static readonly Dictionary<string, string> TypeDocs = new(StringComparer.Ordinal) {
         ["int64"] = "64-bit signed integer",
+        ["int32"] = "32-bit signed integer; a rune literal (\'a\') is one",
         ["float64"] = "64-bit floating point",
         ["bool"] = "true or false",
         ["string"] = "immutable text",

@@ -193,6 +193,7 @@ public static class AstCloner {
             case IntLit x: return new IntLit(x.Pos, x.Value);
             case FloatLit x: return new FloatLit(x.Pos, x.Value);
             case StringLit x: return new StringLit(x.Pos, x.Value);
+            case RuneLit x: return new RuneLit(x.Pos, x.Value);
             case BoolLit x: return new BoolLit(x.Pos, x.Value);
             case NilLit x: return new NilLit(x.Pos);
             case IdentExpr x: return new IdentExpr(x.Pos, x.Name);

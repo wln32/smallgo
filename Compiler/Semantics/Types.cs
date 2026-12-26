@@ -2,6 +2,8 @@ namespace Knot.Semantics;
 
 public enum TypeKind {
     Int,
+    /// <summary>A 32-bit signed integer: also what a rune literal ('a') is.</summary>
+    Int32,
     Float,
     Bool,
     String,
@@ -62,6 +64,7 @@ public sealed class SgType {
     }
 
     public static readonly SgType Int = new(TypeKind.Int);
+    public static readonly SgType Int32 = new(TypeKind.Int32);
     public static readonly SgType Float = new(TypeKind.Float);
     public static readonly SgType Bool = new(TypeKind.Bool);
     public static readonly SgType String = new(TypeKind.String);
@@ -121,7 +124,7 @@ public sealed class SgType {
 
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;
 
-    public bool IsNumeric => Kind is TypeKind.Int or TypeKind.Float or TypeKind.UntypedInt or TypeKind.UntypedFloat;
+    public bool IsNumeric => Kind is TypeKind.Int or TypeKind.Int32 or TypeKind.Float or TypeKind.UntypedInt or TypeKind.UntypedFloat;
 
     public bool IsClass => Kind == TypeKind.Class;
 
@@ -138,6 +141,7 @@ public sealed class SgType {
         get {
             switch (Kind) {
                 case TypeKind.Int: return "int64";
+                case TypeKind.Int32: return "int32";
                 case TypeKind.Float: return "float64";
                 case TypeKind.Bool: return "bool";
                 case TypeKind.String: return "string";

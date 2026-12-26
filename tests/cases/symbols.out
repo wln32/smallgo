@@ -8,26 +8,32 @@ symbols:
   Method Sum : int64 in Point public @ tests/cases/symbols.knot:9:23 (2 refs)
   Function First : <error> public @ tests/cases/symbols.knot:21:13 (1 refs)
   TypeParameter T : type parameter in First @ tests/cases/symbols.knot:21:19 (3 refs)
-  Function divmod : Tuple[int64, int64] @ tests/cases/symbols.knot:30:6 (1 refs)
-  Parameter a : int64 in divmod @ tests/cases/symbols.knot:30:13 (2 refs)
-  Parameter b : int64 in divmod @ tests/cases/symbols.knot:30:22 (2 refs)
-  Function helper : int64 @ tests/cases/symbols.knot:34:6 (1 refs)
-  Parameter n : int64 in helper @ tests/cases/symbols.knot:34:13 (1 refs)
-  Function main : void public @ tests/cases/symbols.knot:39:13 (0 refs)
+  Function Each : <error> public @ tests/cases/symbols.knot:32:13 (1 refs)
+  TypeParameter T : type parameter in Each @ tests/cases/symbols.knot:32:18 (1 refs)
+  Function divmod : Tuple[int64, int64] @ tests/cases/symbols.knot:40:6 (1 refs)
+  Parameter a : int64 in divmod @ tests/cases/symbols.knot:40:13 (2 refs)
+  Parameter b : int64 in divmod @ tests/cases/symbols.knot:40:22 (2 refs)
+  Function helper : int64 @ tests/cases/symbols.knot:44:6 (1 refs)
+  Parameter n : int64 in helper @ tests/cases/symbols.knot:44:13 (1 refs)
+  Function main : void public @ tests/cases/symbols.knot:49:13 (0 refs)
   Constant Limit : untyped int public @ tests/cases/symbols.knot:28:14 (1 refs)
-  Variable doubled : int64 in helper @ tests/cases/symbols.knot:35:5 (1 refs)
-  Variable p : Point in main @ tests/cases/symbols.knot:40:5 (2 refs)
-  Variable total : int64 in main @ tests/cases/symbols.knot:41:5 (1 refs)
+  Variable doubled : int64 in helper @ tests/cases/symbols.knot:45:5 (1 refs)
+  Variable p : Point in main @ tests/cases/symbols.knot:50:5 (2 refs)
+  Variable total : int64 in main @ tests/cases/symbols.knot:51:5 (1 refs)
   Method Get : Point in Box public @ tests/cases/symbols.knot:17:24 (1 refs)
-  Variable box : Box[Point] in main @ tests/cases/symbols.knot:44:5 (1 refs)
-  Variable q : int64 in main @ tests/cases/symbols.knot:49:5 (1 refs)
-  Variable r : int64 in main @ tests/cases/symbols.knot:49:8 (1 refs)
-  Variable i : int64 in main @ tests/cases/symbols.knot:52:9 (1 refs)
-  Variable v : int64 in main @ tests/cases/symbols.knot:52:12 (1 refs)
+  Variable box : Box[Point] in main @ tests/cases/symbols.knot:54:5 (1 refs)
+  Variable q : int64 in main @ tests/cases/symbols.knot:59:5 (1 refs)
+  Variable r : int64 in main @ tests/cases/symbols.knot:59:8 (1 refs)
+  Variable i : int64 in main @ tests/cases/symbols.knot:62:9 (1 refs)
+  Variable v : int64 in main @ tests/cases/symbols.knot:62:12 (1 refs)
   Parameter p : Point in Sum @ tests/cases/symbols.knot:9:14 (2 refs)
   Parameter b : Box[Point] in Get @ tests/cases/symbols.knot:17:14 (1 refs)
   Parameter xs : List[string] in First @ tests/cases/symbols.knot:21:22 (2 refs)
   Parameter fallback : string in First @ tests/cases/symbols.knot:21:34 (1 refs)
+  Parameter xs : List[int64] in Each @ tests/cases/symbols.knot:32:21 (1 refs)
+  Variable n : int64 in Each @ tests/cases/symbols.knot:33:5 (1 refs)
+  Variable i : int64 in Each @ tests/cases/symbols.knot:34:9 (1 refs)
+  Variable v : int64 in Each @ tests/cases/symbols.knot:34:12 (1 refs)
 names:
   tests/cases/symbols.knot:4:14 decl Point -> Class Point
   tests/cases/symbols.knot:5:12 decl x -> Property x
@@ -59,43 +65,55 @@ names:
   tests/cases/symbols.knot:23:16 use  xs -> Parameter xs
   tests/cases/symbols.knot:25:12 use  fallback -> Parameter fallback
   tests/cases/symbols.knot:28:14 decl Limit -> Constant Limit
-  tests/cases/symbols.knot:30:6 decl divmod -> Function divmod
-  tests/cases/symbols.knot:30:13 decl a -> Parameter a
-  tests/cases/symbols.knot:30:22 decl b -> Parameter b
-  tests/cases/symbols.knot:31:12 use  a -> Parameter a
-  tests/cases/symbols.knot:31:16 use  b -> Parameter b
-  tests/cases/symbols.knot:31:19 use  a -> Parameter a
-  tests/cases/symbols.knot:31:23 use  b -> Parameter b
-  tests/cases/symbols.knot:34:6 decl helper -> Function helper
-  tests/cases/symbols.knot:34:13 decl n -> Parameter n
-  tests/cases/symbols.knot:35:5 decl doubled -> Variable doubled
-  tests/cases/symbols.knot:35:16 use  n -> Parameter n
-  tests/cases/symbols.knot:36:12 use  doubled -> Variable doubled
-  tests/cases/symbols.knot:39:13 decl main -> Function main
-  tests/cases/symbols.knot:40:5 decl p -> Variable p
-  tests/cases/symbols.knot:40:10 use  Point -> Class Point
-  tests/cases/symbols.knot:41:5 decl total -> Variable total
-  tests/cases/symbols.knot:41:14 use  p -> Variable p
-  tests/cases/symbols.knot:41:16 use  Sum -> Method Sum
-  tests/cases/symbols.knot:41:24 use  helper -> Function helper
-  tests/cases/symbols.knot:41:31 use  Limit -> Constant Limit
-  tests/cases/symbols.knot:42:13 use  total -> Variable total
-  tests/cases/symbols.knot:44:5 decl box -> Variable box
-  tests/cases/symbols.knot:44:12 use  Box -> Class Box
-  tests/cases/symbols.knot:44:16 use  Point -> Class Point
-  tests/cases/symbols.knot:44:16 use  Point -> Class Point
-  tests/cases/symbols.knot:44:16 use  Point -> Class Point
-  tests/cases/symbols.knot:44:30 use  p -> Variable p
-  tests/cases/symbols.knot:45:13 use  box -> Variable box
-  tests/cases/symbols.knot:45:17 use  Get -> Method Get
-  tests/cases/symbols.knot:45:23 use  Sum -> Method Sum
-  tests/cases/symbols.knot:47:13 use  First -> Function First
-  tests/cases/symbols.knot:49:5 decl q -> Variable q
-  tests/cases/symbols.knot:49:8 decl r -> Variable r
-  tests/cases/symbols.knot:49:13 use  divmod -> Function divmod
-  tests/cases/symbols.knot:50:13 use  q -> Variable q
-  tests/cases/symbols.knot:50:17 use  r -> Variable r
-  tests/cases/symbols.knot:52:9 decl i -> Variable i
-  tests/cases/symbols.knot:52:12 decl v -> Variable v
-  tests/cases/symbols.knot:53:17 use  i -> Variable i
-  tests/cases/symbols.knot:53:21 use  v -> Variable v
+  tests/cases/symbols.knot:32:13 decl Each -> Function Each
+  tests/cases/symbols.knot:32:18 decl T -> TypeParameter T
+  tests/cases/symbols.knot:32:21 decl xs -> Parameter xs
+  tests/cases/symbols.knot:32:29 use  T -> TypeParameter T
+  tests/cases/symbols.knot:33:5 decl n -> Variable n
+  tests/cases/symbols.knot:34:9 decl i -> Variable i
+  tests/cases/symbols.knot:34:12 decl v -> Variable v
+  tests/cases/symbols.knot:34:23 use  xs -> Parameter xs
+  tests/cases/symbols.knot:35:14 use  i -> Variable i
+  tests/cases/symbols.knot:35:26 use  v -> Variable v
+  tests/cases/symbols.knot:37:12 use  n -> Variable n
+  tests/cases/symbols.knot:40:6 decl divmod -> Function divmod
+  tests/cases/symbols.knot:40:13 decl a -> Parameter a
+  tests/cases/symbols.knot:40:22 decl b -> Parameter b
+  tests/cases/symbols.knot:41:12 use  a -> Parameter a
+  tests/cases/symbols.knot:41:16 use  b -> Parameter b
+  tests/cases/symbols.knot:41:19 use  a -> Parameter a
+  tests/cases/symbols.knot:41:23 use  b -> Parameter b
+  tests/cases/symbols.knot:44:6 decl helper -> Function helper
+  tests/cases/symbols.knot:44:13 decl n -> Parameter n
+  tests/cases/symbols.knot:45:5 decl doubled -> Variable doubled
+  tests/cases/symbols.knot:45:16 use  n -> Parameter n
+  tests/cases/symbols.knot:46:12 use  doubled -> Variable doubled
+  tests/cases/symbols.knot:49:13 decl main -> Function main
+  tests/cases/symbols.knot:50:5 decl p -> Variable p
+  tests/cases/symbols.knot:50:10 use  Point -> Class Point
+  tests/cases/symbols.knot:51:5 decl total -> Variable total
+  tests/cases/symbols.knot:51:14 use  p -> Variable p
+  tests/cases/symbols.knot:51:16 use  Sum -> Method Sum
+  tests/cases/symbols.knot:51:24 use  helper -> Function helper
+  tests/cases/symbols.knot:51:31 use  Limit -> Constant Limit
+  tests/cases/symbols.knot:52:13 use  total -> Variable total
+  tests/cases/symbols.knot:54:5 decl box -> Variable box
+  tests/cases/symbols.knot:54:12 use  Box -> Class Box
+  tests/cases/symbols.knot:54:16 use  Point -> Class Point
+  tests/cases/symbols.knot:54:16 use  Point -> Class Point
+  tests/cases/symbols.knot:54:16 use  Point -> Class Point
+  tests/cases/symbols.knot:54:30 use  p -> Variable p
+  tests/cases/symbols.knot:55:13 use  box -> Variable box
+  tests/cases/symbols.knot:55:17 use  Get -> Method Get
+  tests/cases/symbols.knot:55:23 use  Sum -> Method Sum
+  tests/cases/symbols.knot:57:13 use  First -> Function First
+  tests/cases/symbols.knot:59:5 decl q -> Variable q
+  tests/cases/symbols.knot:59:8 decl r -> Variable r
+  tests/cases/symbols.knot:59:13 use  divmod -> Function divmod
+  tests/cases/symbols.knot:60:13 use  q -> Variable q
+  tests/cases/symbols.knot:60:17 use  r -> Variable r
+  tests/cases/symbols.knot:62:9 decl i -> Variable i
+  tests/cases/symbols.knot:62:12 decl v -> Variable v
+  tests/cases/symbols.knot:63:17 use  i -> Variable i
+  tests/cases/symbols.knot:63:21 use  v -> Variable v
+  tests/cases/symbols.knot:66:13 use  Each -> Function Each

@@ -516,6 +516,9 @@ Check ($typeHover.result.contents.value -like '*builtin type*') "hover on 'int64
 
 $surfaceCompletion = @(($messages | Where-Object { $_.id -eq 63 } | Select-Object -First 1).result.items)
 $surfaceLabels = @($surfaceCompletion | ForEach-Object { $_.label })
+Check ($surfaceLabels -contains 'int32') "completion offers the builtin type 'int32'"
+$int32Item = $surfaceCompletion | Where-Object { $_.label -eq 'int32' } | Select-Object -First 1
+Check ($int32Item.detail -like '*32-bit signed integer*') "the completion detail says what int32 is"
 Check ($surfaceLabels -contains 'println') "completion offers the builtin function 'println'"
 Check ($surfaceLabels -contains 'append') "completion offers the builtin function 'append'"
 Check ($surfaceLabels -contains 'package') "completion offers the 'package' keyword"

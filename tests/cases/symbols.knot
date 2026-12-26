@@ -27,6 +27,16 @@ public func First[T](xs List[T], fallback T) T {
 
 public const Limit = 3
 
+// a range loop inside a generic: the two loop names have to keep their own positions (the symbol
+// table keys a declaration by its position), or 'v' would silently become 'i'
+public func Each[T](xs List[T]) int64 {
+    n := 0
+    for i, v := range xs {
+        n += i + len(str(v))
+    }
+    return n
+}
+
 func divmod(a int64, b int64) (q int64, r int64) {
     return a / b, a % b
 }
@@ -52,4 +62,6 @@ public func main() {
     for i, v := range (List[int64]{1, 2}) {
         println(i + v)
     }
+
+    println(Each[int64](List[int64]{1, 2}))
 }

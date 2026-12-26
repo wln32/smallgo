@@ -67,6 +67,7 @@ public sealed class Lexer {
             case TokenKind.Int:
             case TokenKind.Float:
             case TokenKind.String:
+            case TokenKind.Rune:
             case TokenKind.LispForm:
             case TokenKind.Nil:
             case TokenKind.True:
@@ -152,6 +153,7 @@ public sealed class Lexer {
             if (IsIdentStart(ch)) return ScanIdent(start);
             if (ch >= '0' && ch <= '9') return ScanNumber(start);
             if (ch == '"') return ScanString(start);
+            if (ch == '\'') return ScanRune(start);
             if (ch == '`') return ScanRawString(start);
 
             switch (ch) {
@@ -423,14 +425,48 @@ public sealed class Lexer {
 
     // ----------------------------------------------------------------- strings
 
+    /// <summary>
+    /// <c>'a'</c>: a Unicode code point. It is one character of source - so a rune in the
+    /// supplementary planes is written as the character itself, not as an escape - and its value
+    /// is that code point, as an int32. The escapes are the same ones a string has.
+    /// </summary>
+    private Token ScanRune(SourcePos start) {
+        string text = ScanQuoted('\'', start);
+        if (text.Length == 0) {
+            _diags.Error(start, "empty rune literal: write the character between the quotes");
+            _prevKind = TokenKind.Rune;
+            return new Token(TokenKind.Rune, "0", start);
+        }
+        int codePoint;
+        try {
+            codePoint = char.ConvertToUtf32(text, 0);
+        } catch (ArgumentException) {
+            _diags.Error(start, "a rune literal must be one valid character");
+            _prevKind = TokenKind.Rune;
+            return new Token(TokenKind.Rune, "0", start);
+        }
+        if (text.Length != (codePoint > 0xFFFF ? 2 : 1)) {
+            _diags.Error(start, "a rune literal holds exactly one character ('ab' is a string: use \"ab\")");
+        }
+        _prevKind = TokenKind.Rune;
+        return new Token(TokenKind.Rune, codePoint.ToString(System.Globalization.CultureInfo.InvariantCulture), start);
+    }
+
     private Token ScanString(SourcePos start) {
+        string text = ScanQuoted('"', start);
+        _prevKind = TokenKind.String;    // a string ends a statement, like any other literal
+        return new Token(TokenKind.String, text, start);
+    }
+
+    /// <summary>The body of a quoted literal: both quote styles decode the same escapes.</summary>
+    private string ScanQuoted(char quote, SourcePos start) {
         Advance(); // opening quote
         var sb = new StringBuilder();
         bool terminated = false;
         while (_pos < _src.Length) {
             char c = _src[_pos];
             if (c == '\n') break;
-            if (c == '"') {
+            if (c == quote) {
                 Advance();
                 terminated = true;
                 break;
@@ -466,8 +502,7 @@ public sealed class Lexer {
             Advance();
         }
         if (!terminated) _diags.Error(start, "unterminated string literal");
-        _prevKind = TokenKind.String;
-        return new Token(TokenKind.String, sb.ToString(), start);
+        return sb.ToString();
     }
 
     private void AppendHexEscape(StringBuilder sb, int digits, SourcePos start) {

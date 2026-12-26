@@ -1258,6 +1258,10 @@ public sealed class Parser {
                 Advance();
                 return new StringLit(token.Pos, token.Text);
 
+            case TokenKind.Rune:
+                Advance();
+                return new RuneLit(token.Pos, int.Parse(token.Text, CultureInfo.InvariantCulture));
+
             case TokenKind.True:
                 Advance();
                 return new BoolLit(token.Pos, true);

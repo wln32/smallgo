@@ -167,6 +167,7 @@ public sealed class SgValue {
     public static SgValue Zero(SgType type) {
         switch (type.Kind) {
             case TypeKind.Int: return Int(0);
+            case TypeKind.Int32: return Int(0);
             case TypeKind.Float: return Float(0);
             case TypeKind.Bool: return False;
             case TypeKind.String: return String("");

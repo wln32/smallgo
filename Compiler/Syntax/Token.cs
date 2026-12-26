@@ -9,6 +9,8 @@ public enum TokenKind {
     Int,
     Float,
     String,
+    /// <summary>'a' - a Unicode code point; its text is that code point in decimal.</summary>
+    Rune,
 
     /// <summary>Raw source text of the Lisp form that follows the <c>comptime</c> keyword.</summary>
     LispForm,

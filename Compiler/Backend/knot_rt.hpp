@@ -31,6 +31,7 @@
 /* The basic types of the language are plain C types behind a name, so int64 arithmetic in the
    generated code is int64 arithmetic. */
 using kn_int64 = int64_t;
+using kn_int32 = int32_t;   /* also what a rune literal ('a') is */
 using kn_float64 = double;
 using kn_bool = bool;
 
@@ -155,6 +156,7 @@ template <class T> static KnCell<T>* kn_cell(const T& v) {
    default is "scanned", and only the scalars are marked. */
 template <class T> struct KnIsAtomic            { static constexpr kn_bool value = false; };
 template <> struct KnIsAtomic<kn_int64>         { static constexpr kn_bool value = true; };
+template <> struct KnIsAtomic<kn_int32>         { static constexpr kn_bool value = true; };
 template <> struct KnIsAtomic<kn_float64>       { static constexpr kn_bool value = true; };
 template <> struct KnIsAtomic<kn_bool>          { static constexpr kn_bool value = true; };
 
@@ -468,6 +470,10 @@ template <> struct KnKey<kn_int64> {
     static kn_bool eq(kn_int64 a, kn_int64 b) { return a == b; }
     static kn_bool lt(kn_int64 a, kn_int64 b) { return a < b; }
 };
+template <> struct KnKey<kn_int32> {
+    static kn_bool eq(kn_int32 a, kn_int32 b) { return a == b; }
+    static kn_bool lt(kn_int32 a, kn_int32 b) { return a < b; }
+};
 template <> struct KnKey<kn_bool> {
     static kn_bool eq(kn_bool a, kn_bool b) { return a == b; }
     static kn_bool lt(kn_bool a, kn_bool b) { return (int)a < (int)b; }
@@ -574,6 +580,12 @@ template <class K, class V> static KnList<V>* KnValues(const KnMap<K, V>* map) {
 static void kn_print_into(KnBuf& b, kn_int64 v, int depth) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%lld", (long long)v);
+    b.add(buf);
+}
+
+static void kn_print_into(KnBuf& b, kn_int32 v, int depth) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%d", (int)v);
     b.add(buf);
 }
 

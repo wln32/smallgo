@@ -562,6 +562,18 @@ public sealed class FloatLit : Expr {
     }
 }
 
+/// <summary>
+/// <c>'a'</c>: one Unicode code point, of type <c>int32</c> (Go's rune). It is a literal of
+/// its own rather than an untyped number, so <c>var c = 'a'</c> gives <c>c</c> the type int32.
+/// </summary>
+public sealed class RuneLit : Expr {
+    public int Value { get; }
+
+    public RuneLit(SourcePos pos, int value) : base(pos) {
+        Value = value;
+    }
+}
+
 public sealed class StringLit : Expr {
     public string Value { get; }
 

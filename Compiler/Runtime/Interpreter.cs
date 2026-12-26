@@ -621,6 +621,7 @@ public sealed class Interpreter {
         switch (expr) {
             case IntLit i: return SgValue.Int(i.Value);
             case FloatLit f: return SgValue.Float(f.Value);
+            case RuneLit r: return SgValue.Int(r.Value);      // a code point, held as an int32
             case StringLit s: return SgValue.String(s.Value);
             case BoolLit b: return SgValue.Bool(b.Value);
             case NilLit: return SgValue.Nil;
@@ -1206,7 +1207,7 @@ public sealed class Interpreter {
     /// <summary>The names the interpreter handles itself, before any function of the program.</summary>
     private static bool IsBuiltinName(string name) => name is "print" or "println" or "len" or "str" or
         "panic" or "append" or "has" or "delete" or "keys" or "values" or
-        "int64" or "float64" or "string" or "bool";
+        "int64" or "int32" or "float64" or "string" or "bool";
 
     /// <summary>
     /// Applies a builtin to arguments that have already been evaluated. Keeping the two steps
@@ -1294,7 +1295,7 @@ public sealed class Interpreter {
             }
         }
 
-        if (name is "int64" or "float64" or "string" or "bool") {
+        if (name is "int64" or "int32" or "float64" or "string" or "bool") {
             // The conversion itself is performed by the type recorded on this call node.
             return args[0];
         }
@@ -1316,6 +1317,15 @@ public sealed class Interpreter {
 
     private static SgValue Coerce(SgValue value, SgType type) {
         switch (type.Kind) {
+            // An int32 is a 32-bit two's-complement integer: converting into one truncates, and
+            // every expression the checker typed int32 wraps. (The C++ side gets the same from
+            // int32_t and -fwrapv.)
+            case TypeKind.Int32:
+                return value.Kind switch {
+                    SgKind.Float => SgValue.Int(Wrap32((long)value.FloatValue)),
+                    SgKind.Int => SgValue.Int(Wrap32(value.IntValue)),
+                    _ => value,
+                };
             case TypeKind.Int:
                 return value.Kind switch {
                     SgKind.Float => SgValue.Int((long)value.FloatValue),
@@ -1331,6 +1341,9 @@ public sealed class Interpreter {
                 return value;
         }
     }
+
+    /// <summary>Keeps only the low 32 bits, sign-extended - what an int32 operation does.</summary>
+    private static long Wrap32(long value) => (int)(uint)value;
 
     private static double AsDouble(SgValue v, SourcePos pos) {
         return v.Kind switch {

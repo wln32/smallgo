@@ -979,6 +979,7 @@ public sealed class Checker {
         }
         switch (type.Name) {
             case "int64": return Scalar(type, SgType.Int);
+            case "int32": return Scalar(type, SgType.Int32);
             case "float64": return Scalar(type, SgType.Float);
             case "bool": return Scalar(type, SgType.Bool);
             case "string": return Scalar(type, SgType.String);
@@ -998,7 +999,7 @@ public sealed class Checker {
                 }
                 var key = ResolveType(type.Args[0]);
                 var value = ResolveType(type.Args[1]);
-                if (key.Kind != TypeKind.Error && key.Kind is not (TypeKind.Int or TypeKind.String or TypeKind.Bool)) {
+                if (key.Kind != TypeKind.Error && key.Kind is not (TypeKind.Int or TypeKind.Int32 or TypeKind.String or TypeKind.Bool)) {
                     Error(type.Args[0].Pos, $"map keys must be int64, string or bool, got {key.Display}");
                     return SgType.Error;
                 }
@@ -1400,7 +1401,7 @@ public sealed class Checker {
     }
 
     private static bool IsTypeName(string name) =>
-        name is "int64" or "float64" or "bool" or "string";
+        name is "int64" or "int32" or "float64" or "bool" or "string";
 
     // -------------------------------------------------------------- symbol table
 
@@ -1713,7 +1714,7 @@ public sealed class Checker {
 
     /// <summary>The types that have a C counterpart in an extern declaration.</summary>
     private static bool ExternTypeOk(SgType type) =>
-        type.Kind is TypeKind.Int or TypeKind.Float or TypeKind.Bool or TypeKind.String;
+        type.Kind is TypeKind.Int or TypeKind.Int32 or TypeKind.Float or TypeKind.Bool or TypeKind.String;
 
     private void CollectFunctions() {
         foreach (var file in _files) {
@@ -2122,7 +2123,7 @@ public sealed class Checker {
                 } else if (subjectType.Kind == TypeKind.Map) {
                     keyType = subjectType.KeyType!;
                     valueType = subjectType.ElemType!;
-                } else if (subjectType.Kind is TypeKind.Int or TypeKind.UntypedInt) {
+                } else if (subjectType.Kind is TypeKind.Int or TypeKind.Int32 or TypeKind.UntypedInt) {
                     // 'for i := range n': n counts 0..n-1 (Go 1.22). A count has one value, the
                     // index - both names get it so that 'for _, i := range n' reads the way the
                     // List form does, but two *named* bindings make no sense.
@@ -2425,6 +2426,7 @@ public sealed class Checker {
             case IntLit: return SgType.UntypedInt;
             case FloatLit: return SgType.UntypedFloat;
             case StringLit: return SgType.String;
+            case RuneLit: return SgType.Int32;   // a rune literal is an int32 code point
             case BoolLit: return SgType.Bool;
             case NilLit: return SgType.Nil;
             case IdentExpr id: return CheckIdent(id);
@@ -2649,9 +2651,9 @@ public sealed class Checker {
         if (a.IsUntyped != b.IsUntyped) {
             var concrete = a.IsUntyped ? b : a;
             var untyped = a.IsUntyped ? a : b;
-            if (concrete.Kind == TypeKind.Int) {
+            if (concrete.Kind is TypeKind.Int or TypeKind.Int32) {
                 if (untyped.Kind != TypeKind.UntypedInt) return false;
-                result = pa = pb = SgType.Int;
+                result = pa = pb = concrete;
                 return true;
             }
             if (concrete.Kind == TypeKind.Float) {
@@ -2863,6 +2865,12 @@ public sealed class Checker {
                         return SgType.Error;
                     }
                     return SgType.Int;
+                case "int32":
+                    if (!argType.IsNumeric) {
+                        Error(c.Pos, $"cannot convert {argType.Display} to int32");
+                        return SgType.Error;
+                    }
+                    return SgType.Int32;
                 case "float64":
                     if (!argType.IsNumeric) {
                         Error(c.Pos, $"cannot convert {argType.Display} to float64");
@@ -3708,7 +3716,7 @@ public sealed class Checker {
         if (target.IsNullableType && !t.IsUntyped && t.SameAs(target.Underlying!)) return;
         if (target.IsNullableType && t.IsUntyped) {
             var lifted = target.Underlying!;
-            if (lifted.Kind is TypeKind.Int or TypeKind.Float) {
+            if (lifted.Kind is TypeKind.Int or TypeKind.Int32 or TypeKind.Float) {
                 _result.Types[e] = lifted;
                 PinChildren(e, lifted, context);
                 return;
@@ -3728,9 +3736,9 @@ public sealed class Checker {
                 PinChildren(e, SgType.UntypedFloat, context);
                 return;
             }
-            if (target.Kind == TypeKind.Int && t.Kind == TypeKind.UntypedInt) {
-                _result.Types[e] = SgType.Int;
-                PinChildren(e, SgType.Int, context);
+            if (target.Kind is TypeKind.Int or TypeKind.Int32 && t.Kind == TypeKind.UntypedInt) {
+                _result.Types[e] = target;
+                PinChildren(e, target, context);
                 return;
             }
             if (target.Kind == TypeKind.Float) {

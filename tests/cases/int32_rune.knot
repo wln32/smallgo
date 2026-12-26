@@ -1,0 +1,61 @@
+// int32 and rune literals.
+//
+// int32 is a second integer width: 32-bit, wrapping at 32 bits, with no implicit conversion to or
+// from int64. 'x' is a rune literal - one Unicode code point - and its type is int32, so
+// `var c = '中'` gives c the type int32.
+
+public func main() {
+    // a rune literal is a code point, an int32
+    var c = '中'
+    println(c)                                  // 20013
+    println(c is int32)                         // true
+    println('A')                                // 65
+    println('\t' is int32)                      // true - the escapes are a string's escapes
+    println('\'')                               // 39
+    println('\\')                               // 92
+    println('😀')                                // 128512 - a character outside the BMP
+
+    // int32 wraps at 32 bits
+    var a int32 = 2147483647
+    println(a + 1)                              // -2147483648
+    println(a * 2)                              // -2
+    var lo int32 = -2147483648
+    println(lo - 1)                             // 2147483647
+
+    // conversions, both ways, and from a float
+    b := int32(300)
+    println(b + 7)                              // 307
+    println(int64(b) + 1)                       // 301
+    var f float64 = 2.9
+    println(int32(f))                           // 2
+    println(int32(0.0 - 2.9))                   // -2
+    println(str('!'))                           // 33
+
+    // arithmetic keeps the width, and so do the division rules
+    println(int32(7) / int32(2))                // 3
+    println(int32(7) % int32(2))                // 1
+    println(int32(1) < int32(2), int32(2) == int32(2))   // true true
+
+    // range over a count: the loop variable has the type of the count
+    var n int32 = 3
+    for i := range n {
+        println(i)                              // 0 1 2
+    }
+
+    // int32 in containers, as a map key, and as a Nullable
+    var runes List[int32] = List[int32]{'a', 'b'}
+    println(runes)                              // [97, 98]
+    println(len(runes))                         // 2
+    var byRune Map[int32, string] = Map[int32, string]{'x': "ex"}
+    println(byRune['x'])                        // ex
+    println(has(byRune, 'y'))                   // false
+    println(byRune['y'] == "")                  // true - the zero value of the value type
+    var maybe Nullable[int32] = 5
+    println(maybe.HasValue, maybe.Value)        // true 5
+    println(maybe ?? 0)                         // 5
+
+    // a rune literal is just a number: it sorts and it indexes like one
+    for _, ch := range "aé" {
+        println(len(ch))                        // 1, then 2 - the character's bytes
+    }
+}

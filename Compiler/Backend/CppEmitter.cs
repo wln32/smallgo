@@ -198,6 +198,7 @@ public sealed class CppEmitter {
     private string Cpp(SgType t) {
         switch (t.Kind) {
             case TypeKind.Int: case TypeKind.UntypedInt: return "kn_int64";
+            case TypeKind.Int32: return "kn_int32";
             case TypeKind.Float: case TypeKind.UntypedFloat: return "kn_float64";
             case TypeKind.Bool: return "kn_bool";
             case TypeKind.String: return "KnString";
@@ -275,6 +276,7 @@ public sealed class CppEmitter {
     private string Zero(SgType t) {
         switch (t.Kind) {
             case TypeKind.Int: case TypeKind.UntypedInt: return "((kn_int64)0)";
+            case TypeKind.Int32: return "((kn_int32)0)";
             case TypeKind.Float: case TypeKind.UntypedFloat: return "((kn_float64)0)";
             case TypeKind.Bool: return "false";
             case TypeKind.String: return "KnString{}";
@@ -982,11 +984,14 @@ public sealed class CppEmitter {
         Line("{");
         _indent++;
         PushScope();
-        string count = Temp("kn_int64", Expr(range.Subject));
+        // the loop variable has the type of the count, as in Go: int32 counts in int32
+        var countType = TypeOfNode(range.Subject);
+        string width = Cpp(countType);
+        string count = Temp(width, Expr(range.Subject));
         _loops.Push((true, "", ""));
-        Line($"for (kn_int64 {at} = 0; {at} < {count}; {at}++) {{");
+        Line($"for ({width} {at} = 0; {at} < {count}; {at}++) {{");
         _indent++;
-        BindRangeNames(range, SgType.Int, at, SgType.Int, at);
+        BindRangeNames(range, countType, at, countType, at);
         EmitBlock(range.Body);
         _indent--;
         Line("}");
@@ -1039,7 +1044,7 @@ public sealed class CppEmitter {
             return;
         }
         var subjectType = TypeOfNode(range.Subject);
-        if (subjectType.Kind == TypeKind.Int) {
+        if (subjectType.Kind is TypeKind.Int or TypeKind.Int32) {
             EmitCountRange(range);
             return;
         }
@@ -1280,11 +1285,16 @@ public sealed class CppEmitter {
 
     private string Expr(Expr expr) {
         switch (expr) {
-            case IntLit intLit:
-                // the checker may have given an integer literal a float type ('1 == 1.0')
-                return TypeOfNode(intLit).Kind == TypeKind.Float
-                    ? FloatLiteral(intLit.Value)
-                    : IntLiteral(intLit.Value);
+            case IntLit intLit: {
+                // the checker may have given an integer literal a float type ('1 == 1.0') or an
+                // int32 one ('a + 1' where a is int32): the literal has to be that wide, or the
+                // addition would promote to int64 and stop wrapping at 32 bits
+                var literalType = TypeOfNode(intLit);
+                if (literalType.Kind == TypeKind.Float) return FloatLiteral(intLit.Value);
+                if (literalType.Kind == TypeKind.Int32) return "((kn_int32)" + IntLiteral(intLit.Value) + ")";
+                return IntLiteral(intLit.Value);
+            }
+            case RuneLit runeLit: return "((kn_int32)" + runeLit.Value + ")";
             case FloatLit floatLit: return FloatLiteral(floatLit.Value);
             case StringLit stringLit: return StringLiteralName(stringLit.Value);
             case BoolLit boolLit: return boolLit.Value ? "true" : "false";
@@ -1828,7 +1838,7 @@ public sealed class CppEmitter {
             var local = Lookup(ident.Name);
             if (local != null) return InvokeValue(local.Value.Read, call);
             if (LanguageSurface.IsBuiltinFunction(ident.Name)) return Builtin(ident.Name, call);
-            if (ident.Name is "int64" or "float64" or "bool" or "string") return Conversion(ident.Name, call);
+            if (ident.Name is "int64" or "int32" or "float64" or "bool" or "string") return Conversion(ident.Name, call);
             string mapped = LocalRef(ident.Name, ident.Pos.File);
             var fn = FindFunction(mapped, call);
             if (fn != null) return CallFunction(fn, call);
@@ -2005,7 +2015,10 @@ public sealed class CppEmitter {
         switch (name) {
             case "int64":
                 if (source.Kind == TypeKind.String) return $"kn_str_to_int({Expr(call.Args[0])}, {Here(call)})";
-                return source.Kind == TypeKind.Float ? $"((kn_int64)({Expr(call.Args[0])}))" : Expr(call.Args[0]);
+                return source.Kind is TypeKind.Float or TypeKind.Int32
+                    ? $"((kn_int64)({Expr(call.Args[0])}))" : Expr(call.Args[0]);
+            case "int32":
+                return $"((kn_int32)({Expr(call.Args[0])}))";
             case "float64":
                 if (source.Kind == TypeKind.String) return $"kn_str_to_float({Expr(call.Args[0])}, {Here(call)})";
                 return $"((kn_float64)({Expr(call.Args[0])}))";

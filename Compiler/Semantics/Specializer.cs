@@ -96,9 +96,9 @@ internal sealed class Specializer {
             case BlockStmt b: return Block(b);
             case LocalVarDecl v:
                 return new LocalVarDecl(v.Pos, v.Name, v.Type == null ? null : Sub(v.Type),
-                    v.Init == null ? null : ExprCopy(v.Init), v.IsConst);
+                    v.Init == null ? null : ExprCopy(v.Init), v.IsConst) { NamePos = v.NamePos };
             case ShortDeclStmt sd:
-                return new ShortDeclStmt(sd.Pos, sd.Name, ExprCopy(sd.Init));
+                return new ShortDeclStmt(sd.Pos, sd.Name, ExprCopy(sd.Init)) { NamePos = sd.NamePos };
             case AssignStmt a:
                 return new AssignStmt(a.Pos, a.Op, ExprCopy(a.Target), ExprCopy(a.Value));
             case IncDecStmt id:
@@ -117,10 +117,19 @@ internal sealed class Specializer {
                 return new DeferStmt(d.Pos, (CallExpr)ExprCopy(d.Call));
             case ReturnStmt r:
                 return new ReturnStmt(r.Pos, r.Values.Select(ExprCopy).ToList());
-            case MultiAssignStmt m:
-                return new MultiAssignStmt(m.Pos, m.Names, m.IsDefine, ExprCopy(m.Value));
+            case MultiAssignStmt m: {
+                var copy = new MultiAssignStmt(m.Pos, m.Names, m.IsDefine, ExprCopy(m.Value));
+                copy.NamePositions.AddRange(m.NamePositions);
+                return copy;
+            }
+            // The positions of the loop's own names have to survive the copy: the symbol table
+            // keys a declaration by its position, so a copy that lost them would declare 'k' and
+            // 'v' at the same place - and the second one would silently become the first.
             case ForRangeStmt fr:
-                return new ForRangeStmt(fr.Pos, fr.KeyName, fr.ValueName, ExprCopy(fr.Subject), Block(fr.Body));
+                return new ForRangeStmt(fr.Pos, fr.KeyName, fr.ValueName, ExprCopy(fr.Subject), Block(fr.Body)) {
+                    KeyPos = fr.KeyPos,
+                    ValuePos = fr.ValuePos,
+                };
             case BreakStmt br:
                 return new BreakStmt(br.Pos);
             case ErrorStmt err:
@@ -137,6 +146,7 @@ internal sealed class Specializer {
             case IntLit x: return new IntLit(x.Pos, x.Value);
             case FloatLit x: return new FloatLit(x.Pos, x.Value);
             case StringLit x: return new StringLit(x.Pos, x.Value);
+            case RuneLit x: return new RuneLit(x.Pos, x.Value);
             case BoolLit x: return new BoolLit(x.Pos, x.Value);
             case NilLit x: return new NilLit(x.Pos);
             case IdentExpr x: return new IdentExpr(x.Pos, x.Name);

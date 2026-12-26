@@ -1,0 +1,5 @@
+public func main() {
+    var a int64 = 1
+    var b int32 = 2
+    println(a + b)
+}
