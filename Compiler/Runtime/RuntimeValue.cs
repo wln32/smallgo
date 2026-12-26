@@ -97,72 +97,137 @@ public sealed class KnObject {
     }
 }
 
-/// <summary>A runtime value of Knot v1. Reference semantics for class instances, lists and maps.</summary>
+/// <summary>
+/// A runtime value of Knot v1. Reference semantics for class instances, lists and maps.
+///
+/// It is a reference type on purpose. A struct of the same shape was tried and measured: every
+/// value it held had to be copied - on return, on assignment, into a list, into an argument array -
+/// and copying 24 bytes cost more than the allocation it saved. What was worth doing is the other
+/// half: the object went from 96 bytes to 40, because the seven reference fields became one and
+/// the number fields became one.
+///
+///   Kind (4) + Number (8) + Reference (8), padded to 24 bytes of fields
+///   + 16 bytes of object header = 40 bytes per value.
+///
+/// The number slot holds an int64, an int32 (already wrapped to 32 bits), a bool (0 or 1) and the
+/// bits of a float64 - never two of them at once, and the kind says which. Reading a float out of
+/// it is a reinterpretation, not a conversion: BitConverter.Int64BitsToDouble is the C# spelling
+/// of Go's math.Float64frombits, and the JIT compiles it to a move.
+///
+/// The reference slot holds, by kind:
+///
+///   String    string
+///   Object    KnObject - a class instance
+///   List      List&lt;KnValue&gt;
+///   Map       Dictionary&lt;KnMapKey, KnValue&gt;
+///   Tuple     KnValue[]
+///   Function  Knot.Semantics.FuncInfo
+///   Closure   KnClosure - the function and the environment it captured, which travel together
+///   Int, Float, Bool, Nil   nothing (null)
+///
+/// There is deliberately no common base class for those seven: five of them are types that exist
+/// for their own reasons - a string, a list, a dictionary, an array, a FuncInfo - and giving them
+/// a Knot base would mean wrapping each in a box of its own, which is an allocation plus an
+/// indirection everywhere the interpreter walks a list or a map. Reading the slot as the kind
+/// says is one type test, and only the kinds that carry a reference ever do it.
+/// </summary>
 public sealed class KnValue {
-    public readonly KnKind Kind;
-    public readonly long IntValue;
-    public readonly double FloatValue;
-    public readonly bool BoolValue;
-    public readonly string? StringValue;
-    public readonly KnObject? ObjectValue;
-    public readonly List<KnValue>? ListValue;
-    public readonly Dictionary<KnMapKey, KnValue>? MapValue;
+    private readonly KnKind _kind;
+    private readonly ulong _number;
+    private readonly object? _reference;
+
+    private KnValue(KnKind kind, ulong number, object? reference) {
+        _kind = kind;
+        _number = number;
+        _reference = reference;
+    }
+
+    public KnKind Kind => _kind;
+
+    /// <summary>The int64 of an int value.</summary>
+    public long IntValue => unchecked((long)_number);
+
+    /// <summary>The float64 of a float value: the same eight bytes, read as a double.</summary>
+    public double FloatValue => BitConverter.Int64BitsToDouble(unchecked((long)_number));
+
+    /// <summary>The bool of a bool value: 1 or 0, in the number slot.</summary>
+    public bool BoolValue => _number != 0;
+
+    public string? StringValue => _reference as string;
+    public KnObject? ObjectValue => _reference as KnObject;
+    public List<KnValue>? ListValue => _reference as List<KnValue>;
+    public Dictionary<KnMapKey, KnValue>? MapValue => _reference as Dictionary<KnMapKey, KnValue>;
 
     /// <summary>Elements of a tuple value (immutable: a tuple is a value).</summary>
-    public readonly KnValue[]? TupleItems;
+    public KnValue[]? TupleItems => _reference as KnValue[];
 
-    /// <summary>The function a function value names, and its printed name.</summary>
-    public readonly Knot.Semantics.FuncInfo? FunctionValue;
+    /// <summary>The function a function value names - or, for a closure, the one it runs.</summary>
+    public Knot.Semantics.FuncInfo? FunctionValue =>
+        _reference as Knot.Semantics.FuncInfo ?? (_reference as KnClosure)?.Function;
 
     /// <summary>
     /// The captured environment of a closure (an interpreter Env: kept as object so the value model
     /// does not have to know about it). Capture is by reference - the closure shares the cells.
     /// </summary>
-    public readonly object? ClosureEnv;
+    public object? ClosureEnv => (_reference as KnClosure)?.Environment;
 
-    private KnValue(KnKind kind, long i, double f, bool b, string? s, KnObject? o,
-        List<KnValue>? list = null, Dictionary<KnMapKey, KnValue>? map = null, KnValue[]? tuple = null,
-        Knot.Semantics.FuncInfo? function = null, object? closureEnv = null) {
-        Kind = kind;
-        IntValue = i;
-        FloatValue = f;
-        BoolValue = b;
-        StringValue = s;
-        ObjectValue = o;
-        ListValue = list;
-        MapValue = map;
-        TupleItems = tuple;
-        FunctionValue = function;
-        ClosureEnv = closureEnv;
+    /// <summary>
+    /// A closure's two halves in one reference - the function it runs and the environment it
+    /// captured. They always travel together, and the value has one reference slot to hold them.
+    /// </summary>
+    private sealed class KnClosure {
+        public readonly Knot.Semantics.FuncInfo Function;
+        public readonly object Environment;
+
+        public KnClosure(Knot.Semantics.FuncInfo function, object environment) {
+            Function = function;
+            Environment = environment;
+        }
     }
 
-    public static readonly KnValue Nil = new(KnKind.Nil, 0, 0, false, null, null);
-    public static readonly KnValue True = new(KnKind.Bool, 0, 0, true, null, null);
-    public static readonly KnValue False = new(KnKind.Bool, 0, 0, false, null, null);
+    public static readonly KnValue Nil = new(KnKind.Nil, 0, null);
+    public static readonly KnValue True = new(KnKind.Bool, 1, null);
+    public static readonly KnValue False = new(KnKind.Bool, 0, null);
 
-    public static KnValue Int(long value) => new(KnKind.Int, value, 0, false, null, null);
+    /// <summary>
+    /// The integers a program is most likely to hold at once - a loop counter, a length, an index -
+    /// are shared instead of allocated. Only the numbers themselves are shared: a value is
+    /// immutable, and nothing in this interpreter compares two values by reference (the language's
+    /// == goes through AreEqual, which compares the kind and the fields), so a shared instance is
+    /// indistinguishable from a fresh one.
+    /// </summary>
+    private static readonly KnValue[] SmallInts = CreateSmallInts();
 
-    public static KnValue Float(double value) => new(KnKind.Float, 0, value, false, null, null);
+    private static KnValue[] CreateSmallInts() {
+        var values = new KnValue[256];
+        for (int i = 0; i < values.Length; i++) values[i] = new KnValue(KnKind.Int, (ulong)i, null);
+        return values;
+    }
+
+    public static KnValue Int(long value) =>
+        (ulong)value < (ulong)SmallInts.Length
+            ? SmallInts[value]
+            : new KnValue(KnKind.Int, unchecked((ulong)value), null);
+
+    public static KnValue Float(double value) =>
+        new(KnKind.Float, unchecked((ulong)BitConverter.DoubleToInt64Bits(value)), null);
 
     public static KnValue Bool(bool value) => value ? True : False;
 
-    public static KnValue String(string value) => new(KnKind.String, 0, 0, false, value, null);
+    public static KnValue String(string value) => new(KnKind.String, 0, value);
 
-    public static KnValue Object(KnObject obj) => new(KnKind.Object, 0, 0, false, null, obj);
+    public static KnValue Object(KnObject obj) => new(KnKind.Object, 0, obj);
 
-    public static KnValue List(List<KnValue> items) => new(KnKind.List, 0, 0, false, null, null, list: items);
+    public static KnValue List(List<KnValue> items) => new(KnKind.List, 0, items);
 
-    public static KnValue Map(Dictionary<KnMapKey, KnValue> entries) =>
-        new(KnKind.Map, 0, 0, false, null, null, map: entries);
+    public static KnValue Map(Dictionary<KnMapKey, KnValue> entries) => new(KnKind.Map, 0, entries);
 
-    public static KnValue Tuple(KnValue[] items) =>
-        new(KnKind.Tuple, 0, 0, false, null, null, tuple: items);
+    public static KnValue Tuple(KnValue[] items) => new(KnKind.Tuple, 0, items);
 
-    public static KnValue Function(Knot.Semantics.FuncInfo function) =>
-        new(KnKind.Function, 0, 0, false, null, null, function: function);
+    public static KnValue Function(Knot.Semantics.FuncInfo function) => new(KnKind.Function, 0, function);
 
     public static KnValue Closure(Knot.Semantics.FuncInfo function, object env) =>
-        new(KnKind.Closure, 0, 0, false, null, null, function: function, closureEnv: env);
+        new(KnKind.Closure, 0, new KnClosure(function, env));
 
     public static KnValue Zero(KnType type) {
         switch (type.Kind) {
@@ -178,10 +243,10 @@ public sealed class KnValue {
     public string Display() => Display(0);
 
     private string Display(int depth) {
-        switch (Kind) {
+        switch (_kind) {
             case KnKind.Int: return IntValue.ToString(CultureInfo.InvariantCulture);
             case KnKind.Float: return FloatValue.ToString("R", CultureInfo.InvariantCulture);
-            case KnKind.Bool: return BoolValue ? "true" : "false";
+            case KnKind.Bool: return _number != 0 ? "true" : "false";
             case KnKind.String: return StringValue ?? "";
             case KnKind.Nil: return "nil";
             case KnKind.Function:
@@ -246,7 +311,6 @@ public sealed class KnValue {
 
     public override string ToString() => Display();
 }
-
 /// <summary>A runtime error, carrying the source position where it happened.</summary>
 public sealed class KnRuntimeError : Exception {
     public SourcePos Pos { get; }
