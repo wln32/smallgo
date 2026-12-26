@@ -43,6 +43,9 @@ public sealed class Interpreter {
     public int MaxDepth { get; set; } = 10_000;
     private int _depth;
 
+    /// <summary>The value the last 'return' produced; read right after a block reports Flow.Return.</summary>
+    private SgValue _returnValue = SgValue.Nil;
+
     public Interpreter(CheckResult info, TextWriter output) {
         _info = info;
         _out = output;
@@ -119,14 +122,6 @@ public sealed class Interpreter {
         }
     }
 
-    private sealed class ReturnSignal : Exception {
-        public readonly SgValue Value;
-
-        public ReturnSignal(SgValue value) {
-            Value = value;
-        }
-    }
-
     private sealed class BreakSignal : Exception { }
 
     private sealed class ContinueSignal : Exception { }
@@ -172,17 +167,31 @@ public sealed class Interpreter {
 
     // -------------------------------------------------------------- statements
 
-    private void ExecBlock(BlockStmt block, Env env) {
+    /// <summary>
+    /// How a statement ended: normally, or by leaving the block it was written in.
+    ///
+    /// A 'return' used to be an exception, and an exception is not cheap - the runtime walks the
+    /// stack to record a trace, which came to about five microseconds. A function call that
+    /// returned therefore cost more than everything else in it put together. The same information
+    /// is a value: every statement reports how it ended, and whoever ran the block decides what to
+    /// do about it.
+    /// </summary>
+    private enum Flow { Normal, Return, Break, Continue }
+
+    private Flow ExecBlock(BlockStmt block, Env env) {
         var scope = new Env(env);
-        foreach (var stmt in block.Stmts) ExecStmt(stmt, scope);
+        foreach (var stmt in block.Stmts) {
+            var flow = ExecStmt(stmt, scope);
+            if (flow != Flow.Normal) return flow;
+        }
+        return Flow.Normal;
     }
 
-    private void ExecStmt(Stmt stmt, Env env) {
+    private Flow ExecStmt(Stmt stmt, Env env) {
         Step();
         switch (stmt) {
             case BlockStmt b:
-                ExecBlock(b, env);
-                break;
+                return ExecBlock(b, env);
 
             case ErrorStmt:
                 throw new SgRuntimeError(stmt.Pos, "internal error: a statement failed to parse");
@@ -234,10 +243,10 @@ public sealed class Interpreter {
             case IfStmt i: {
                 var cond = Eval(i.Cond, env);
                 if (cond.BoolValue) {
-                    ExecBlock(i.Then, env);
-                } else if (i.Else != null) {
-                    if (i.Else is BlockStmt eb) ExecBlock(eb, env);
-                    else ExecStmt(i.Else, env);
+                    return ExecBlock(i.Then, env);
+                }
+                if (i.Else != null) {
+                    return i.Else is BlockStmt eb ? ExecBlock(eb, env) : ExecStmt(i.Else, env);
                 }
                 break;
             }
@@ -252,26 +261,22 @@ public sealed class Interpreter {
                 bool perIteration = loopVars.Count > 0 && MayCaptureLoopVariable(f);
                 while (true) {
                     if (f.Cond != null && !Eval(f.Cond, loopEnv).BoolValue) break;
-                    try {
-                        ExecBlock(f.Body, loopEnv);
-                    } catch (BreakSignal) {
-                        break;
-                    } catch (ContinueSignal) {
-                        // fall through into the post statement
-                    }
+                    var flow = ExecBlock(f.Body, loopEnv);
+                    if (flow == Flow.Return) return Flow.Return;
+                    if (flow == Flow.Break) break;
+                    // Flow.Continue falls through into the post statement, which is what Go does
                     if (perIteration) loopEnv = NextIteration(env, loopEnv, loopVars, f.Pos);
-                    if (f.Post != null) ExecStmt(f.Post, loopEnv);
+                    if (f.Post != null && ExecStmt(f.Post, loopEnv) == Flow.Return) return Flow.Return;
                 }
                 break;
             }
 
-            case ForRangeStmt range: {
-                ExecForRange(range, env);
-                break;
-            }
+            case ForRangeStmt range:
+                return ExecForRange(range, env);
 
             case ReturnStmt r:
-                throw new ReturnSignal(EvalReturnValues(r, env));
+                _returnValue = EvalReturnValues(r, env);
+                return Flow.Return;
 
             case DeferStmt d: {
                 // callee and arguments are evaluated here and now; only the call is postponed
@@ -295,17 +300,18 @@ public sealed class Interpreter {
             }
 
             case BreakStmt:
-                throw new BreakSignal();
+                return Flow.Break;
 
             case ContinueStmt:
-                throw new ContinueSignal();
+                return Flow.Continue;
 
             default:
                 throw new SgRuntimeError(stmt.Pos, "internal error: cannot execute this statement");
         }
+        return Flow.Normal;
     }
 
-    private void ExecForRange(ForRangeStmt range, Env env) {
+    private Flow ExecForRange(ForRangeStmt range, Env env) {
         var subject = Eval(range.Subject, env);
         // Go 1.22 semantics: every iteration declares its own key and value, so a closure made in
         // the body keeps the element it was made for. Without a literal in the body nothing can
@@ -320,9 +326,11 @@ public sealed class Interpreter {
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
                 if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(i));
                 if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, items[i]);
-                if (!RunRangeBody(range.Body, iterationEnv)) break;
+                var flow = ExecBlock(range.Body, iterationEnv);
+                if (flow == Flow.Break) break;
+                if (flow == Flow.Return) return Flow.Return;
             }
-            return;
+            return Flow.Normal;
         }
 
         if (subject.Kind == SgKind.Map) {
@@ -331,9 +339,11 @@ public sealed class Interpreter {
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
                 if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, key.ToValue());
                 if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, map[key]);
-                if (!RunRangeBody(range.Body, iterationEnv)) break;
+                var flow = ExecBlock(range.Body, iterationEnv);
+                if (flow == Flow.Break) break;
+                if (flow == Flow.Return) return Flow.Return;
             }
-            return;
+            return Flow.Normal;
         }
 
         // 'for i := range n': n counts 0..n-1
@@ -342,9 +352,11 @@ public sealed class Interpreter {
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
                 if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(i));
                 if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, SgValue.Int(i));
-                if (!RunRangeBody(range.Body, iterationEnv)) break;
+                var flow = ExecBlock(range.Body, iterationEnv);
+                if (flow == Flow.Break) break;
+                if (flow == Flow.Return) return Flow.Return;
             }
-            return;
+            return Flow.Normal;
         }
 
         // 'for i, ch := range s': one iteration per UTF-8 code point. The index is the byte
@@ -361,9 +373,11 @@ public sealed class Interpreter {
                 if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, SgValue.String(character));
                 at += width;
                 byteOffset += Encoding.UTF8.GetByteCount(character);
-                if (!RunRangeBody(range.Body, iterationEnv)) break;
+                var flow = ExecBlock(range.Body, iterationEnv);
+                if (flow == Flow.Break) break;
+                if (flow == Flow.Return) return Flow.Return;
             }
-            return;
+            return Flow.Normal;
         }
 
         // An iterator: call Next() until it says the sequence is over. The loop needs no check for
@@ -394,12 +408,15 @@ public sealed class Interpreter {
                     if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, step.TupleItems[0]);
                     if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, step.TupleItems[0]);
                 }
-                if (!RunRangeBody(range.Body, iterationEnv)) break;
+                var flow = ExecBlock(range.Body, iterationEnv);
+                if (flow == Flow.Break) break;
+                if (flow == Flow.Return) return Flow.Return;
             }
-            return;
+            return Flow.Normal;
         }
 
         // a nil List or Map has nothing to iterate over
+        return Flow.Normal;
     }
 
     /// <summary>
@@ -449,17 +466,6 @@ public sealed class Interpreter {
     }
 
     /// <summary>Runs one iteration; false means the loop was broken out of.</summary>
-    private bool RunRangeBody(BlockStmt body, Env env) {
-        try {
-            ExecBlock(body, env);
-        } catch (BreakSignal) {
-            return false;
-        } catch (ContinueSignal) {
-            // continue with the next element
-        }
-        return true;
-    }
-
     /// <summary>
     /// Reads and writes the same place: <c>p.x += 1</c>, <c>p.x++</c>. The receiver expression is
     /// evaluated once, so a computed property's getter and setter run against the same object.
@@ -1159,12 +1165,10 @@ public sealed class Interpreter {
         var frameDefers = new List<DeferredCall>();
         _defers.Push(frameDefers);
         try {
-            try {
-                ExecBlock(fn.Decl.Body, env);
-                return SgValue.Nil;
-            } catch (ReturnSignal ret) {
-                return ret.Value;
-            }
+            var flow = ExecBlock(fn.Decl.Body, env);
+            // the value is read before the finally runs: a defer may call a function of its own,
+            // and that call has a return value to carry
+            return flow == Flow.Return ? _returnValue : SgValue.Nil;
         } finally {
             // Go's defer: runs on every return path - and while a panic or a runtime error unwinds,
             // which is why it lives in a finally and not next to the return
