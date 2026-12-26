@@ -162,12 +162,21 @@ public sealed class CEmitter {
                 _sb.Append("};\n");
             }
 
+            var traits = cls.Impls.Select(i => i.Trait.Name).ToList();
+            if (traits.Count > 0) {
+                _sb.Append($"static const char* const {id}_traits[] = {{ ");
+                _sb.Append(string.Join(", ", traits.Select(CString)));
+                _sb.Append(" };\n");
+            }
+
             _sb.Append($"static const sg_class {id} = {{\n");
             _sb.Append($"    {CString(cls.Name)},\n");
             _sb.Append($"    {cls.Fields.Count},\n");
             _sb.Append($"    {(cls.Fields.Count > 0 ? id + "_fields" : "NULL")},\n");
             _sb.Append($"    {(methods.Count > 0 ? id + "_methods" : "NULL")},\n");
-            _sb.Append($"    {methods.Count}\n");
+            _sb.Append($"    {methods.Count},\n");
+            _sb.Append($"    {(traits.Count > 0 ? id + "_traits" : "NULL")},\n");
+            _sb.Append($"    {traits.Count}\n");
             _sb.Append("};\n\n");
         }
     }
@@ -629,6 +638,23 @@ public sealed class CEmitter {
 
             case SelectorExpr sel:
                 return EmitSelector(sel);
+
+            case IsExpr isExpr: {
+                if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return Temp("sg_bool(0)");
+                // the checker folded it when the static type already answered
+                if (check.Static) return Temp(check.Result ? "sg_bool(1)" : "sg_bool(0)");
+                string value = EmitExpr(isExpr.Target);
+                return Temp(check.Type.Kind switch {
+                    TypeKind.Class => $"sg_is_class({value}, {CString(check.Type.ClassName ?? "")})",
+                    TypeKind.Trait => $"sg_is_trait({value}, {CString(check.Type.TraitName ?? "")})",
+                    TypeKind.Int => $"sg_is_kind({value}, SG_INT)",
+                    TypeKind.Float => $"sg_is_kind({value}, SG_FLOAT)",
+                    TypeKind.Bool => $"sg_is_kind({value}, SG_BOOL)",
+                    TypeKind.String => $"sg_is_kind({value}, SG_STRING)",
+                    _ => "sg_bool(0)",
+                });
+            }
+
 
             case ClassLitExpr cl:
                 return EmitClassLiteral(cl);

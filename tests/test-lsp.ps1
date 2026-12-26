@@ -140,6 +140,8 @@ $session += Frame ('{"jsonrpc":"2.0","id":60,"method":"textDocument/hover","para
 $session += Frame ('{"jsonrpc":"2.0","id":61,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":17,"character":6}}}')
 # line 3 (0-based 2): "    public x int64" -> hover on 'int64'
 $session += Frame ('{"jsonrpc":"2.0","id":62,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":2,"character":14}}}')
+# line 18 (0-based 17): "    println(total is int64)" -> hover on 'is' (char 18)
+$session += Frame ('{"jsonrpc":"2.0","id":64,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":17,"character":18}}}')
 # completion at the start of a statement: builtin functions are offered next to the keywords
 $session += Frame ('{"jsonrpc":"2.0","id":63,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":17,"character":4}}}')
 # ---- a file full of duplicate declarations: the repeats are errors, the analysis goes on
@@ -486,6 +488,10 @@ Check ($printlnItem.detail -like '*println(values...)*int64*' -or $printlnItem.d
 $intItem = $surfaceCompletion | Where-Object { $_.label -eq 'int64' } | Select-Object -First 1
 Check ($intItem.detail -like '*64-bit signed integer*') "a builtin type completes with what it is"
 
+$isHover = $messages | Where-Object { $_.id -eq 64 } | Select-Object -First 1
+Check ($isHover.result.contents.value -like '*keyword*') "hover on 'is' says it is a keyword"
+Check ($isHover.result.contents.value -like '*run time*') "hover on 'is' explains the type test"
+Check ($surfaceLabels -contains 'is') "completion offers the 'is' keyword"
 # semantic tokens: the legend grew a 'keyword' entry at index 7
 Check (@($initialize.result.capabilities.semanticTokensProvider.legend.tokenTypes)[7] -eq 'keyword') "the legend has 'keyword' as token type 7"
 Write-Host ""

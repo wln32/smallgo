@@ -1526,8 +1526,10 @@ public sealed class Checker {
             case IfStmt i: {
                 CheckExpr(i.Cond);
                 Pin(i.Cond, SgType.Bool, i.Cond.Pos, "the condition of an if statement");
-                CheckStmt(i.Then);
-                if (i.Else != null) CheckStmt(i.Else);
+                // 'if s is Dog { ... s.bark() ... }': the then branch sees s as a Dog, so the test
+                // is useful for something. The same for the else branch of 'if !(s is Dog)'.
+                CheckNarrowed(i.Then, NarrowedBy(i.Cond, negated: false));
+                if (i.Else != null) CheckNarrowed(i.Else, NarrowedBy(i.Cond, negated: true));
                 break;
             }
 
@@ -1819,6 +1821,7 @@ public sealed class Checker {
             case BinaryExpr b: return CheckBinary(b);
             case CallExpr c: return CheckCall(c);
             case SelectorExpr s: return CheckSelector(s);
+            case IsExpr isExpr: return CheckIs(isExpr);
             case ClassLitExpr cl: return CheckClassLiteral(cl);
             case IndexExpr idx: return CheckIndex(idx);
             case ListLitExpr lit: return CheckListLiteral(lit);
@@ -2458,6 +2461,81 @@ public sealed class Checker {
         return SgType.Error;
     }
 
+    /// <summary>
+    /// <c>x is T</c>: true when the value is a T at run time. Knot has no inheritance, so most
+    /// combinations are already decided by the static type and are folded here; what is left is
+    /// the interesting half - a trait-typed value tested against a class or another trait, where
+    /// only the value's own class can answer.
+    /// </summary>
+    private SgType CheckIs(IsExpr isExpr) {
+        var target = CheckExpr(isExpr.Target);
+        var wanted = ResolveType(isExpr.Type);
+        var check = new IsCheck(wanted);
+        _result.IsChecks[isExpr] = check;
+        if (target.Kind == TypeKind.Error || wanted.Kind == TypeKind.Error) {
+            check.Static = true;
+            return Set(isExpr, SgType.Bool);
+        }
+
+        // '' is never a value of any type
+        if (target.Kind == TypeKind.Nil) {
+            check.Static = true;
+            check.Result = false;
+            return Set(isExpr, SgType.Bool);
+        }
+        // untyped constants are int64 / float64 by the time they reach a value
+        var staticType = target.IsUntyped ? (target.Kind == TypeKind.UntypedInt ? SgType.Int : SgType.Float) : target;
+
+        if (staticType.SameAs(wanted)) {
+            check.Static = true;
+            check.Result = true;
+            return Set(isExpr, SgType.Bool);
+        }
+        // a class value's own class is its static type (there is no inheritance to surprise us),
+        // so testing it against a trait is an impl lookup and against another class is false
+        if (staticType.IsClass && wanted.IsTrait) {
+            check.Static = true;
+            check.Result = ImplementsTrait(staticType.ClassName!, wanted.TraitName!);
+            return Set(isExpr, SgType.Bool);
+        }
+        if (staticType.IsClass && wanted.IsClass) {
+            check.Static = true;
+            check.Result = false;
+            return Set(isExpr, SgType.Bool);
+        }
+        // two different value types, containers, tuples: the static type answers
+        if (!staticType.IsTrait && !wanted.IsTrait && !wanted.IsClass) {
+            check.Static = true;
+            check.Result = false;
+            return Set(isExpr, SgType.Bool);
+        }
+        if (!staticType.IsTrait && !staticType.IsClass) {
+            check.Static = true;
+            check.Result = false;
+            return Set(isExpr, SgType.Bool);
+        }
+        // a trait-typed value and a trait: a class can implement both, so only the value knows
+        return Set(isExpr, SgType.Bool);
+    }
+
+    /// <summary>
+    /// The variable an <c>if x is T</c> narrows inside one of its branches, and the type it narrows
+    /// to. <paramref name="negated"/> asks for the else side: '<c>if !(x is T)</c>' narrows there,
+    /// and '<c>if x is T</c>' narrows in the then branch.
+    /// </summary>
+    private (string Name, SgType Type)? NarrowedBy(Expr cond, bool negated) {
+        bool flipped = false;
+        while (cond is UnaryExpr { Op: "!" } u) {
+            flipped = !flipped;
+            cond = u.Operand;
+        }
+        if (cond is not IsExpr isExpr || isExpr.Target is not IdentExpr id) return null;
+        if (negated == !flipped) return null;                    // narrowing belongs to the other branch
+        if (!_result.IsChecks.TryGetValue(isExpr, out var check)) return null;
+        if (check.Static) return null;                            // nothing to narrow: it was already decided
+        if (check.Type.Kind == TypeKind.Error || check.Type.IsTrait) return null;   // only a class/builtin type
+        return (id.Name, check.Type);
+    }
     private SgType CheckSelector(SelectorExpr sel) {
         // 'pkg.Name': a constant or variable of an imported package, named through the package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
@@ -2546,6 +2624,20 @@ public sealed class Checker {
         return SgType.Error;
     }
 
+    /// <summary>Checks a branch with one name temporarily narrowed to a better type.</summary>
+    private void CheckNarrowed(Stmt branch, (string Name, SgType Type)? narrowing) {
+        if (narrowing is not { } narrowed) {
+            CheckStmt(branch);
+            return;
+        }
+        var local = _scope.Lookup(narrowed.Name);
+        var saved = _scope;
+        _scope = new Scope(saved);
+        // the same symbol, a sharper type: completion, hover and the backends keep seeing one variable
+        _scope.Define(narrowed.Name, narrowed.Type, local?.IsConst ?? false, local?.Symbol);
+        CheckStmt(branch);
+        _scope = saved;
+    }
     private void CheckPropertyVisible(ClassInfo cls, PropertyInfo property, SourcePos usePos) {
         if (Visible(property.IsPublic, cls.File)) return;
         Error(usePos, $"property '{property.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");

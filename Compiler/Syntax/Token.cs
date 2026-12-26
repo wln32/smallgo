@@ -36,6 +36,8 @@ public enum TokenKind {
     Import,
     Trait,
     Impl,
+    /// <summary><c>x is T</c>: the run-time type test.</summary>
+    Is,
 
     // punctuation
     LParen,

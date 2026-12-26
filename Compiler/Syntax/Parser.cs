@@ -994,11 +994,19 @@ public sealed class Parser {
     private Expr ParseBinary(int minPrecedence) {
         var left = ParseUnary();
         while (true) {
+            // 'x is T' sits at comparison precedence (3) but its right side is a *type*, not an
+            // expression, so it cannot go through the operator table
+            if (Check(TokenKind.Is) && minPrecedence <= 3) {
+                var opToken = Advance();
+                var type = ParseTypeRef("after 'is'");
+                left = Finish(new IsExpr(opToken.Pos, left, type));
+                continue;
+            }
             int prec = Precedence(Current.Kind);
             if (prec == 0 || prec < minPrecedence) break;
-            var opToken = Advance();
+            var opToken2 = Advance();
             var right = ParseBinary(prec + 1);
-            left = Finish(new BinaryExpr(opToken.Pos, opToken.Text, left, right));
+            left = Finish(new BinaryExpr(opToken2.Pos, opToken2.Text, left, right));
         }
         return left;
     }

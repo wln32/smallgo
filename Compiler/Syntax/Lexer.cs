@@ -338,6 +338,7 @@ public sealed class Lexer {
             case "import": return TokenKind.Import;
             case "trait": return TokenKind.Trait;
             case "impl": return TokenKind.Impl;
+            case "is": return TokenKind.Is;
             default: return TokenKind.Identifier;
         }
     }

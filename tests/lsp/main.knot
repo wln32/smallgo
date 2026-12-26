@@ -15,6 +15,6 @@ func helper(n int64) int64 {
 public func main() {
     p := Point{x: 1, y: 2}
     total := p.Sum() + helper(3)
-    println(total)
+    println(total is int64)
     println(missingThing)
 }

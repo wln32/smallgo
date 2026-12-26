@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 123 个编译器用例
+.\tests\run-tests.ps1                      # 125 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 
@@ -193,7 +193,7 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
 再和同一个 `.out` 逐字节比。当前 **32/32 通过**（4 个 `.mode` 是 dump 用例，不适用：`symbols`、
-`unexpanded`、`imports/main`、`packages/main`）。解释器套件 123 用例、LSP 135 条断言不受影响。
+`unexpanded`、`imports/main`、`packages/main`）。解释器套件 125 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -390,6 +390,35 @@ continue
 语句级表达式只能是函数/方法调用（和 Go 一致）。
 
 > ⚠️ `if` / `for` 的头部里，类字面量必须加括号：`if (Point{x:1}).x > 0 { ... }`（Go 的同款规则）。
+
+### 类型测试：`x is T`
+
+```go
+if s is Dog { println(s.n) }      // s 在分支里被收窄成 Dog，可以用它自己的属性/方法
+if !(s is Cat) { } else { println(s.lives) }
+println(x is int64)               // 任何类型都能测，结果为 bool
+```
+
+`is` 的优先级和比较运算符一样（比 `&&`/`||` 紧，比算术松），右边是**类型**不是表达式，
+`x is 42` 会报 `expected a type after 'is'`。
+
+**什么时候是编译期决定的**：Knot 没有继承，所以大多数情况检查器自己就知道答案，直接折成常量——
+
+| 左侧静态类型 | 右侧 | 结果 |
+|---|---|---|
+| `int64`/`string`/`bool`/`float64`、`List[T]`、`Map[K,V]`、`Tuple`、`Nullable[T]` | 同类型 / 别的值类型 | 常量 true / false（按 `SameAs` 比，元素类型也要一样） |
+| 类 `C` | 类 `D` | 常量 `C == D`（没有继承，类就是它的静态类型） |
+| 类 `C` | trait `T` | 常量：查 `C` 有没有 impl `T` |
+| **trait 类型** | 类 / 别的 trait | **运行期**：看值背后那个类的名字、和它实现了哪些 trait |
+| `nil` 字面量 | 任何类型 | 常量 false |
+
+所以 `is` 真正有用的那一半是 **trait 类型的值**——这也是它和 `T3 动态分派` 配套的地方：
+`var s Show` 里装的可能是 Dog 或 Cat，只有值自己知道。运行期的判定是"对象所属的类"，
+两个后端都一样：解释器看 `SgObject.Class`，C 后端看类描述符里的 `traits` 数组。
+
+**收窄（narrowing）**：`if x is T { … }` 的 then 分支里 `x` 的类型变成 `T`（`if !(x is T)` 则是
+else 分支），所以 `s.bark()` 这种 `T` 上的成员调用能通过检查——否则 `is` 只能测不能用。
+收窄只发生在分支作用域内，而且是同一个符号（跳转/重命名不变）。
 
 ### class 语义
 
@@ -973,10 +1002,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 87 个错误/诊断用例（共 123 个用例）。
+以及 88 个错误/诊断用例（共 125 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 32/32（`.mode` 的 dump 用例不适用，会跳过）。
+stdout 必须和同一个 `.out` 逐字节相等：当前 33/33（`.mode` 的 dump 用例不适用，会跳过）。
 
 ---
 
@@ -988,7 +1017,7 @@ stdout 必须和同一个 `.out` 逐字节相等：当前 32/32（`.mode` 的 du
 
 ```powershell
 .\lsp\bin\Debug\net10.0\knot-lsp.exe       # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                       # 脚本化驱动一次完整会话，135 条断言
+.\tests\test-lsp.ps1                       # 脚本化驱动一次完整会话，138 条断言
 $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\test-lsp.ps1   # 测原生版
 ```
 

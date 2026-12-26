@@ -468,6 +468,7 @@ public sealed class Interpreter {
             case BinaryExpr b: return EvalBinary(b, env);
             case CallExpr c: return EvalCall(c, env);
             case SelectorExpr s: return EvalSelector(s, env);
+            case IsExpr isExpr: return EvalIs(isExpr, env);
             case ClassLitExpr cl: return EvalClassLiteral(cl, env);
             case IndexExpr idx: return EvalIndex(idx, env);
             case ListLitExpr lit: return EvalListLiteral(lit, env);
@@ -570,6 +571,29 @@ public sealed class Interpreter {
         throw new SgRuntimeError(b.Pos, $"internal error: unknown operator '{b.Op}'");
     }
 
+    /// <summary>
+    /// <c>x is T</c>. When the checker could answer it from the static type the answer is already
+    /// in the result; otherwise the value's own class decides - that is the trait case.
+    /// </summary>
+    private SgValue EvalIs(IsExpr isExpr, Env env) {
+        if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return SgValue.Bool(false);
+        if (check.Static) return SgValue.Bool(check.Result);
+        return SgValue.Bool(MatchesType(Eval(isExpr.Target, env), check.Type));
+    }
+
+    private static bool MatchesType(SgValue value, SgType type) {
+        switch (type.Kind) {
+            case TypeKind.Int: return value.Kind == SgKind.Int;
+            case TypeKind.Float: return value.Kind == SgKind.Float;
+            case TypeKind.Bool: return value.Kind == SgKind.Bool;
+            case TypeKind.String: return value.Kind == SgKind.String;
+            case TypeKind.Class:
+                return value.Kind == SgKind.Object && value.ObjectValue!.Class.Name == type.ClassName;
+            case TypeKind.Trait:
+                return value.Kind == SgKind.Object && value.ObjectValue!.Class.ImplOf(type.TraitName!) != null;
+            default: return false;
+        }
+    }
     private SgValue EvalSelector(SelectorExpr sel, Env env) {
         // 'shapes.Limit': the package name is not a value, the checker recorded what it resolved to
         if (_info.PackageRefs.TryGetValue(sel, out var packageGlobal)) {

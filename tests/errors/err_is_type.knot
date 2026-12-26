@@ -1,0 +1,6 @@
+// the right side of 'is' must be a type
+public func main() {
+    var x int64 = 1
+    println(x is Nope)
+    println(x is 42)
+}

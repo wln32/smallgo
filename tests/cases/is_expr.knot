@@ -1,0 +1,103 @@
+// 'x is T': the run-time type test. Most combinations are decided by the static type, so the
+// interesting ones are trait-typed values, where only the value's own class knows the answer.
+
+public trait Show {
+    func show() string
+}
+
+public trait Named {
+    func name() string
+}
+
+public class Dog {
+    public n string
+}
+
+public class Cat {
+    public n string
+    public lives int64
+}
+
+impl Show for Dog {
+    func show() string { return "dog:" + this.n }
+}
+
+impl Named for Dog {
+    func name() string { return this.n }
+}
+
+impl Show for Cat {
+    func show() string { return "cat:" + this.n }
+}
+
+// value types are decided at compile time
+public func main() {
+    var i int64 = 7
+    var f float64 = 1.5
+    var s string = "text"
+    var b bool = true
+    println(i is int64)                 // true
+    println(i is float64)               // false
+    println(f is float64)               // true
+    println(s is string)                // true
+    println(b is bool)                  // true
+    println(1 is int64)                 // true - an untyped constant is an int64
+
+    // a class value's class is its static type: no inheritance, so this is static too
+    d := Dog{n: "rex"}
+    println(d is Dog)                   // true
+    println(d is Cat)                   // false
+    println(d is Show)                  // true  (Dog implements Show)
+    println(d is Named)                 // true
+    println(Cat{n: "tom", lives: 9} is Named)   // false (Cat does not implement Named)
+
+    // containers and lists
+    xs := List[int64]{1, 2, 3}
+    println(xs is List[int64])          // true
+    println(xs is List[string])         // false
+    m := Map[string, int64]{"a": 1}
+    println(m is Map[string, int64])    // true
+
+    // ---- the dynamic half: a trait-typed value --------------------------------
+    var s1 Show = Dog{n: "fido"}
+    var s2 Show = Cat{n: "tom", lives: 3}
+    println(s1 is Dog)                  // true  - the class behind the trait
+    println(s1 is Cat)                  // false
+    println(s2 is Cat)                  // true
+    println(s1 is Show)                 // true  - it is a Show by construction
+    println(s1 is Named)                // true  - Dog implements Named too
+    println(s2 is Named)                // false - Cat does not
+
+    // narrowing: inside the branch the value is a Dog, so its own members work
+    if s1 is Dog {
+        println(s1.n)                   // fido
+    }
+    if s1 is Cat {
+        println("not printed")
+    } else {
+        println("s1 is not a Cat")      // printed
+    }
+
+    // the negated form narrows the else branch instead
+    if !(s2 is Cat) {
+        println("not printed")
+    } else {
+        println(s2.lives)               // 3 - narrowed to Cat
+    }
+
+    // a nil trait value is no class at all
+    var empty Show
+    println(empty is Dog)               // false
+    println(empty == nil)               // true
+
+    // inside a loop and combined with && / ||
+    var zoo List[Show] = List[Show]{Dog{n: "a"}, Cat{n: "b", lives: 2}, Dog{n: "c"}}
+    dogs := 0
+    for _, animal := range zoo {
+        if animal is Dog {
+            dogs++
+        }
+    }
+    println(dogs)                       // 2
+    println(s1 is Dog && s2 is Cat)     // true
+}

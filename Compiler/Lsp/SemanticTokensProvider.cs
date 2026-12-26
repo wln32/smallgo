@@ -132,7 +132,7 @@ public static class SemanticTokensProvider {
                 }
                 continue;
             }
-            if (token.Kind is >= TokenKind.Class and <= TokenKind.Impl) {
+            if (token.Kind is >= TokenKind.Class and <= TokenKind.Is) {
                 tokens.Add((token.Pos, token.Text.Length, TypeKeyword));
             }
         }

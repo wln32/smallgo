@@ -60,6 +60,8 @@ internal static class KnotRuntimeC {
             const char* const* field_names;
             const sg_method* methods;
             int method_count;
+            const char* const* traits;      /* the traits this class implements, for 'x is Trait' */
+            int trait_count;
         };
 
         struct sg_object {
@@ -714,6 +716,23 @@ internal static class KnotRuntimeC {
             return sg_nil();
         }
 
+        /* ---- 'x is T' ---- */
+        static inline sg_value sg_is_kind(sg_value v, sg_kind kind) {
+            return sg_bool(v.kind == kind);
+        }
+
+        static inline sg_value sg_is_class(sg_value v, const char* name) {
+            return sg_bool(v.kind == SG_OBJECT && strcmp(v.u.obj->cls->name, name) == 0);
+        }
+
+        static inline sg_value sg_is_trait(sg_value v, const char* trait) {
+            if (v.kind != SG_OBJECT) return sg_bool(0);
+            const sg_class* cls = v.u.obj->cls;
+            for (int i = 0; i < cls->trait_count; i++) {
+                if (strcmp(cls->traits[i], trait) == 0) return sg_bool(1);
+            }
+            return sg_bool(0);
+        }
         /* ---- builtins ---- */
         static sg_value sg_len(sg_value v, const char* file, int line) {
             switch (v.kind) {

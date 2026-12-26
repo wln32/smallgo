@@ -276,7 +276,22 @@ public sealed class VarInfo {
     }
 }
 
+/// <summary>
+/// One <c>x is T</c>: the type it tests for, and - when the static type already decided the answer -
+/// the result, so neither the interpreter nor the C backend has to look at run-time values.
+/// </summary>
+public sealed class IsCheck {
+    public SgType Type { get; set; } = SgType.Bool;
+    public bool Static { get; set; }
+    public bool Result { get; set; }
+
+    public IsCheck(SgType type) {
+        Type = type;
+    }
+}
 public sealed class CheckResult {
+    /// <summary>What each <c>is</c> expression tests, and whether the checker answered it already.</summary>
+    public Dictionary<Node, IsCheck> IsChecks { get; } = new();
     /// <summary>Resolved type per AST node; missing entries mean "no coercion needed".</summary>
     public Dictionary<Node, SgType> Types { get; } = new();
 

@@ -553,6 +553,23 @@ public sealed class CallExpr : Expr {
     }
 }
 
+/// <summary>
+/// <c>x is T</c>: true when the value is a T at run time. It is only interesting where the
+/// static type does not already decide it - a trait-typed value tested against a class or
+/// another trait - but the same syntax works for every type, and the checker folds the cases
+/// it can answer by itself.
+/// </summary>
+public sealed class IsExpr : Expr {
+    public Expr Target { get; set; }
+
+    /// <summary>The type tested for, resolved by the checker.</summary>
+    public TypeRef Type { get; }
+
+    public IsExpr(SourcePos pos, Expr target, TypeRef type) : base(pos) {
+        Target = target;
+        Type = type;
+    }
+}
 public sealed class SelectorExpr : Expr {
     public Expr Target { get; set; }
     public string Name { get; }
