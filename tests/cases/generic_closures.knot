@@ -1,0 +1,57 @@
+// closures and function types inside generic code.
+//
+// A function-typed parameter mentions the type parameter ('func(T) T'), and so does a function
+// literal ('func(v T) T'): both are types that have to be specialized, and the literal needs a
+// node of its own per instantiation - two instances sharing one body would read each other's
+// types.
+
+public func Apply[T](x T, f func(T) T) T {
+    return f(x)
+}
+
+public func Twice[T](x T) T {
+    double := func(v T) T {
+        return v + v
+    }
+    return double(x)
+}
+
+// a generic function whose result is a function type: 'func() T' has no parameter to specialize,
+// only a result
+public func Constant[T](value T) func() T {
+    return func() T {
+        return value
+    }
+}
+
+// a function-typed parameter with a void result, and the value reached through a range loop
+public func ForEach[T](xs List[T], visit func(T)) {
+    for _, v := range xs {
+        visit(v)
+    }
+}
+
+public func main() {
+    inc := func(n int64) int64 { return n + 1 }
+    println(Apply[int64](41, inc))
+    println(Apply[int64](41, func(n int64) int64 { return n * 2 }))
+    println(Apply[string]("a", func(s string) string { return s + "b" }))
+
+    println(Twice[int64](21))
+    println(Twice[string]("ab"))
+    println(Twice[float64](1.25))
+
+    three := Constant[int64](3)
+    println(three())
+    hello := Constant[string]("hello")
+    println(hello() + " " + str(three()))
+    println(Constant[bool](true)())
+
+    total := int64(0)
+    ForEach[int64](List[int64]{1, 2, 3}, func(v int64) { total += v })
+    println(total)
+    ForEach[string](List[string]{"x", "y"}, func(v string) { println("visit " + v) })
+
+    // the same literal shape outside a generic body still works
+    println(Apply[List[int64]](List[int64]{1}, func(xs List[int64]) List[int64] { return append(xs, 2) }))
+}

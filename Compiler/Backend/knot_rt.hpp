@@ -26,6 +26,11 @@
 #include <vector>
 #include <algorithm>
 
+#ifdef _WIN32
+#include <fcntl.h>   /* _O_BINARY */
+#include <io.h>      /* _setmode */
+#endif
+
 /* ===================================================================== scalars */
 
 /* The basic types of the language are plain C types behind a name, so int64 arithmetic in the
@@ -652,6 +657,16 @@ template <class T> static KnString kn_str_of(const T& v) {
 static KnString kn_str_of(const KnString& s) { return s; }
 
 /* ============================================================ printing to stdout */
+
+/* A newline is one byte. Windows translates '\n' into "\r\n" for a stream left in text mode, which
+   would make the same program print different bytes here and in the interpreter (Go does not
+   translate on Windows either). stdout is a byte stream, so it is put into binary mode before the
+   first write; nothing else about the streams changes. */
+static void kn_stdout_binary() {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+}
 
 static void kn_put(const KnString& s) {
     if (s.len > 0) std::fwrite(s.data, 1, (std::size_t)s.len, stdout);

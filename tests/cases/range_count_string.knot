@@ -91,6 +91,17 @@ public func main() {
         calls++
     }
     println(calls)                              // 3
+
+    // the loop variable takes the type of the count, as it does in Go: an int32 counts
+    // in int32, so it adds to an int32 without a conversion
+    var small int32 = 0
+    for i := range int32(4) {
+        small += i
+    }
+    println(small)                              // 0 + 1 + 2 + 3
+    for i := range int32(3) {
+        println(str(i))                         // 0 1 2
+    }
 }
 
 func count() int64 {

@@ -2130,8 +2130,10 @@ public sealed class Checker {
                     if (r.KeyName is not null and not "_" && r.ValueName is not null and not "_") {
                         Error(r.Pos, "cannot bind two names in a count loop: 'for i := range n' yields the index only");
                     }
-                    keyType = SgType.Int;
-                    valueType = SgType.Int;
+                    // the loop variable has the type of the count, as it does in Go: an int32
+                    // count counts in int32
+                    keyType = subjectType.Kind == TypeKind.Int32 ? SgType.Int32 : SgType.Int;
+                    valueType = keyType;
                 } else if (subjectType.Kind == TypeKind.String) {
                     // range over a string walks its UTF-8 code points: the index is the byte offset
                     // (as Go's does) and the value is that code point as a one-character string -
@@ -2159,8 +2161,8 @@ public sealed class Checker {
                     }
                     _result.RangeIterators[r] = record;
                 } else if (subjectType.Kind != TypeKind.Error) {
-                    Error(r.Pos, $"cannot range over {subjectType.Display} (List[T], Map[K, V], string, int64 " +
-                                 $"and an iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)");
+                    Error(r.Pos, $"cannot range over {subjectType.Display} (List[T], Map[K, V], string, a count " +
+                                 $"(int64 or int32) and an iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)");
                 }
 
                 var saved = _scope;

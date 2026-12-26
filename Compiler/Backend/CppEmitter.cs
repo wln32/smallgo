@@ -2348,6 +2348,7 @@ public sealed class CppEmitter {
         sb.Append("    GC_INIT();   /* where the stack and the data segment start, before anything allocates */\n");
         sb.Append("#endif\n");
         sb.Append("    try {\n");
+        sb.Append("        kn_stdout_binary();   /* '\\n' stays one byte, as it is in the interpreter */\n");
         sb.Append("        kn_globals_init();\n");
         if (entry != null) sb.Append($"        {FuncName(entry)}();\n");
         sb.Append("    } catch (const KnPanic& e) {\n");

@@ -17,11 +17,16 @@ internal sealed class Specializer {
 
     /// <summary>Replaces type parameters in a type reference (recursively).</summary>
     public TypeRef Sub(TypeRef type) {
-        if (type.Args.Count == 0) {
+        // A function type is not a type parameter itself, and 'func() T' has no parameters to
+        // trigger the copy below - so it never takes the shortcut.
+        if (type.Args.Count == 0 && !type.IsFunctionType) {
             return _map.TryGetValue(type.Name, out var replacement) ? replacement : type;
         }
         var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList()) { QualifierPos = type.QualifierPos };
         copy.ArgNames.AddRange(type.ArgNames); // tuple element names are decoration, keep them
+        // the result of a function type is part of the type: 'func(T) T' has to become
+        // 'func(int64) int64', and forgetting it left the instance with a void result
+        copy.ReturnType = type.ReturnType == null ? null : Sub(type.ReturnType);
         return copy;
     }
 
@@ -174,6 +179,15 @@ internal sealed class Specializer {
             case TupleLitExpr tl:
                 return new TupleLitExpr(tl.Pos, Sub(tl.Type),
                     tl.Items.Select(fi => new FieldInit(fi.Pos, fi.Name, ExprCopy(fi.Value))).ToList());
+            // A closure inside a generic body has to be a node of its own for every instance:
+            // its parameters and result may name a type parameter, and two instances sharing one
+            // node would make the second one read the first one's types. (Returning the original,
+            // as the default case does, showed up as 'unknown type T' in the second instance.)
+            case FuncLitExpr fl:
+                return new FuncLitExpr(fl.Pos,
+                    fl.Params.Select(p => new Param(p.Pos, p.Name, Sub(p.Type)) { NamePos = p.NamePos }).ToList(),
+                    fl.ReturnType == null ? null : Sub(fl.ReturnType),
+                    Block(fl.Body));
             case ComptimeExpr ce:
                 return new ComptimeExpr(ce.Pos, ce.Source);
             case ErrorExpr err:
