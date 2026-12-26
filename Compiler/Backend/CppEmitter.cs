@@ -200,7 +200,7 @@ public sealed class CppEmitter {
             case TypeKind.Int: case TypeKind.UntypedInt: return "kn_int64";
             case TypeKind.Float: case TypeKind.UntypedFloat: return "kn_float64";
             case TypeKind.Bool: return "kn_bool";
-            case TypeKind.String: return "KnString*";
+            case TypeKind.String: return "KnString";
             case TypeKind.Void: return "void";
             // a value of type 'nil' has no value at all - that is what nullptr is
             case TypeKind.Nil: return "std::nullptr_t";
@@ -277,7 +277,7 @@ public sealed class CppEmitter {
             case TypeKind.Int: case TypeKind.UntypedInt: return "((kn_int64)0)";
             case TypeKind.Float: case TypeKind.UntypedFloat: return "((kn_float64)0)";
             case TypeKind.Bool: return "false";
-            case TypeKind.String: return "kn_str_empty()";
+            case TypeKind.String: return "KnString{}";
             case TypeKind.Nullable: return Cpp(t) + "()";
             case TypeKind.Tuple: return TupleCpp(t) + "()";
             case TypeKind.Function: return FunctionValueCpp(t) + "()";
@@ -294,8 +294,7 @@ public sealed class CppEmitter {
         sb.Append($"/* {string.Join(", ", elements.Select(e => e.Display))} - a value, like C#'s ValueTuple */\n");
         sb.Append($"struct {name} {{\n");
         for (int i = 0; i < elements.Count; i++) {
-            string init = elements[i].Kind == TypeKind.String ? " = kn_str_empty()" : "";
-            sb.Append($"    {Cpp(elements[i])} f{i}{init};\n");
+            sb.Append($"    {Cpp(elements[i])} f{i};\n");
         }
         sb.Append("};\n\n");
         _shapes.Append(sb);
@@ -312,13 +311,13 @@ public sealed class CppEmitter {
         print.Append("    b.add(\")\");\n}\n\n");
         _shapeOps.Append(print);
 
-        // and it compares element by element: a tuple is a value
+        // a tuple is a value, so it compares element by element - and C++ writes that in one line
         var eq = new StringBuilder();
-        eq.Append($"static kn_bool kn_eq(const {name}& x, const {name}& y) {{\n");
-        for (int i = 0; i < elements.Count; i++) {
-            eq.Append($"    if (!kn_eq(x.f{i}, y.f{i})) return false;\n");
-        }
-        eq.Append("    return true;\n}\n\n");
+        eq.Append($"/* element-wise: a tuple is a value */\n");
+        eq.Append($"static kn_bool operator==(const {name}& x, const {name}& y) {{\n");
+        eq.Append($"    return true");
+        for (int i = 0; i < elements.Count; i++) eq.Append($" && x.f{i} == y.f{i}");
+        eq.Append(";\n}\n\n");
         _shapeOps.Append(eq);
     }
 
@@ -340,7 +339,8 @@ public sealed class CppEmitter {
         sb.Append("    b.add(\"<func \");\n");
         sb.Append("    b.add(f.name ? f.name : \"?\");\n");
         sb.Append("    b.add(\">\");\n}\n\n");
-        sb.Append($"static kn_bool kn_eq(const {name}& x, const {name}& y) {{\n");
+        sb.Append($"/* two function values are the same function with the same captures */\n");
+        sb.Append($"static kn_bool operator==(const {name}& x, const {name}& y) {{\n");
         sb.Append("    return x.thunk == y.thunk && x.env == y.env;\n}\n\n");
         _shapes.Append(sb);
     }
@@ -384,11 +384,10 @@ public sealed class CppEmitter {
             }
             sb.Append(" {\n");
 
+            // a KnString member default-constructs to "", which is exactly the zero value of the
+            // type: 'box.name == ""' is true on a fresh instance without any initializer here
             foreach (var field in cls.Fields) {
-                // a string starts as the empty string, not as a null pointer: the zero value of
-                // the type is "", and 'x == ""' has to be true on a fresh instance
-                string init = field.Type.Kind == TypeKind.String ? " = kn_str_empty()" : "";
-                sb.Append($"    {Cpp(field.Type)} {Mangle(field.Name)}{init};\n");
+                sb.Append($"    {Cpp(field.Type)} {Mangle(field.Name)};\n");
             }
             if (cls.Fields.Count > 0) sb.Append('\n');
 
@@ -757,7 +756,7 @@ public sealed class CppEmitter {
         }
 
         string cond = Expr(ifStmt.Cond);
-        Line($"if ({cond}) {{");
+        Line($"if {Paren(cond)} {{");
         _indent++;
         if (narrowed is { } thenOnly && narrowsThen) EmitNarrowedBranch(ifStmt.Then, thenOnly);
         else EmitBlock(ifStmt.Then);
@@ -792,7 +791,7 @@ public sealed class CppEmitter {
 
     private void EmitNested(IfStmt ifStmt) {
         string cond = Expr(ifStmt.Cond);
-        Line($"if ({cond}) {{");
+        Line($"if {Paren(cond)} {{");
         _indent++;
         EmitBlock(ifStmt.Then);
         _indent--;
@@ -871,7 +870,7 @@ public sealed class CppEmitter {
             Line("for (;;) {");
             _indent++;
             Paste(condStmts);
-            if (forStmt.Cond != null) Line($"if (!({condText})) goto {breakLabel};");
+            if (forStmt.Cond != null) Line($"if (!{Paren(condText)}) goto {breakLabel};");
             EmitBlock(forStmt.Body);
             Line($"{continueLabel}: ;");
             // the next iteration gets its own copy of the loop variable, so the post statement
@@ -929,20 +928,31 @@ public sealed class CppEmitter {
         _indent++;
         PushScope();
         string it = Temp(Cpp(subjectType), Expr(range.Subject));
-        Line($"kn_receiver({it}, {Here(range.Subject)}, \"cannot call method 'Next' on a nil {Escape(TypeNameOf(range.Subject))}\");");
+        Line($"kn_need({it}, \"cannot call method 'Next' on a nil {Escape(TypeNameOf(range.Subject))}\", {Here(range.Subject)});");
         _loops.Push((true, "", ""));
         Line("for (;;) {");
         _indent++;
         string pair = Temp(step, $"{it}->Next()");
         Line($"if (!({pair}.f1)) break;");
         if (iterator.Destructured) {
-            // the element is a Tuple[A, B]: the two names are its halves
+            // the element is a Tuple[A, B]: the two names are its halves. Both real and neither
+            // captured, that is one structured binding; otherwise pick the fields out by hand.
             var halves = iterator.Element.Elements!;
-            if (range.KeyName is not null and not "_") {
-                DeclareLocalValue(range.KeyName, halves[0], $"{pair}.f0.f0");
-            }
-            if (range.ValueName is not null and not "_") {
-                DeclareLocalValue(range.ValueName, halves[1], $"{pair}.f0.f1");
+            bool both = range.KeyName is not null and not "_" && range.ValueName is not null and not "_";
+            bool bindable = both && !_captured.Contains(range.KeyName!) && !_captured.Contains(range.ValueName!);
+            if (bindable) {
+                string key = SafeLocalName(range.KeyName!);
+                string value = SafeLocalName(range.ValueName!);
+                Line($"auto [{key}, {value}] = {pair}.f0;");
+                Bind(range.KeyName!, key, type: halves[0]);
+                Bind(range.ValueName!, value, type: halves[1]);
+            } else {
+                if (range.KeyName is not null and not "_") {
+                    DeclareLocalValue(range.KeyName, halves[0], $"{pair}.f0.f0");
+                }
+                if (range.ValueName is not null and not "_") {
+                    DeclareLocalValue(range.ValueName, halves[1], $"{pair}.f0.f1");
+                }
             }
         } else {
             // one value: whichever name the loop wrote gets it
@@ -983,9 +993,9 @@ public sealed class CppEmitter {
             var valueType = subjectType.ElemType!;
             string map = Temp(Cpp(subjectType), "nullptr");
             Line($"{map} = {Expr(range.Subject)};");
-            string keys = Temp($"KnList<{Cpp(keyType)}>*", $"kn_map_keys({map})");
+            string keys = Temp($"KnList<{Cpp(keyType)}>*", $"KnKeys({map})");
             // the count is taken once, at the top of the loop: the body may append to the list
-            string count = Temp("kn_int64", $"kn_len({keys})");
+            string count = Temp("kn_int64", $"KnLen({keys})");
             Line($"kn_int64 {index} = 0;");
             Line("for (;;) {");
             _indent++;
@@ -993,13 +1003,13 @@ public sealed class CppEmitter {
             string key = "";
             if (range.KeyName != null && range.KeyName != "_") {
                 key = DeclareLocalValue(range.KeyName, keyType,
-                    $"kn_list_get({keys}, {index}, {Here(range)})");
+                    $"KnAt({keys}, {index}, {Here(range)})");
             }
             if (range.ValueName != null && range.ValueName != "_") {
                 string lookup = key.Length > 0 ? IdentName(range.KeyName!)
-                    : Temp(Cpp(keyType), $"kn_list_get({keys}, {index}, {Here(range)})");
+                    : Temp(Cpp(keyType), $"KnAt({keys}, {index}, {Here(range)})");
                 DeclareLocalValue(range.ValueName, valueType,
-                    $"kn_map_get({map}, {lookup}, {Zero(valueType)})");
+                    $"KnGet({map}, {lookup}, {Zero(valueType)})");
             }
             EmitBlock(range.Body);
             Line($"{continueLabel}: ;");
@@ -1010,7 +1020,7 @@ public sealed class CppEmitter {
             var elementType = subjectType.ElemType ?? SgType.Int;
             string list = Temp(Cpp(subjectType), "nullptr");
             Line($"{list} = {Expr(range.Subject)};");
-            string count = Temp("kn_int64", $"kn_len({list})");
+            string count = Temp("kn_int64", $"KnLen({list})");
             Line($"kn_int64 {index} = 0;");
             Line("for (;;) {");
             _indent++;
@@ -1020,7 +1030,7 @@ public sealed class CppEmitter {
             }
             if (range.ValueName != null && range.ValueName != "_") {
                 DeclareLocalValue(range.ValueName, elementType,
-                    $"kn_list_get({list}, {index}, {Here(range)})");
+                    $"KnAt({list}, {index}, {Here(range)})");
             }
             EmitBlock(range.Body);
             Line($"{continueLabel}: ;");
@@ -1071,17 +1081,51 @@ public sealed class CppEmitter {
     private void EmitMultiAssign(MultiAssignStmt multi) {
         var type = TypeOfNode(multi.Value);
         string value = Expr(multi.Value);
+        // 'q, r := f()' is a structured binding when every name is real: one line, and the
+        // compiler knows the types. A '_' (or a variable a closure captured, which has to be a
+        // cell) falls back to picking the fields out one by one.
+        bool bindable = multi.IsDefine && multi.Names.All(n => n != "_" && !_captured.Contains(n));
+        if (bindable) {
+            string names = string.Join(", ", multi.Names.Select(SafeLocalName));
+            Line($"auto [{names}] = {value};");
+            var elements = type.Elements ?? Array.Empty<SgType>();
+            for (int i = 0; i < multi.Names.Count; i++) {
+                Bind(multi.Names[i], SafeLocalName(multi.Names[i]),
+                     type: i < elements.Count ? elements[i] : SgType.Int);
+            }
+            return;
+        }
         string tmp = Temp(Cpp(type), value);
-        var elements = type.Elements ?? Array.Empty<SgType>();
+        var parts = type.Elements ?? Array.Empty<SgType>();
         for (int i = 0; i < multi.Names.Count; i++) {
             if (multi.Names[i] == "_") continue;
-            var elementType = i < elements.Count ? elements[i] : SgType.Int;
+            var elementType = i < parts.Count ? parts[i] : SgType.Int;
             if (multi.IsDefine) {
                 DeclareLocalValue(multi.Names[i], elementType, $"{tmp}.f{i}");
             } else {
                 Line($"{IdentName(multi.Names[i])} = {tmp}.f{i};");
             }
         }
+    }
+
+    private static string SafeLocalName(string knotName) => SafeLocal(Mangle(knotName));
+
+    /// <summary>
+    /// Wraps an expression in parentheses unless it is one parenthesised group already. An
+    /// operator expression comes out of the emitter as "(a == b)", so an if or a for head that
+    /// adds its own pair would read "if ((a == b))".
+    /// </summary>
+    private static string Paren(string expr) {
+        if (expr.Length < 2 || expr[0] != '(' || expr[^1] != ')') return "(" + expr + ")";
+        int depth = 0;
+        for (int i = 0; i < expr.Length; i++) {
+            if (expr[i] == '(') depth++;
+            else if (expr[i] == ')') {
+                depth--;
+                if (depth == 0 && i < expr.Length - 1) return "(" + expr + ")";   // "((a) + (b))" closes early
+            }
+        }
+        return depth == 0 ? expr : "(" + expr + ")";
     }
 
     private void EmitAssign(AssignStmt assign) {
@@ -1107,7 +1151,7 @@ public sealed class CppEmitter {
                 // a computed property has no slot: assigning to it calls its setter
                 if (ComputedProperty(selector) is { Setter: { } setter }) {
                     string receiver = Expr(selector.Target);
-                    Line($"kn_receiver({receiver}, {Here(selector)}, \"cannot write property '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\");");
+                    Line($"kn_need({receiver}, \"cannot write property '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
                     Line($"{receiver}->{Mangle(setter.Name)}({value});");
                 } else {
                     Line($"{FieldAccess(selector, "write")} = {value};");
@@ -1145,14 +1189,14 @@ public sealed class CppEmitter {
         foreach (var i in index.Indices) indices.Add(Expr(i));
         switch (targetType.Kind) {
             case TypeKind.List:
-                Line($"kn_list_set({target}, {indices[0]}, {value}, {Here(index)});");
+                Line($"KnSet({target}, {indices[0]}, {value}, {Here(index)});");
                 break;
             case TypeKind.Map:
-                Line($"kn_map_set({target}, {indices[0]}, {value}, {Here(index)});");
+                Line($"KnSet({target}, {indices[0]}, {value}, {Here(index)});");
                 break;
             default:
                 if (IndexerOf(targetType) is { Setter: { } setter }) {
-                    Line($"kn_receiver({target}, {Here(index)}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\");");
+                    Line($"kn_need({target}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\", {Here(index)});");
                     Line($"{target}->{Mangle(setter.Name)}({string.Join(", ", indices)}, {value});");
                 }
                 break;
@@ -1173,7 +1217,7 @@ public sealed class CppEmitter {
                     ? FloatLiteral(intLit.Value)
                     : IntLiteral(intLit.Value);
             case FloatLit floatLit: return FloatLiteral(floatLit.Value);
-            case StringLit stringLit: return "&" + StringLiteralName(stringLit.Value);
+            case StringLit stringLit: return StringLiteralName(stringLit.Value);
             case BoolLit boolLit: return boolLit.Value ? "true" : "false";
             case NilLit: return "nullptr";
             case IdentExpr ident: return Ident(ident);
@@ -1238,14 +1282,15 @@ public sealed class CppEmitter {
         _literalId[value] = name;
         byte[] bytes = Encoding.UTF8.GetBytes(value);
         var sb = new StringBuilder();
-        sb.Append($"static KnString {name} = {{ {bytes.Length}, \"");
+        // a literal points at the bytes the compiler already has: no allocation, no copy
+        sb.Append($"static constexpr KnString {name}(\"");
         foreach (byte b in bytes) {
             if (b == (byte)'"') sb.Append("\\\"");
             else if (b == (byte)'\\') sb.Append("\\\\");
             else if (b >= 32 && b < 127) sb.Append((char)b);
             else sb.Append('\\').Append(Convert.ToString(b, 8).PadLeft(3, '0'));
         }
-        sb.Append("\" };\n");
+        sb.Append($"\", {bytes.Length});\n");
         _lits.Append(sb);
         return name;
     }
@@ -1309,7 +1354,7 @@ public sealed class CppEmitter {
             return result;
         }
         if (type.Kind == TypeKind.Float) return "(-(" + operand + "))";
-        return "kn_neg(" + operand + ")";
+        return "(-" + operand + ")";
     }
 
     private string Binary(BinaryExpr binary) {
@@ -1358,7 +1403,7 @@ public sealed class CppEmitter {
         bool nullable = leftType.Kind == TypeKind.Nullable;
         string test = nullable ? $"{left}.has" : $"({left} != nullptr)";
         string unwrapped = nullable ? $"{left}.value" : left;
-        Line($"if ({test}) {{");
+        Line($"if {Paren(test)} {{");
         _indent++;
         Line($"{result} = {unwrapped};");
         _indent--;
@@ -1374,7 +1419,7 @@ public sealed class CppEmitter {
     private string ShortCircuit(BinaryExpr binary, bool isAnd) {
         string left = Expr(binary.Left);
         string result = Temp("kn_bool", isAnd ? "false" : "true");
-        Line(isAnd ? $"if ({left}) {{" : $"if (!({left})) {{");
+        Line(isAnd ? $"if ({Paren(left)}) {{" : $"if (!{Paren(left)}) {{");
         _indent++;
         Line($"{result} = {Expr(binary.Right)};");
         _indent--;
@@ -1395,8 +1440,7 @@ public sealed class CppEmitter {
 
         // equality compares the two optionals: both absent counts as equal, like nil == nil
         if (binary.Op is "==" or "!=") {
-            string equal = $"kn_eq({left}, {right})";
-            return Temp("kn_bool", binary.Op == "==" ? equal : $"(!{equal})");
+            return Temp("kn_bool", $"({left} {binary.Op} {right})");
         }
 
         bool arithmetic = resultType.Kind == TypeKind.Nullable;
@@ -1430,29 +1474,23 @@ public sealed class CppEmitter {
         return Temp($"KnOpt<{Cpp(valueType)}>", $"kn_some({value})");
     }
 
+    /// <summary>
+    /// One binary operator, as the C++ operator it is. The only thing that cannot be an operator
+    /// is the check Knot puts in front of integer division: it is emitted as a statement, so the
+    /// expression itself stays 'a / b'. Signed arithmetic wraps because the generated program is
+    /// compiled with -fwrapv - without it, C++ would call the overflow undefined and the compiler
+    /// would be free to optimise the wrap away.
+    /// </summary>
     private string BinaryText(string op, string left, string right, SgType type, Node at) {
         bool isFloat = type.Kind == TypeKind.Float;
         switch (op) {
-            case "+":
-                if (type.Kind == TypeKind.String) return $"kn_str_concat({left}, {right})";
-                return isFloat ? $"({left} + {right})" : $"kn_add({left}, {right})";
-            case "-":
-                return isFloat ? $"({left} - {right})" : $"kn_sub({left}, {right})";
-            case "*":
-                return isFloat ? $"({left} * {right})" : $"kn_mul({left}, {right})";
             case "/":
-                return isFloat ? $"({left} / {right})" : $"kn_idiv({left}, {right}, {Here(at)})";
             case "%":
-                return $"kn_imod({left}, {right}, {Here(at)})";
-            case "==": return $"kn_eq({left}, {right})";
-            case "!=": return $"(!kn_eq({left}, {right}))";
-            case "<": return $"kn_lt({left}, {right})";
-            case "<=": return $"kn_le({left}, {right})";
-            case ">": return $"kn_gt({left}, {right})";
-            case ">=": return $"kn_ge({left}, {right})";
+                if (!isFloat) Line($"if ({right} == 0) kn_fail({Here(at)}, \"integer division by zero\");");
+                return $"({left} {op} {right})";
             case "&&": return $"({left} && {right})";
             case "||": return $"({left} || {right})";
-            default: return left;
+            default: return $"({left} {op} {right})";
         }
     }
 
@@ -1463,8 +1501,8 @@ public sealed class CppEmitter {
         var elementType = type.ElemType ?? SgType.Int;
         var items = new List<string>();
         foreach (var item in lit.Items) items.Add(ExprInto(item, elementType));
-        string temp = Temp(Cpp(type), $"kn_list_new<{Cpp(elementType)}>()");
-        foreach (string item in items) Line($"kn_list_push({temp}, {item});");
+        string temp = Temp(Cpp(type), $"kn_new<KnList<{Cpp(elementType)}>>()");
+        foreach (string item in items) Line($"KnPush({temp}, {item});");
         return temp;
     }
 
@@ -1480,21 +1518,25 @@ public sealed class CppEmitter {
         }
         string temp = Temp(Cpp(type), $"kn_new<KnMap<{Cpp(keyType)}, {Cpp(valueType)}>>()");
         for (int i = 0; i < keys.Count; i++) {
-            Line($"kn_map_set({temp}, {keys[i]}, {values[i]}, {Here(lit)});");
+            Line($"KnSet({temp}, {keys[i]}, {values[i]}, {Here(lit)});");
         }
         return temp;
     }
 
+    /// <summary>
+    /// A tuple literal is an aggregate: the elements are evaluated left to right into temporaries
+    /// (Knot's order), then braced into the struct in one statement.
+    /// </summary>
     private string TupleLiteral(TupleLitExpr lit) {
         var type = TypeOfNode(lit);
         var elements = type.Elements ?? Array.Empty<SgType>();
         string name = TupleCpp(type);
-        string temp = Temp(name, $"{name}()");
+        var values = new List<string>();
         for (int i = 0; i < lit.Items.Count; i++) {
             var elementType = i < elements.Count ? elements[i] : SgType.Int;
-            Line($"{temp}.f{i} = {ExprInto(lit.Items[i].Value, elementType)};");
+            values.Add(ExprInto(lit.Items[i].Value, elementType));
         }
-        return temp;
+        return Temp(name, $"{name}{{{string.Join(", ", values)}}}");
     }
 
     private string ClassLiteral(ClassLitExpr lit) {
@@ -1673,7 +1715,7 @@ public sealed class CppEmitter {
     private string FieldAccess(SelectorExpr selector, string what) {
         string target = Expr(selector.Target);
         string verb = what == "write" ? "write property" : "read property";
-        Line($"kn_receiver({target}, {Here(selector)}, \"cannot {verb} '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\");");
+        Line($"kn_need({target}, \"cannot {verb} '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
         return PropertyRead(selector, target);
     }
 
@@ -1684,14 +1726,14 @@ public sealed class CppEmitter {
         foreach (var i in index.Indices) indices.Add(Expr(i));
         switch (targetType.Kind) {
             case TypeKind.List:
-                return Temp(Cpp(TypeOfNode(index)), $"kn_list_get({target}, {indices[0]}, {Here(index)})");
+                return Temp(Cpp(TypeOfNode(index)), $"KnAt({target}, {indices[0]}, {Here(index)})");
             case TypeKind.Map: {
                 var valueType = targetType.ElemType ?? SgType.Int;
-                return Temp(Cpp(valueType), $"kn_map_get({target}, {indices[0]}, {Zero(valueType)})");
+                return Temp(Cpp(valueType), $"KnGet({target}, {indices[0]}, {Zero(valueType)})");
             }
             default:
                 if (IndexerOf(targetType) is { Getter: { } getter }) {
-                    Line($"kn_receiver({target}, {Here(index)}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\");");
+                    Line($"kn_need({target}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\", {Here(index)});");
                     return Temp(Cpp(TypeOfNode(index)), $"{target}->{Mangle(getter.Name)}({string.Join(", ", indices)})");
                 }
                 return "0";
@@ -1802,7 +1844,7 @@ public sealed class CppEmitter {
 
     private string CallMethod(SelectorExpr selector, FuncInfo method, CallExpr call) {
         string target = Expr(selector.Target);
-        Line($"kn_receiver({target}, {Here(selector)}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\");");
+        Line($"kn_need({target}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
         return $"{target}->{Mangle(method.Name)}({ArgumentList(call, method.ParamTypes)})";
     }
 
@@ -1820,7 +1862,7 @@ public sealed class CppEmitter {
                 () => $"{receiver}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})");
         }
         string target = Expr(selector.Target);
-        Line($"kn_receiver({target}, {Here(selector)}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\");");
+        Line($"kn_need({target}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
         return $"{target}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})";
     }
 
@@ -1857,28 +1899,28 @@ public sealed class CppEmitter {
                 return $"kn_{name}({string.Join(", ", args)})";
             }
             case "len":
-                return $"kn_len({Expr(call.Args[0])})";
+                return $"KnLen({Expr(call.Args[0])})";
             case "append": {
                 var listType = TypeOfNode(call.Args[0]);
                 string list = Expr(call.Args[0]);
                 string value = ExprInto(call.Args[1], listType.ElemType ?? SgType.Int);
-                return $"kn_list_push({list}, {value})";
+                return $"KnPush({list}, {value})";
             }
             case "has": {
                 var mapType = TypeOfNode(call.Args[0]);
                 string map = Expr(call.Args[0]);
                 string key = ExprInto(call.Args[1], mapType.KeyType ?? SgType.String);
-                return $"kn_map_has({map}, {key})";
+                return $"KnHas({map}, {key})";
             }
             case "delete": {
                 var mapType = TypeOfNode(call.Args[0]);
                 string map = Expr(call.Args[0]);
                 string key = ExprInto(call.Args[1], mapType.KeyType ?? SgType.String);
-                Line($"kn_map_delete({map}, {key});");
+                Line($"KnDel({map}, {key});");
                 return "0";
             }
-            case "keys": return $"kn_map_keys({Expr(call.Args[0])})";
-            case "values": return $"kn_map_values({Expr(call.Args[0])})";
+            case "keys": return $"KnKeys({Expr(call.Args[0])})";
+            case "values": return $"KnValues({Expr(call.Args[0])})";
             case "str": return $"kn_str_of({Expr(call.Args[0])})";
             case "panic": {
                 string value = Expr(call.Args[0]);
@@ -2188,7 +2230,7 @@ public sealed class CppEmitter {
     private void PopScope() => _scopes.Pop();
 
     private static string Here(Node node) =>
-        $"\"{Escape(Path.GetFileName(node.Pos.File))}\", {node.Pos.Line}, {node.Pos.Column}";
+        $"{{\"{Escape(Path.GetFileName(node.Pos.File))}\", {node.Pos.Line}, {node.Pos.Column}}}";
 
     private void Line(string text) => _fn.Append(' ', _indent * 4).Append(text).Append('\n');
 

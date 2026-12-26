@@ -65,7 +65,10 @@ public static class CBackend {
         string compiler = options.Cc ?? FindCompiler() ?? "g++";
         var arguments = new List<string> {
             options.Debug ? "-O0" : "-O2",
-            "-std=c++17",
+            // signed overflow has to wrap: int64 arithmetic in Knot is unchecked, and without
+            // this the compiler is allowed to assume it never happens
+            "-fwrapv",
+            "-std=c++20",
             "-w",
             "-o", output,
             sourceFile,

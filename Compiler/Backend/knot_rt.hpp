@@ -1,16 +1,14 @@
 // knot_rt.hpp - the runtime a generated Knot program includes.
 //
-// One header, no dependency beyond the C++ standard library (plus bdwgc when the program is
-// built with --gc). Everything the language needs at run time lives here: the four scalars, the
-// containers, panic, defer, and the printer that makes 'str' and 'println' agree with the
-// interpreter byte for byte.
+// C++20, one header, no dependency beyond the standard library (plus bdwgc with --gc). Everything
+// the language needs at run time lives here: the four scalars, the containers, panic, defer, and
+// the printer that makes 'str' and 'println' agree with the interpreter byte for byte.
 //
-// Two rules the generated code depends on, and that everything below is shaped by:
+// Two rules shape it:
 //   - a value whose type the program knows is a plain C++ value, not a boxed one: there is no
-//     tagged union anywhere in this file;
-//   - a block that can hold a pointer must be allocated the way the collector can see (or, with
-//     --gc, must be a block the collector scans). A block that provably holds no pointer may be
-//     allocated as an atomic one, which the collector does not scan at all.
+//     tagged union anywhere in this file, and the operators are C++'s own (a + b, a < b);
+//   - a block that can hold a pointer must be one the collector can see. A block that provably
+//     holds no pointer may be an atomic one, which the collector does not scan at all.
 #ifndef KNOT_RT_HPP
 #define KNOT_RT_HPP
 
@@ -21,20 +19,29 @@
 #include <cstring>
 #include <cmath>
 #include <new>
+#include <compare>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <algorithm>
 
 /* ===================================================================== scalars */
 
-/* The basic types of the language are plain C types behind a typedef, so int64 arithmetic in the
-   generated code is int64 arithmetic - not a call, and not a boxed value. */
-typedef int64_t kn_int64;
-typedef double  kn_float64;
-typedef bool    kn_bool;
+/* The basic types of the language are plain C types behind a name, so int64 arithmetic in the
+   generated code is int64 arithmetic. */
+using kn_int64 = int64_t;
+using kn_float64 = double;
+using kn_bool = bool;
 
 /* ========================================================== stopping a program */
+
+/* Where a runtime error came from. Written `{"file.knot", 12, 5}` at the call site. */
+struct KnPos {
+    const char* file = "";
+    int line = 0;
+    int column = 0;
+};
 
 /* Two different things stop a program, and they are not the same thing:
      - panic(value)      the program saying "stop"                        -> exit code 2
@@ -44,8 +51,8 @@ typedef bool    kn_bool;
    a C++ exception object lives in the C++ runtime's own heap, which the collector does not
    scan, so it must never point at a collected object. */
 
-struct KnPanic        { char* message; const char* file; int line; int column; };
-struct KnRuntimeError { char* message; const char* file; int line; int column; };
+struct KnPanic        { char* message; KnPos pos; };
+struct KnRuntimeError { char* message; KnPos pos; };
 
 static char* kn_copy_message(const char* message) {
     size_t n = std::strlen(message) + 1;
@@ -54,29 +61,19 @@ static char* kn_copy_message(const char* message) {
     return copy;
 }
 
-[[noreturn]] static void kn_panic(const char* file, int line, int column, const char* message) {
-    KnPanic e;
-    e.message = kn_copy_message(message);
-    e.file = file;
-    e.line = line;
-    e.column = column;
-    throw e;
+[[noreturn]] static void kn_panic(KnPos pos, const char* message) {
+    throw KnPanic{kn_copy_message(message), pos};
 }
 
-[[noreturn]] static void kn_fail(const char* file, int line, int column, const char* message) {
-    KnRuntimeError e;
-    e.message = kn_copy_message(message);
-    e.file = file;
-    e.line = line;
-    e.column = column;
-    throw e;
+[[noreturn]] static void kn_fail(KnPos pos, const char* message) {
+    throw KnRuntimeError{kn_copy_message(message), pos};
 }
 
 /* The only two places that write to stderr: whatever was buffered on stdout goes out first, so
    the printed output of the program ends where the program ended. */
 [[noreturn]] static void kn_report_panic(const KnPanic& e) {
     std::fflush(stdout);
-    std::fprintf(stderr, "%s:%d:%d: panic: %s\n", e.file ? e.file : "", e.line, e.column,
+    std::fprintf(stderr, "%s:%d:%d: panic: %s\n", e.pos.file, e.pos.line, e.pos.column,
                  e.message ? e.message : "");
     /* a --debug build prints the Knot call stack here (see CppEmitter.DebugHooks) */
     std::fflush(stderr);
@@ -85,7 +82,7 @@ static char* kn_copy_message(const char* message) {
 
 [[noreturn]] static void kn_report_fail(const KnRuntimeError& e) {
     std::fflush(stdout);
-    std::fprintf(stderr, "%s:%d:%d: runtime error: %s\n", e.file ? e.file : "", e.line, e.column,
+    std::fprintf(stderr, "%s:%d:%d: runtime error: %s\n", e.pos.file, e.pos.line, e.pos.column,
                  e.message ? e.message : "");
     std::fflush(stderr);
     std::exit(1);
@@ -156,24 +153,24 @@ template <class T> static KnCell<T>* kn_cell(const T& v) {
    The rule only works one way round - a block that DOES hold pointers must never be called
    atomic, or the collector would skip the only reference keeping its contents alive. So the
    default is "scanned", and only the scalars are marked. */
-template <class T> struct KnIsAtomic            { static const kn_bool value = false; };
-template <> struct KnIsAtomic<kn_int64>         { static const kn_bool value = true; };
-template <> struct KnIsAtomic<kn_float64>       { static const kn_bool value = true; };
-template <> struct KnIsAtomic<kn_bool>          { static const kn_bool value = true; };
+template <class T> struct KnIsAtomic            { static constexpr kn_bool value = false; };
+template <> struct KnIsAtomic<kn_int64>         { static constexpr kn_bool value = true; };
+template <> struct KnIsAtomic<kn_float64>       { static constexpr kn_bool value = true; };
+template <> struct KnIsAtomic<kn_bool>          { static constexpr kn_bool value = true; };
 
 /* The allocator std::vector needs so that a container's buffer lives in the same heap as
    everything else. Without it the buffer would be invisible to the collector, and every element
    in it could be reclaimed while the container still pointed at it. */
 template <class T> struct KnAllocator {
-    typedef T value_type;
-    template <class U> struct rebind { typedef KnAllocator<U> other; };
+    using value_type = T;
+    template <class U> struct rebind { using other = KnAllocator<U>; };
 
-    KnAllocator() noexcept {}
+    KnAllocator() noexcept = default;
     template <class U> KnAllocator(const KnAllocator<U>&) noexcept {}
 
     T* allocate(std::size_t n) {
-        void* p = KnIsAtomic<T>::value ? kn_alloc_atomic(n * sizeof(T)) : kn_alloc(n * sizeof(T));
-        return (T*)p;
+        if constexpr (KnIsAtomic<T>::value) return (T*)kn_alloc_atomic(n * sizeof(T));
+        else return (T*)kn_alloc(n * sizeof(T));
     }
     void deallocate(T* p, std::size_t) noexcept {
 #ifdef KNOT_GC
@@ -185,16 +182,15 @@ template <class T> struct KnAllocator {
 };
 
 template <class T, class U> static kn_bool operator==(const KnAllocator<T>&, const KnAllocator<U>&) { return true; }
-template <class T, class U> static kn_bool operator!=(const KnAllocator<T>&, const KnAllocator<U>&) { return false; }
 
 /* ======================================================================= defer */
 
 /* 'defer call(...)' evaluates the callee and its arguments where it is written and runs the call
    when the enclosing function returns - on every return path, and while a panic unwinds, last in
-   first out. Each function holds one KnDeferScope. The actions are closures placed in the
-   collected heap (so what they captured stays reachable), and it is the destructor - not a call
-   next to the return - that runs them: that is the one place reached both on a normal return and
-   while the stack is unwinding, which is exactly Go's rule. */
+   first out. Each function that defers anything holds one KnDeferScope. The actions are closures
+   placed in the collected heap (so what they captured stays reachable), and it is the destructor
+   - not a call next to the return - that runs them: that is the one place reached both on a
+   normal return and while the stack is unwinding, which is exactly Go's rule. */
 
 struct KnDeferEntry { void (*run)(void* env); void* env; };
 
@@ -202,7 +198,7 @@ class KnDeferScope {
 public:
     std::vector<KnDeferEntry, KnAllocator<KnDeferEntry>> pending;
 
-    KnDeferScope() {}
+    KnDeferScope() = default;
 
     ~KnDeferScope() {
         for (std::size_t i = pending.size(); i > 0; i--) {
@@ -222,8 +218,8 @@ public:
     }
 
 private:
-    KnDeferScope(const KnDeferScope&);
-    KnDeferScope& operator=(const KnDeferScope&);
+    KnDeferScope(const KnDeferScope&) = delete;
+    KnDeferScope& operator=(const KnDeferScope&) = delete;
 };
 
 template <class F> static void kn_defer_call(void* env) { (*(F*)env)(); }
@@ -231,83 +227,65 @@ template <class F> static void kn_defer_call(void* env) { (*(F*)env)(); }
 template <class F> static void kn_defer(KnDeferScope& scope, F action) {
     F* env = (F*)kn_alloc(sizeof(F));
     new (env) F(action);
-    KnDeferEntry entry;
-    entry.run = &kn_defer_call<F>;
-    entry.env = env;
-    scope.pending.push_back(entry);
+    scope.pending.push_back(KnDeferEntry{&kn_defer_call<F>, env});
 }
 
 /* ===================================================================== strings */
 
-/* A string is an immutable run of UTF-8 bytes with its length in front of it: len(s) is O(1)
-   and the bytes are never re-scanned. The whole block holds no pointer, so it is allocated as an
-   atomic (unscanned) block and costs the collector nothing however long it is. */
-
+/* A string is an immutable run of UTF-8 bytes with its length in front of it: len(s) is O(1) and
+   the bytes are never re-scanned. The two words ARE the value - copying a string copies the pair,
+   not the bytes - so `a + b`, `a == b` and `a < b` are ordinary operators and there is nothing to
+   dereference. The bytes live in one atomic (unscanned) block, which costs the collector nothing
+   however long the string is. */
 class KnString {
 public:
-    kn_int64 len;
-    const char* data;
+    const char* data = "";
+    kn_int64 len = 0;
+
+    constexpr KnString() = default;
+    constexpr KnString(const char* bytes, kn_int64 length) : data(bytes), len(length) {}
+
+    kn_int64 Len() const { return len; }
+    const char* CStr() const { return data ? data : ""; }
+    std::string_view View() const { return std::string_view(CStr(), (std::size_t)len); }
+
+    /* Copies the bytes into the collected heap. */
+    static KnString New(const char* bytes, kn_int64 length) {
+        char* copy = (char*)kn_alloc_atomic((std::size_t)length + 1);
+        if (length > 0) std::memcpy(copy, bytes, (std::size_t)length);
+        copy[length] = 0;
+        return KnString(copy, length);
+    }
+
+    /* Contents, not addresses. Ordering is the ordinal order of the UTF-8 bytes, i.e. code point
+       order. (.NET compares UTF-16 code units instead, which differs only for characters above
+       U+FFFF - never for text that is actually used.) */
+    kn_bool operator==(const KnString& other) const { return View() == other.View(); }
+    std::strong_ordering operator<=>(const KnString& other) const {
+        int c = View().compare(other.View());
+        return c < 0 ? std::strong_ordering::less
+             : c > 0 ? std::strong_ordering::greater
+                     : std::strong_ordering::equal;
+    }
 };
 
-static KnString* kn_str_new(const char* bytes, kn_int64 len) {
-    KnString* s = (KnString*)kn_alloc_atomic(sizeof(KnString) + (size_t)len + 1);
-    char* data = (char*)(s + 1);          /* the bytes live in the same block, after the header */
-    if (len > 0) std::memcpy(data, bytes, (size_t)len);
-    data[len] = 0;
-    s->len = len;
-    s->data = data;
-    return s;
-}
-
-static KnString* kn_str_empty() {
-    static KnString empty = { 0, "" };
-    return &empty;
-}
-
-static KnString* kn_str_concat(KnString* a, KnString* b) {
-    if (!a) a = kn_str_empty();
-    if (!b) b = kn_str_empty();
-    KnString* s = (KnString*)kn_alloc_atomic(sizeof(KnString) + (size_t)(a->len + b->len) + 1);
-    char* data = (char*)(s + 1);
-    if (a->len > 0) std::memcpy(data, a->data, (size_t)a->len);
-    if (b->len > 0) std::memcpy(data + a->len, b->data, (size_t)b->len);
-    data[a->len + b->len] = 0;
-    s->len = a->len + b->len;
-    s->data = data;
-    return s;
-}
-
-static kn_bool kn_str_eq(KnString* a, KnString* b) {
-    if (a == b) return true;
-    if (!a || !b) return false;
-    if (a->len != b->len) return false;
-    if (a->len == 0) return true;
-    return std::memcmp(a->data, b->data, (size_t)a->len) == 0;
-}
-
-/* Ordinal comparison of the UTF-8 bytes, i.e. code point order. (.NET compares UTF-16 code
-   units instead, which differs only for characters above U+FFFF - never for text that is
-   actually used, and UTF-8 order is the one that survives a round trip through C.) */
-static kn_int64 kn_str_cmp(KnString* a, KnString* b) {
-    if (a == b) return 0;
-    if (!a) return -1;
-    if (!b) return 1;
-    kn_int64 n = a->len < b->len ? a->len : b->len;
-    if (n > 0) {
-        int c = std::memcmp(a->data, b->data, (size_t)n);
-        if (c != 0) return c < 0 ? -1 : 1;
-    }
-    if (a->len == b->len) return 0;
-    return a->len < b->len ? -1 : 1;
+/* 'a + b' concatenates: one block, the bytes of both, in order. */
+static KnString operator+(const KnString& a, const KnString& b) {
+    kn_int64 n = a.len + b.len;
+    char* bytes = (char*)kn_alloc_atomic((std::size_t)n + 1);
+    if (a.len > 0) std::memcpy(bytes, a.data, (std::size_t)a.len);
+    if (b.len > 0) std::memcpy(bytes + a.len, b.data, (std::size_t)b.len);
+    bytes[n] = 0;
+    return KnString(bytes, n);
 }
 
 /* ============================================================== building text */
 
 struct KnBuf {
-    std::string s;
-    void add(const char* p) { s.append(p); }
-    void add(const char* p, std::size_t n) { s.append(p, n); }
-    KnString* finish() { return kn_str_new(s.data(), (kn_int64)s.size()); }
+    std::string text;
+    void add(const char* p) { text.append(p); }
+    void add(const char* p, std::size_t n) { text.append(p, n); }
+    KnString Finish() const { return KnString::New(text.data(), (kn_int64)text.size()); }
 };
 
 /* A float64 prints as the shortest text that reads back as the same value (what .NET calls
@@ -329,34 +307,36 @@ static void kn_format_float(char* buf, std::size_t cap, kn_float64 d) {
 
 /* An 'extern func' crosses into C: a string is a KnString here and a const char* there, and all
    either side needs is a way across. */
-static const char* kn_c_str(KnString* s) { return s && s->data ? s->data : ""; }
+static const char* kn_c_str(const KnString& s) { return s.CStr(); }
 
-static KnString* kn_str_from_c(const char* text) {
-    if (!text) return kn_str_empty();
-    return kn_str_new(text, (kn_int64)std::strlen(text));
+static KnString kn_str_from_c(const char* text) {
+    if (!text) return KnString();
+    return KnString::New(text, (kn_int64)std::strlen(text));
 }
 
 /* 'int64("123")' / 'float64("1.5")': the whole text has to be a number, or it is a panic. */
-static kn_int64 kn_str_to_int(KnString* s, const char* file, int line, int column) {
-    if (!s || s->len == 0) kn_panic(file, line, column, "cannot convert an empty string to int64");
+static kn_int64 kn_str_to_int(const KnString& s, KnPos pos) {
+    if (s.len == 0) kn_panic(pos, "cannot convert an empty string to int64");
+    const char* text = s.CStr();
     char* end = nullptr;
-    long long value = std::strtoll(s->data, &end, 10);
-    if (end != s->data + s->len) {
+    long long value = std::strtoll(text, &end, 10);
+    if (end != text + s.len) {
         char msg[256];
-        std::snprintf(msg, sizeof msg, "cannot convert \"%s\" to int64", s->data);
-        kn_panic(file, line, column, msg);
+        std::snprintf(msg, sizeof msg, "cannot convert \"%s\" to int64", text);
+        kn_panic(pos, msg);
     }
     return (kn_int64)value;
 }
 
-static kn_float64 kn_str_to_float(KnString* s, const char* file, int line, int column) {
-    if (!s || s->len == 0) kn_panic(file, line, column, "cannot convert an empty string to float64");
+static kn_float64 kn_str_to_float(const KnString& s, KnPos pos) {
+    if (s.len == 0) kn_panic(pos, "cannot convert an empty string to float64");
+    const char* text = s.CStr();
     char* end = nullptr;
-    double value = std::strtod(s->data, &end);
-    if (end != s->data + s->len) {
+    double value = std::strtod(text, &end);
+    if (end != text + s.len) {
         char msg[256];
-        std::snprintf(msg, sizeof msg, "cannot convert \"%s\" to float64", s->data);
-        kn_panic(file, line, column, msg);
+        std::snprintf(msg, sizeof msg, "cannot convert \"%s\" to float64", text);
+        kn_panic(pos, msg);
     }
     return (kn_float64)value;
 }
@@ -365,11 +345,11 @@ static kn_float64 kn_str_to_float(KnString* s, const char* file, int line, int c
    goes through this first: a virtual call through a null pointer would be undefined behaviour,
    while Knot says it is a runtime error - and with a message that names the member. */
 template <class T>
-static void kn_receiver(const T* o, const char* file, int line, int column, const char* what) {
-    if (o) return;
+static void kn_need(const T* receiver, const char* what, KnPos pos) {
+    if (receiver) return;
     char msg[256];
     std::snprintf(msg, sizeof msg, "nil pointer dereference: %s", what);
-    kn_fail(file, line, column, msg);
+    kn_fail(pos, msg);
 }
 
 /* Every class the program declares derives from KnObj. It is the only thing the runtime asks of a
@@ -382,12 +362,16 @@ struct KnObj {
 /* ==================================================================== containers */
 
 /* Nullable[T]: a value type that may be absent. Two words, and 'has' is the whole tag - there is
-   nothing to unbox. */
+   nothing to unbox. It is an aggregate, so KnOpt<kn_int64>{true, 7} is a value. */
 template <class T> struct KnOpt {
-    kn_bool has;
-    T value;
-    KnOpt() : has(false), value() {}
+    kn_bool has = false;
+    T value{};
 };
+
+template <class T> static kn_bool operator==(const KnOpt<T>& a, const KnOpt<T>& b) {
+    if (a.has != b.has) return false;
+    return !a.has || a.value == b.value;
+}
 
 /* 'this value, present' - what a plain T becomes where a Nullable[T] is wanted. */
 template <class T> static KnOpt<T> kn_some(const T& v) {
@@ -406,10 +390,62 @@ template <class To, class From> static KnOpt<To> kn_opt_as(const KnOpt<From>& o)
     return out;
 }
 
+[[noreturn]] static void kn_index_fail(kn_int64 index, kn_int64 length, KnPos pos) {
+    char msg[128];
+    std::snprintf(msg, sizeof msg, "index out of range [%lld] with length %lld",
+                  (long long)index, (long long)length);
+    kn_fail(pos, msg);
+}
+
+/* A list is a growable array with reference semantics: `KnList<T>*`, and every variable that
+   holds one points at the same elements. `At`/`Set` are the checked access Knot's `xs[i]` means;
+   `operator[]` is the unchecked one, for the code that has already checked. */
 template <class T> class KnList {
 public:
     std::vector<T, KnAllocator<T>> items;
+
+    kn_int64 Len() const { return (kn_int64)items.size(); }
+    const T& operator[](kn_int64 i) const { return items[(std::size_t)i]; }
+    T& operator[](kn_int64 i) { return items[(std::size_t)i]; }
+
+    const T& At(kn_int64 i, KnPos pos) const {
+        if (i < 0 || i >= Len()) kn_index_fail(i, Len(), pos);
+        return items[(std::size_t)i];
+    }
+    void Set(kn_int64 i, const T& value, KnPos pos) {
+        if (i < 0 || i >= Len()) kn_index_fail(i, Len(), pos);
+        items[(std::size_t)i] = value;
+    }
+    KnList<T>* Push(const T& value) {
+        items.push_back(value);
+        return this;
+    }
 };
+
+/* ---- the Knot-level container operations ----
+   A List, a Map and a class value are references, and in Knot a nil one is a value like any other:
+   len(nil) is 0, has(nil, k) is false, x[i] on nil is a runtime error rather than a crash. None of
+   that can live in a member function - calling one through a null pointer is undefined behaviour,
+   and the compiler is allowed to assume it never happens - so the checked operations are free
+   functions here and the classes keep the plain, unchecked ones. */
+
+template <class T> static KnList<T>* KnPush(KnList<T>* list, const T& value) {
+    if (!list) list = kn_new<KnList<T>>();
+    return list->Push(value);      /* append: a nil list becomes a new one, and it is the result */
+}
+
+static kn_int64 KnLen(const KnString& s) { return s.Len(); }
+template <class T> static kn_int64 KnLen(const KnList<T>* list) { return list ? list->Len() : 0; }
+
+template <class T> static const T& KnAt(const KnList<T>* list, kn_int64 i, KnPos pos) {
+    if (!list) kn_fail(pos, "index out of range: cannot index a nil List");
+    return list->At(i, pos);
+}
+
+template <class T> static void KnSet(KnList<T>* list, kn_int64 i, const T& value, KnPos pos) {
+    if (!list) kn_fail(pos, "index out of range: cannot assign into a nil list");
+    list->Set(i, value, pos);
+}
 
 template <class K, class V> struct KnEntry { K key; V value; };
 
@@ -424,9 +460,9 @@ template <> struct KnKey<kn_bool> {
     static kn_bool eq(kn_bool a, kn_bool b) { return a == b; }
     static kn_bool lt(kn_bool a, kn_bool b) { return (int)a < (int)b; }
 };
-template <> struct KnKey<KnString*> {
-    static kn_bool eq(KnString* a, KnString* b) { return kn_str_eq(a, b); }
-    static kn_bool lt(KnString* a, KnString* b) { return kn_str_cmp(a, b) < 0; }
+template <> struct KnKey<KnString> {
+    static kn_bool eq(const KnString& a, const KnString& b) { return a == b; }
+    static kn_bool lt(const KnString& a, const KnString& b) { return a < b; }
 };
 
 /* A map is a flat vector of entries searched linearly, which is the right shape for the maps a
@@ -435,18 +471,90 @@ template <> struct KnKey<KnString*> {
 template <class K, class V> class KnMap {
 public:
     std::vector<KnEntry<K, V>, KnAllocator<KnEntry<K, V>>> entries;
+
+    kn_int64 Len() const { return (kn_int64)entries.size(); }
+
+    kn_int64 Find(const K& key) const {
+        for (std::size_t i = 0; i < entries.size(); i++) {
+            if (KnKey<K>::eq(entries[i].key, key)) return (kn_int64)i;
+        }
+        return -1;
+    }
+
+    kn_bool Has(const K& key) const { return Find(key) >= 0; }
+
+    /* Reading a missing key of a nil map is not an error: both give the value passed in, which
+       is the zero value of V. */
+    V Get(const K& key, const V& absent) const {
+        kn_int64 i = Find(key);
+        return i < 0 ? absent : entries[(std::size_t)i].value;
+    }
+
+    void Set(const K& key, const V& value, KnPos pos) {
+        if (!this) kn_fail(pos, "assignment to entry in a nil map (create one with Map[K, V]{})");
+        kn_int64 i = Find(key);
+        if (i >= 0) { entries[(std::size_t)i].value = value; return; }
+        entries.push_back(KnEntry<K, V>{key, value});
+    }
+
+    void Del(const K& key) {
+        kn_int64 i = Find(key);
+        if (i >= 0) entries.erase(entries.begin() + i);
+    }
+
+    /* Indices into the entries, in sorted key order - the one place that order is worked out. */
+    std::vector<std::size_t> Order() const {
+        std::vector<std::size_t> order;
+        order.reserve(entries.size());
+        for (std::size_t i = 0; i < entries.size(); i++) order.push_back(i);
+        std::sort(order.begin(), order.end(), [this](std::size_t x, std::size_t y) {
+            return KnKey<K>::lt(entries[x].key, entries[y].key);
+        });
+        return order;
+    }
+
+    KnList<K>* Keys() const {
+        KnList<K>* out = kn_new<KnList<K>>();
+        if (!this) return out;
+        for (std::size_t i : Order()) out->Push(entries[i].key);
+        return out;
+    }
+
+    KnList<V>* Values() const {
+        KnList<V>* out = kn_new<KnList<V>>();
+        if (!this) return out;
+        for (std::size_t i : Order()) out->Push(entries[i].value);
+        return out;
+    }
 };
 
-/* Indices into a map's entries, in sorted key order - the one place that order is worked out. */
-template <class K, class V> static std::vector<std::size_t> kn_map_order(const KnMap<K, V>* m) {
-    std::vector<std::size_t> order;
-    if (!m) return order;
-    order.reserve(m->entries.size());
-    for (std::size_t i = 0; i < m->entries.size(); i++) order.push_back(i);
-    std::sort(order.begin(), order.end(), [m](std::size_t x, std::size_t y) {
-        return KnKey<K>::lt(m->entries[x].key, m->entries[y].key);
-    });
-    return order;
+/* ---- the same for a Map: a nil map reads as empty and refuses to be written to ---- */
+
+template <class K, class V> static kn_int64 KnLen(const KnMap<K, V>* map) { return map ? map->Len() : 0; }
+
+template <class K, class V, class Z> static V KnGet(const KnMap<K, V>* map, const K& key, const Z& absent) {
+    return map ? map->Get(key, (V)absent) : (V)absent;
+}
+
+template <class K, class V> static void KnSet(KnMap<K, V>* map, const K& key, const V& value, KnPos pos) {
+    if (!map) kn_fail(pos, "assignment to entry in a nil map (create one with Map[K, V]{})");
+    map->Set(key, value, pos);
+}
+
+template <class K, class V> static kn_bool KnHas(const KnMap<K, V>* map, const K& key) {
+    return map && map->Has(key);
+}
+
+template <class K, class V> static void KnDel(KnMap<K, V>* map, const K& key) {
+    if (map) map->Del(key);
+}
+
+template <class K, class V> static KnList<K>* KnKeys(const KnMap<K, V>* map) {
+    return map ? map->Keys() : kn_new<KnList<K>>();
+}
+
+template <class K, class V> static KnList<V>* KnValues(const KnMap<K, V>* map) {
+    return map ? map->Values() : kn_new<KnList<V>>();
 }
 
 /* ======================================================================= printing */
@@ -467,9 +575,8 @@ static void kn_print_into(KnBuf& b, kn_bool v, int depth) {
     b.add(v ? "true" : "false");
 }
 
-static void kn_print_into(KnBuf& b, KnString* s, int depth) {
-    if (!s) { b.add("nil"); return; }
-    b.add(s->data, (std::size_t)s->len);
+static void kn_print_into(KnBuf& b, const KnString& s, int depth) {
+    b.add(s.CStr(), (std::size_t)s.len);
 }
 
 static void kn_print_into(KnBuf& b, const KnObj* o, int depth) {
@@ -501,7 +608,7 @@ template <class T> static void kn_print_into(KnBuf& b, const KnList<T>* l, int d
 template <class K, class V> static void kn_print_into(KnBuf& b, const KnMap<K, V>* m, int depth) {
     if (!m) { b.add("nil"); return; }
     if (depth > 8) { b.add("{...}"); return; }
-    std::vector<std::size_t> order = kn_map_order(m);
+    std::vector<std::size_t> order = m->Order();
     b.add("{");
     for (std::size_t i = 0; i < order.size(); i++) {
         if (i > 0) b.add(", ");
@@ -513,191 +620,41 @@ template <class K, class V> static void kn_print_into(KnBuf& b, const KnMap<K, V
 }
 
 /* 'str(value)' - the printed form of any value. */
-template <class T> static KnString* kn_str_of(const T& v) {
+template <class T> static KnString kn_str_of(const T& v) {
     KnBuf b;
     kn_print_into(b, v, 0);
-    return b.finish();
+    return b.Finish();
 }
-static KnString* kn_str_of(KnString* s) { return s ? s : kn_str_empty(); }
-
-/* ================================================================= container ops */
-
-static kn_int64 kn_len(KnString* s) { return s ? s->len : 0; }
-template <class T> static kn_int64 kn_len(const KnList<T>* l) { return l ? (kn_int64)l->items.size() : 0; }
-template <class K, class V> static kn_int64 kn_len(const KnMap<K, V>* m) {
-    return m ? (kn_int64)m->entries.size() : 0;
-}
-
-template <class T> static KnList<T>* kn_list_new() { return kn_new<KnList<T>>(); }
-
-/* append(list, v): a nil list becomes a new one, and the (possibly new) list is the result -
-   which is why the caller writes 'xs = append(xs, v)' and why a nil variable stays nil. */
-template <class T> static KnList<T>* kn_list_push(KnList<T>* l, const T& v) {
-    if (!l) l = kn_list_new<T>();
-    l->items.push_back(v);
-    return l;
-}
-
-template <class T> static T kn_list_get(const KnList<T>* l, kn_int64 i, const char* file, int line, int column) {
-    if (!l) kn_fail(file, line, column, "index out of range: cannot index a nil List");
-    kn_int64 n = (kn_int64)l->items.size();
-    if (i < 0 || i >= n) {
-        char msg[128];
-        std::snprintf(msg, sizeof msg, "index out of range [%lld] with length %lld", (long long)i, (long long)n);
-        kn_fail(file, line, column, msg);
-    }
-    return l->items[(std::size_t)i];
-}
-
-template <class T> static void kn_list_set(KnList<T>* l, kn_int64 i, const T& v, const char* file, int line, int column) {
-    if (!l) kn_fail(file, line, column, "index out of range: cannot assign into a nil list");
-    kn_int64 n = (kn_int64)l->items.size();
-    if (i < 0 || i >= n) {
-        char msg[128];
-        std::snprintf(msg, sizeof msg, "index out of range [%lld] with length %lld", (long long)i, (long long)n);
-        kn_fail(file, line, column, msg);
-    }
-    l->items[(std::size_t)i] = v;
-}
-
-template <class K, class V> static kn_int64 kn_map_find(const KnMap<K, V>* m, K key) {
-    if (!m) return -1;
-    for (std::size_t i = 0; i < m->entries.size(); i++) {
-        if (KnKey<K>::eq(m->entries[i].key, key)) return (kn_int64)i;
-    }
-    return -1;
-}
-
-/* Reading a missing key of a nil map is not an error: both give the zero value of V, which the
-   caller passes in. The zero is a separate template parameter so that 'nullptr' (the zero of a
-   reference value) and a KnOpt() (the zero of a Nullable) deduce without a cast. */
-template <class K, class V, class Z> static V kn_map_get(const KnMap<K, V>* m, K key, const Z& zero) {
-    kn_int64 i = kn_map_find(m, key);
-    return i < 0 ? (V)zero : m->entries[(std::size_t)i].value;
-}
-
-template <class K, class V> static void kn_map_set(KnMap<K, V>* m, K key, const V& value,
-                                                  const char* file, int line, int column) {
-    if (!m) kn_fail(file, line, column, "assignment to entry in a nil map (create one with Map[K, V]{})");
-    kn_int64 i = kn_map_find(m, key);
-    if (i >= 0) { m->entries[(std::size_t)i].value = value; return; }
-    KnEntry<K, V> e;
-    e.key = key;
-    e.value = value;
-    m->entries.push_back(e);
-}
-
-template <class K, class V> static kn_bool kn_map_has(const KnMap<K, V>* m, K key) {
-    return kn_map_find(m, key) >= 0;
-}
-
-template <class K, class V> static void kn_map_delete(KnMap<K, V>* m, K key) {
-    kn_int64 i = kn_map_find(m, key);
-    if (i >= 0) m->entries.erase(m->entries.begin() + i);
-}
-
-template <class K, class V> static KnList<K>* kn_map_keys(const KnMap<K, V>* m) {
-    KnList<K>* out = kn_list_new<K>();
-    if (!m) return out;
-    std::vector<std::size_t> order = kn_map_order(m);
-    for (std::size_t i = 0; i < order.size(); i++) kn_list_push(out, m->entries[order[i]].key);
-    return out;
-}
-
-template <class K, class V> static KnList<V>* kn_map_values(const KnMap<K, V>* m) {
-    KnList<V>* out = kn_list_new<V>();
-    if (!m) return out;
-    std::vector<std::size_t> order = kn_map_order(m);
-    for (std::size_t i = 0; i < order.size(); i++) kn_list_push(out, m->entries[order[i]].value);
-    return out;
-}
-
-/* ==================================================================== arithmetic */
-
-/* int64 arithmetic wraps, like the interpreter's unchecked arithmetic. + - * go through uint64
-   because signed overflow is undefined in C++: the compiler would be free to assume it never
-   happens and optimise the wrap away. */
-static kn_int64 kn_add(kn_int64 a, kn_int64 b) { return (kn_int64)((uint64_t)a + (uint64_t)b); }
-static kn_int64 kn_sub(kn_int64 a, kn_int64 b) { return (kn_int64)((uint64_t)a - (uint64_t)b); }
-static kn_int64 kn_mul(kn_int64 a, kn_int64 b) { return (kn_int64)((uint64_t)a * (uint64_t)b); }
-static kn_int64 kn_neg(kn_int64 a)            { return (kn_int64)((uint64_t)0 - (uint64_t)a); }
-
-static kn_int64 kn_idiv(kn_int64 a, kn_int64 b, const char* file, int line, int column) {
-    if (b == 0) kn_fail(file, line, column, "integer division by zero");
-    if (b == -1) return kn_neg(a);         /* INT64_MIN / -1 wraps instead of trapping */
-    return a / b;
-}
-
-static kn_int64 kn_imod(kn_int64 a, kn_int64 b, const char* file, int line, int column) {
-    if (b == 0) kn_fail(file, line, column, "integer division by zero");
-    if (b == -1) return 0;
-    return a % b;
-}
-
-/* ============================================================ equality and order */
-
-/* Equality follows the interpreter: scalars and strings by value, everything with identity
-   (classes, lists, maps, closures) by reference, tuples element by element. */
-static kn_bool kn_eq(kn_int64 a, kn_int64 b)     { return a == b; }
-static kn_bool kn_eq(kn_float64 a, kn_float64 b) { return a == b; }
-static kn_bool kn_eq(kn_bool a, kn_bool b)       { return a == b; }
-static kn_bool kn_eq(KnString* a, KnString* b)   { return kn_str_eq(a, b); }
-static kn_bool kn_eq(const KnObj* a, const KnObj* b) { return a == b; }
-
-template <class T> static kn_bool kn_eq(const KnList<T>* a, const KnList<T>* b) { return a == b; }
-template <class K, class V> static kn_bool kn_eq(const KnMap<K, V>* a, const KnMap<K, V>* b) { return a == b; }
-
-template <class T> static kn_bool kn_eq(const KnOpt<T>& a, const KnOpt<T>& b) {
-    if (a.has != b.has) return false;
-    if (!a.has) return true;
-    return kn_eq(a.value, b.value);
-}
-
-static kn_bool kn_lt(kn_int64 a, kn_int64 b)     { return a < b; }
-static kn_bool kn_le(kn_int64 a, kn_int64 b)     { return a <= b; }
-static kn_bool kn_gt(kn_int64 a, kn_int64 b)     { return a > b; }
-static kn_bool kn_ge(kn_int64 a, kn_int64 b)     { return a >= b; }
-
-static kn_bool kn_lt(kn_float64 a, kn_float64 b) { return a < b; }
-static kn_bool kn_le(kn_float64 a, kn_float64 b) { return a <= b; }
-static kn_bool kn_gt(kn_float64 a, kn_float64 b) { return a > b; }
-static kn_bool kn_ge(kn_float64 a, kn_float64 b) { return a >= b; }
-
-static kn_bool kn_lt(KnString* a, KnString* b)   { return kn_str_cmp(a, b) < 0; }
-static kn_bool kn_le(KnString* a, KnString* b)   { return kn_str_cmp(a, b) <= 0; }
-static kn_bool kn_gt(KnString* a, KnString* b)   { return kn_str_cmp(a, b) > 0; }
-static kn_bool kn_ge(KnString* a, KnString* b)   { return kn_str_cmp(a, b) >= 0; }
+static KnString kn_str_of(const KnString& s) { return s; }
 
 /* ============================================================ printing to stdout */
 
-static void kn_out(KnString* s) {
-    if (s && s->len > 0) std::fwrite(s->data, 1, (std::size_t)s->len, stdout);
+static void kn_put(const KnString& s) {
+    if (s.len > 0) std::fwrite(s.data, 1, (std::size_t)s.len, stdout);
 }
 
-template <class T> static void kn_out_value(const T& v) { kn_out(kn_str_of(v)); }
+template <class T> static void kn_put(const T& v) { kn_put(kn_str_of(v)); }
 
-/* print(...): the arguments' printed forms, with nothing between them and no newline.
+/* print(...): the arguments' printed forms, nothing between them, no newline.
    println(...): the same, separated by one space, then a newline. */
 template <class... Ts> static void kn_print(const Ts&... vs) {
-    (kn_out_value(vs), ...);
-}
-
-template <class T> static void kn_print_separated(kn_bool& first, const T& v) {
-    if (!first) std::fputc(' ', stdout);
-    first = false;
-    kn_out_value(v);
+    (kn_put(vs), ...);
 }
 
 template <class... Ts> static void kn_println(const Ts&... vs) {
     kn_bool first = true;
-    (kn_print_separated(first, vs), ...);
+    auto one = [&first](const auto& v) {
+        if (!first) std::fputc(' ', stdout);
+        first = false;
+        kn_put(v);
+    };
+    (one(vs), ...);
     std::fputc('\n', stdout);
 }
 
 /* panic(value): the value's printed form is the message. */
-template <class T> [[noreturn]] static void kn_panic_value(const T& v, const char* file, int line, int column) {
-    KnString* s = kn_str_of(v);
-    kn_panic(file, line, column, s->data);
+template <class T> [[noreturn]] static void kn_panic_value(const T& v, KnPos pos) {
+    kn_panic(pos, kn_str_of(v).CStr());
 }
 
 #endif /* KNOT_RT_HPP */

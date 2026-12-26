@@ -181,7 +181,7 @@ knot types examples\config.knot      # 可以看到被删除的分支已经不�
 ### C++ 后端：`knot build` → 原生 exe
 
 `knot build app.knot -o app.exe` 把程序编译成 C++（一个 `.cpp` + 一个固定的 `knot_rt.hpp`），
-交给 `g++ -O2 -std=c++17` 编成原生可执行文件。**产物不需要 knot.exe、不需要 .NET**——这是这个
+交给 `g++ -O2 -std=c++20 -fwrapv` 编成原生可执行文件。**产物不需要 knot.exe、不需要 .NET**——这是这个
 后端存在的理由：前面那些 NativeAOT 优化解决的是"编译器自己的分发"，这个解决的是"Knot 程序的分发"。
 
 ```powershell
@@ -198,7 +198,38 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 `knot_rt.hpp` 是仓库里的**真文件**（`Compiler/Backend/knot_rt.hpp`，可读可 diff 可高亮），构建时用
 `EmbeddedResource` 嵌进 knot.exe——这样 `knot build` 在什么都没装的机器上也能把它写到生成文件旁边。
 
-#### 为什么是 C++，不是 C99
+#### 生成出来的代码长什么样
+
+目标是"看起来像人写的 C++"，所以**标量运算就是运算符**、字符串就是值、容器和对象就是指针：
+
+```cpp
+static KnString knf_describe(KnPoint* p) {
+    if (p == nullptr) return kn_lit_1;                      // "nil point"
+    kn_need(p, "cannot read property 'x' of a nil Point", {"hello.knot", 21, 28});
+    kn_int64 t0 = p->x;
+    KnString t1 = kn_str_of(t0);
+    return ((((kn_lit_2 + t1) + kn_lit_3) + t3) + kn_lit_4);  // "point(" + x + ", " + y + ")"
+}
+```
+
+- `a + b` / `a - b` / `a * b` / `a / b` / `a % b`、`a == b`、`a < b` 都是**直接的 C++ 运算符**，
+  不是 `kn_add(a, b)` 这种调用。整数除法和取模唯一的例外是除零检查——它前面多一条语句
+  （`if (b == 0) kn_fail({"f.knot", 12, 5}, "integer division by zero");`），表达式本身仍是 `a / b`。
+- 整数按 Knot 的语义**回绕**：靠 `-fwrapv`（否则 C++ 认为有符号溢出是 UB，编译器可以把它优化掉）。
+- 字符串是**值类型** `KnString`（两个机器字：`data` + `len`），复制它复制的是这对词，所以
+  `a + b`、`a == b`、`a < b` 都是运算符；字面量是 `static constexpr KnString kn_lit_1("...", 9)`，
+  直接指向编译器已经在的那串字节，一次分配都没有。
+- 元组是聚合体 → `KnTuple2_i64_str{1, s}`；`a, b := f()` 编译成 **structured binding**
+  （`auto [a, b] = knf_divmod(17, 5);`）；元组比较是生成的一行 `operator==`，逐元素。
+- 迭代器的 `(T, bool)`、`Nullable[T]`（`KnOpt<T>`）都有 `operator==`，所以 `if (x == y)` 是一行。
+- 位置信息用一个 `{"file", line, column}` 的 `KnPos` 传，空指针检查写成
+  `kn_need(p, "…", pos)`。
+- **容器的空值语义**（`len(nil)` 是 0、`has(nil,k)` 是 false、`xs[i]` 在 nil 上是运行时错误）
+  不能放进成员函数——通过空指针调成员是 UB，编译器还会把检查直接删掉——所以它们是运行时提供的
+  自由函数（`KnLen` / `KnAt` / `KnSet` / `KnGet` / `KnHas` / `KnKeys` / `KnPush`），类自己保留
+  不带检查的那些（`Len` / `At` / `operator[]`）。
+
+#### 为什么是 C++，不是 C99；为什么到 C++20
 
 三件事 C 做不了，或者做起来会出错：
 
@@ -209,6 +240,10 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
    C 里这些得自己造 vtable、描述符和名字表。
 3. **容器**：`std::vector` 顶掉了手写动态数组——但它有个必须写对的地方，见下面第 1 条。
 
+**C++20 是被用得上的，不是图新**：`operator<=>` 让 `KnString` 一次写全六种比较、`= default`
+让生成的元组/函数值 struct 一行就有 `==`，structured binding 让多返回值直接解构。真正会带来
+更多好处的是 `std::format`，但它 GCC 13 才有（本机 11.5），这里用不上。
+
 代价：产物依赖 libstdc++（MinGW 下多一两百 KB），`-fno-rtti`/`-fno-exceptions` 都不能开。
 
 #### 类型怎么落下去：没有 tag union
@@ -217,13 +252,13 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 
 | Knot | 生成代码 | 说明 |
 |---|---|---|
-| `int64` `float64` `bool` | `kn_int64` `kn_float64` `kn_bool` | 就是 `int64_t` / `double` / `bool` 的 typedef |
-| `string` | `KnString*` | 不可变原生 UTF-8：`{kn_int64 len; const char* data}`，头和字节**一次分配**、走 `GC_MALLOC_ATOMIC`（块里没有指针，收集器不扫它）；不做 hash 缓存 |
+| `int64` `float64` `bool` | `kn_int64` `kn_float64` `kn_bool` | 就是 `int64_t` / `double` / `bool` 的名字，运算直接是 C++ 运算符 |
+| `string` | `KnString` | **值类型**（`data` + `len` 两个机器字）：不可变原生 UTF-8，字节放在一块 `GC_MALLOC_ATOMIC` 里（收集器不扫它）；没有 hash 缓存 |
 | `List[T]` | `KnList<T>*` | `std::vector<T, KnAllocator<T>>`，**元素不装箱**：`List[int64]` 就是 `vector<kn_int64>` |
 | `Map[K,V]` | `KnMap<K,V>*` | 扁平 `vector<KnEntry<K,V>>` + 线性查找；键只有 `int64`/`bool`/`string`，所以 `KnKey<K>` 三个特化就是全部，不需要 variant 键 |
 | `class C` | `struct KnC` | 字段即数据成员、方法即成员函数、`static func` 即 static 成员函数 |
 | `Tuple[A,B]` | `KnTuple2_A_B` | 值类型 struct，逐字段打印、逐字段比较 |
-| `Nullable[T]` | `KnOpt<T>` | `{kn_bool has; T value}`，`has` 就是全部标签 |
+| `Nullable[T]` | `KnOpt<T>` | `{kn_bool has; T value{}}` 聚合体，`has` 就是全部标签 |
 | `trait T` | `KnT` 抽象基类 | 虚方法；`KnObj` 是虚基类，所以 trait 指针本身就是对象指针 |
 | `func(P...) R` | `KnFn1_P_R` | `{thunk, env, name}`；**不捕获任何东西时 `env == nullptr`** |
 
@@ -236,9 +271,8 @@ trait 值上不需要任何额外分支。
 1. **容器的 buffer 必须走 `KnAllocator<T>`**（在收集器堆上），不能用默认 allocator：默认
    allocator 的 buffer 在 `malloc` 堆上，收集器看不见它 → 装在里面的对象会被回收，容器还指着它。
    这是"保守 GC + STL"唯一的致命错误，`deallocate` 在 GC 下是空实现（不跑析构、不真 free）。
-2. **字符串的零值是 `""` 而不是 `nullptr`**：类的字符串字段默认初始化成 `kn_str_empty()`，
-   因为 Knot 里 `Holder{}.s == ""` 必须为真。
-3. **每次方法调用 / 属性读写前插一次空指针检查**（`kn_receiver`）：虚调用经过空指针是 UB，而
+2. **字符串的零值是 `""` 而不是空指针**：`KnString` 默认构造就是空串，所以类的字符串字段不用任何初始化器，`Holder{}.s == ""` 自然成立。
+3. **每次方法调用 / 属性读写前插一次空指针检查**（`kn_need`）：虚调用经过空指针是 UB，而
    Knot 要求它是一条运行时错误、消息还得逐字节对得上
    （`nil pointer dereference: cannot call method 'show' on a nil Show`）。
 
@@ -307,15 +341,16 @@ Boehm 把"看着像指针的字"都当根，正好匹配这个模型，一个槽
 
 #### 验证
 
-- `.\tests\test-c-backend.ps1`：40/40（4 个 `.mode` 是 dump 用例，不适用），逐字节对 `.out`
-- `.\tests\test-c-backend.ps1 -Gc`：**同样 40/40**——收集器不许改变程序行为
+- `.\tests\test-c-backend.ps1`：41/41（4 个 `.mode` 是 dump 用例，不适用），逐字节对 `.out`
+- `.\tests\test-c-backend.ps1 -Gc`：**同样 41/41**——收集器不许改变程序行为
 - `.\tests\test-gc.ps1`：2/2（上表那两行）
 - `.\tests\test-extern.ps1`：11/11（`--link-arg shim.c` 那条：`.c` 用 `-x c` 编，否则 g++ 会把它
   当 C++ 编译、把 `extern "C"` 找的名字 mangling 掉）
 - `.\tests\test-panic.ps1`：7/11（差的 4 条是上面说的堆栈跟踪钩子）
 - `.\tests\run-tests.ps1`：138/138（解释器一行没动）
-
-**速度**（fib(27)，热态）：解释器 5585 ms → 后端 exe **23 ms**（约 240×）。
+- `.\tests\run-tests.ps1`：141/141（解释器一行没动）
+**速度**（fib(27)，热态）：解释器 5585 ms → 后端 exe **22 ms**（约 250×；直接运算符这一版是 22 ms，
+和一版前的 23 ms 持平——那些 `kn_*` 都是内联的，省下的是调用括号不是时间）。
 
 ---
 
