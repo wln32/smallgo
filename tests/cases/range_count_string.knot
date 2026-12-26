@@ -1,0 +1,99 @@
+// range over a count and over a string.
+//
+// A count is `for i := range n`: 0..n-1 (Go 1.22's range over an int). A string is a sequence of
+// UTF-8 code points: the index is the byte offset (Go's rule) and the character is a
+// one-character string, because Knot has no rune type.
+
+public func main() {
+    // a count: 0..n-1, and n <= 0 gives zero iterations
+    for i := range 4 {
+        print(i)
+    }
+    println("")
+    for range 3 {
+        print("x")
+    }
+    println("")
+    for i := range 0 {
+        println("never")
+    }
+    negative := 0 - 3
+    for i := range negative {
+        println("never either")
+    }
+
+    // '_' in front just says "no other name": the index is still the value
+    total := 0
+    for _, i := range 5 {
+        total += i
+    }
+    println(total)                              // 0 + 1 + 2 + 3 + 4
+
+    // break and continue work as they do anywhere else
+    sum := 0
+    for i := range 10 {
+        if i == 2 {
+            continue
+        }
+        if i == 8 {
+            break
+        }
+        sum += i
+    }
+    println(sum)                                // 0 + 1 + 3 + 4 + 5 + 6 + 7
+
+    // the loop variable is per-iteration: a closure keeps the value it was made for
+    var fns List[func() int64] = List[func() int64]{}
+    for i := range 3 {
+        fns = append(fns, func() int64 { return i })
+    }
+    for _, f := range fns {
+        println(f())                            // 0 1 2
+    }
+
+    // a string: one iteration per code point, index = byte offset
+    s := "abc"
+    for i, ch := range s {
+        println(str(i) + ":" + ch)              // 0:a 1:b 2:c
+    }
+
+    // 'é' is two bytes of UTF-8 and '漢' three, so the offsets jump
+    wide := "aé漢b"
+    for i, ch := range wide {
+        println(str(i) + ":" + ch)              // 0:a 1:é 3:漢 6:b
+    }
+    println(len(wide))                          // 7 bytes, 4 code points
+
+    // index only: the byte offsets
+    for i := range "abc" {
+        print(i)
+    }
+    println("")
+
+    // collect the characters
+    var chars List[string] = List[string]{}
+    for _, ch := range "aé漢" {
+        chars = append(chars, ch)
+    }
+    println(chars)                              // [a, é, 漢]
+    println(len(chars))                         // 3
+
+    // a character is an ordinary string: it concatenates and compares
+    for _, ch := range "xyz" {
+        if ch == "y" {
+            println("found " + ch)
+        }
+    }
+
+    // the subject is evaluated once
+    calls := 0
+    for i := range count() {
+        calls++
+    }
+    println(calls)                              // 3
+}
+
+func count() int64 {
+    println("count() called")
+    return 3
+}

@@ -138,7 +138,7 @@ foreach ($case in Get-Cases 'cases') {
         $fail++
         continue
     }
-    $expected = Normalize (Get-Content -Raw $expectedFile)
+    $expected = Normalize (Get-Content -Raw -Encoding utf8 $expectedFile)
     if ($lastStdout -ne $expected) {
         Write-Host "FAIL $($case.Name): output mismatch" -ForegroundColor Red
         Write-Host "--- expected ---"

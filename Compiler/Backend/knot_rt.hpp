@@ -279,6 +279,18 @@ static KnString operator+(const KnString& a, const KnString& b) {
     return KnString(bytes, n);
 }
 
+/* The byte length of the UTF-8 code point that starts at p: 1 for ASCII, 2/3/4 by the leading
+   byte. A byte that starts nothing valid counts as one, so a walk over malformed text still
+   terminates - which is what 'for i, ch := range s' needs. */
+static kn_int64 kn_utf8_len(const char* p) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x80) return 1;
+    if ((c >> 5) == 0x06) return 2;
+    if ((c >> 4) == 0x0E) return 3;
+    if ((c >> 3) == 0x1E) return 4;
+    return 1;
+}
+
 /* ============================================================== building text */
 
 struct KnBuf {

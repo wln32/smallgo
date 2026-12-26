@@ -336,6 +336,36 @@ public sealed class Interpreter {
             return;
         }
 
+        // 'for i := range n': n counts 0..n-1
+        if (subject.Kind == SgKind.Int) {
+            for (long i = 0; i < subject.IntValue; i++) {
+                var iterationEnv = perIteration ? new Env(env) : loopEnv;
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(i));
+                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, SgValue.Int(i));
+                if (!RunRangeBody(range.Body, iterationEnv)) break;
+            }
+            return;
+        }
+
+        // 'for i, ch := range s': one iteration per UTF-8 code point. The index is the byte
+        // offset, and the character is a one-character string - Knot has no rune type.
+        if (subject.Kind == SgKind.String) {
+            string text = subject.StringValue ?? "";
+            int at = 0;
+            long byteOffset = 0;
+            while (at < text.Length) {
+                int width = char.IsHighSurrogate(text[at]) && at + 1 < text.Length ? 2 : 1;
+                string character = text.Substring(at, width);
+                var iterationEnv = perIteration ? new Env(env) : loopEnv;
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(byteOffset));
+                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, SgValue.String(character));
+                at += width;
+                byteOffset += Encoding.UTF8.GetByteCount(character);
+                if (!RunRangeBody(range.Body, iterationEnv)) break;
+            }
+            return;
+        }
+
         // An iterator: call Next() until it says the sequence is over. The loop needs no check for
         // a nil List or Map - a nil iterator is a nil receiver, which is an error like any other.
         if (_info.RangeIterators.TryGetValue(range, out var iterator)) {
@@ -1199,7 +1229,10 @@ public sealed class Interpreter {
             case "len": {
                 var target = args[0];
                 switch (target.Kind) {
-                    case SgKind.String: return SgValue.Int(target.StringValue!.Length);
+                    // a string is UTF-8: len is the number of bytes, which is also the unit the
+                // index of 'for i, ch := range s' is in. (A .NET string counts UTF-16 code
+                // units, which would be a different number for anything non-ASCII.)
+                case SgKind.String: return SgValue.Int(Encoding.UTF8.GetByteCount(target.StringValue!));
                     case SgKind.List: return SgValue.Int(target.ListValue!.Count);
                     case SgKind.Map: return SgValue.Int(target.MapValue!.Count);
                     case SgKind.Nil: return SgValue.Int(0);

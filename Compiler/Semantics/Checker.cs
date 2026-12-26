@@ -2122,6 +2122,21 @@ public sealed class Checker {
                 } else if (subjectType.Kind == TypeKind.Map) {
                     keyType = subjectType.KeyType!;
                     valueType = subjectType.ElemType!;
+                } else if (subjectType.Kind is TypeKind.Int or TypeKind.UntypedInt) {
+                    // 'for i := range n': n counts 0..n-1 (Go 1.22). A count has one value, the
+                    // index - both names get it so that 'for _, i := range n' reads the way the
+                    // List form does, but two *named* bindings make no sense.
+                    if (r.KeyName is not null and not "_" && r.ValueName is not null and not "_") {
+                        Error(r.Pos, "cannot bind two names in a count loop: 'for i := range n' yields the index only");
+                    }
+                    keyType = SgType.Int;
+                    valueType = SgType.Int;
+                } else if (subjectType.Kind == TypeKind.String) {
+                    // range over a string walks its UTF-8 code points: the index is the byte offset
+                    // (as Go's does) and the value is that code point as a one-character string -
+                    // Knot has no rune type, so the character IS a string
+                    keyType = SgType.Int;
+                    valueType = SgType.String;
                 } else if (subjectType.Kind != TypeKind.Error && TryIterator(subjectType, out var element)) {
                     // An iterator yields one value, so the single-name form binds that value
                     // (also with a '_' in front of it). Two names only make sense when the element
@@ -2143,8 +2158,8 @@ public sealed class Checker {
                     }
                     _result.RangeIterators[r] = record;
                 } else if (subjectType.Kind != TypeKind.Error) {
-                    Error(r.Pos, $"cannot range over {subjectType.Display} (only List[T], Map[K, V] and an " +
-                                 $"iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)");
+                    Error(r.Pos, $"cannot range over {subjectType.Display} (List[T], Map[K, V], string, int64 " +
+                                 $"and an iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)");
                 }
 
                 var saved = _scope;

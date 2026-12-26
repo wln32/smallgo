@@ -972,12 +972,81 @@ public sealed class CppEmitter {
         Line("}");
     }
 
+    /// <summary>
+    /// 'for i := range n': n counts 0..n-1. The loop variable is declared inside the body, so it
+    /// is per-iteration like every other range variable - and becomes a cell when a closure
+    /// captures it.
+    /// </summary>
+    private void EmitCountRange(ForRangeStmt range) {
+        string at = $"__at{_label++}";
+        Line("{");
+        _indent++;
+        PushScope();
+        string count = Temp("kn_int64", Expr(range.Subject));
+        _loops.Push((true, "", ""));
+        Line($"for (kn_int64 {at} = 0; {at} < {count}; {at}++) {{");
+        _indent++;
+        BindRangeNames(range, SgType.Int, at, SgType.Int, at);
+        EmitBlock(range.Body);
+        _indent--;
+        Line("}");
+        _loops.Pop();
+        _indent--;
+        PopScope();
+        Line("}");
+    }
+
+    /// <summary>
+    /// 'for i, ch := range s': one iteration per UTF-8 code point. The index is the byte offset
+    /// (as Go's is) and the character is a one-character KnString pointing into the same block -
+    /// Knot has no rune type, so the character IS a string.
+    /// </summary>
+    private void EmitStringRange(ForRangeStmt range) {
+        string at = $"__at{_label++}";
+        Line("{");
+        _indent++;
+        PushScope();
+        string text = Temp("KnString", Expr(range.Subject));
+        _loops.Push((true, "", ""));
+        Line($"for (kn_int64 {at} = 0; {at} < {text}.len; {at} += kn_utf8_len({text}.data + {at})) {{");
+        _indent++;
+        // the character is a view into the string's own bytes: no allocation
+        string character = $"KnString({text}.data + {at}, kn_utf8_len({text}.data + {at}))";
+        BindRangeNames(range, SgType.Int, at, SgType.String, character);
+        EmitBlock(range.Body);
+        _indent--;
+        Line("}");
+        _loops.Pop();
+        _indent--;
+        PopScope();
+        Line("}");
+    }
+
+    /// <summary>Binds the loop's names: the key gets one expression, the value another.</summary>
+    private void BindRangeNames(ForRangeStmt range, SgType keyType, string keyValue,
+        SgType valueType, string valueValue) {
+        if (range.KeyName is not null and not "_") {
+            DeclareLocalValue(range.KeyName, keyType, keyValue);
+        }
+        if (range.ValueName is not null and not "_") {
+            DeclareLocalValue(range.ValueName, valueType, valueValue);
+        }
+    }
+
     private void EmitForRange(ForRangeStmt range) {
         if (_info.RangeIterators.TryGetValue(range, out var iterator)) {
             EmitIteratorRange(range, iterator);
             return;
         }
         var subjectType = TypeOfNode(range.Subject);
+        if (subjectType.Kind == TypeKind.Int) {
+            EmitCountRange(range);
+            return;
+        }
+        if (subjectType.Kind == TypeKind.String) {
+            EmitStringRange(range);
+            return;
+        }
         string breakLabel = $"L_break_{_label}";
         string continueLabel = $"L_continue_{_label}";
         _label++;

@@ -728,8 +728,38 @@ println(keys(m), values(m))                // keys 有序：int64 升序 / bool 
   - `range` 是关键字；`_` 表示丢弃那个变量；循环变量在循环作用域内。
   - **长度只取一次**（对齐 Go 的切片语义）：循环体里 `append` 不会让循环无限加长。
   - 空的 / `nil` 容器迭代 0 次；`break`/`continue` 照常。
-  - 只能 range `List[T]`、`Map[K, V]` 和**迭代器**（`func Next() (T, bool)`，见下节）；`string` 不行 —— 我们没有 rune/char 类型。
+  - 还能 range **数字**和**字符串**（见下面两小节），再就是**迭代器**（`func Next() (T, bool)`）。
   - ⚠️ 和 `if`/`for` 头部一样，range 的**主语里写复合字面量要加括号**：`for _, v := range (List[int64]{1, 2}) {`。
+
+#### range 数字：`for i := range n`
+
+`n` 是 `int64` 时，循环跑 `0..n-1`（Go 1.22 的 "range over int"）：
+
+```knot
+for i := range 4 { print(i) }        // 0123
+for range 3 { }                       // 只是重复 3 次
+for _, i := range 5 { total += i }    // '_' 只是"没有别的名字"，拿到的还是下标
+```
+
+- `n <= 0` 迭代 0 次；主语只求值一次；循环变量每轮一份（所以闭包各自留住自己的 `i`）。
+- **两个名字不行**：`for i, v := range 5` 报 `cannot bind two names in a count loop` —— 计数只有一个值。
+
+#### range 字符串：`for i, ch := range s`
+
+按 **UTF-8 码点**迭代，不是按字节也不是按 UTF-16：
+
+```knot
+for i, ch := range "abc" { }              // 0:a 1:b 2:c
+for i, ch := range "aé漢b" { }            // 0:a 1:é 3:漢 6:b   ← é 两字节，漢 三字节
+for i := range "abc" { }                  // 只要下标：0 1 2
+```
+
+- **下标是字节偏移**（和 Go 一样），所以遇到多字节字符会跳号。
+- **字符是一个字符串**（一个字素点那么长）：Knot 没有 rune/char 类型，所以 `ch` 就是 `string`，
+  能拼接、能比较、能放进 `List[string]`。它指向原字符串的字节（不复制）。
+- `len(s)` 也是**字节数**（`len("aé漢")` 是 6），和下标同一把尺子 —— 解释器和 C++ 后端都这样。
+  （.NET 字符串数的是 UTF-16 码元，所以解释器在 `len` 上做了换算。）
+- 非法字节按一个字素点走一步，所以畸形文本也一定终止。
 
 - 容器可以嵌套、可以做参数/返回值/类属性：`List[List[int64]]`、`Map[string, List[Point]]`。
 - **`[` 的消歧规则**：类型位置（属性/参数/返回/`var`/嵌套类型参数）里的 `Ident[...]` 一定是类型实参；

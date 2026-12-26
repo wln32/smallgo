@@ -1,0 +1,6 @@
+public func main() {
+    flag := true
+    for i := range flag {
+        println(i)
+    }
+}

@@ -90,7 +90,7 @@ foreach ($case in $cases) {
     }
     $stdout = $run.StdOut
     $stderr = $run.StdErr
-    $expected = (Get-Content -Raw $outFile) -replace "`r`n", "`n"
+    $expected = (Get-Content -Raw -Encoding utf8 $outFile) -replace "`r`n", "`n"
     $actual = ($stdout -replace "`r`n", "`n")
     if ($actual.TrimEnd() -ne $expected.TrimEnd()) {
         Write-Host ("FAIL {0}: output differs" -f $case.Name) -ForegroundColor Red
