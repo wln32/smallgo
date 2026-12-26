@@ -16,6 +16,9 @@ public sealed class Interpreter {
     private readonly Env _root = new(null);
     private readonly List<string> _frames = new();
 
+    /// <summary>Per-loop answer to "could a closure here capture the loop variable?" - see <see cref="MayCaptureLoopVariable(ForStmt)"/>.</summary>
+    private readonly Dictionary<Stmt, bool> _loopMayCapture = new();
+
     public long Steps { get; private set; }
     public long MaxSteps { get; set; } = 50_000_000;
     public int MaxDepth { get; set; } = 10_000;
@@ -211,6 +214,11 @@ public sealed class Interpreter {
             case ForStmt f: {
                 var loopEnv = new Env(env);
                 if (f.Init != null) ExecStmt(f.Init, loopEnv);
+                // Go 1.22 semantics: every iteration has its own loop variable. Only a function
+                // literal can tell the difference, so the fresh scope is only paid for when one
+                // appears - a hot loop stays exactly as fast as it was.
+                var loopVars = LoopVariableNames(f.Init);
+                bool perIteration = loopVars.Count > 0 && MayCaptureLoopVariable(f);
                 while (true) {
                     if (f.Cond != null && !Eval(f.Cond, loopEnv).BoolValue) break;
                     try {
@@ -220,6 +228,7 @@ public sealed class Interpreter {
                     } catch (ContinueSignal) {
                         // fall through into the post statement
                     }
+                    if (perIteration) loopEnv = NextIteration(env, loopEnv, loopVars, f.Pos);
                     if (f.Post != null) ExecStmt(f.Post, loopEnv);
                 }
                 break;
@@ -261,15 +270,20 @@ public sealed class Interpreter {
 
     private void ExecForRange(ForRangeStmt range, Env env) {
         var subject = Eval(range.Subject, env);
+        // Go 1.22 semantics: every iteration declares its own key and value, so a closure made in
+        // the body keeps the element it was made for. Without a literal in the body nothing can
+        // observe the difference, so the fast path reuses one scope for the whole loop.
+        bool perIteration = MayCaptureLoopVariable(range);
         var loopEnv = new Env(env);
 
         if (subject.Kind == SgKind.List) {
             var items = subject.ListValue!;
             int count = items.Count; // the length is captured once, like Go's range over a slice
             for (int i = 0; i < count; i++) {
-                if (range.KeyName is not null and not "_") loopEnv.Define(range.KeyName, SgValue.Int(i));
-                if (range.ValueName is not null and not "_") loopEnv.Define(range.ValueName, items[i]);
-                if (!RunRangeBody(range.Body, loopEnv)) break;
+                var iterationEnv = perIteration ? new Env(env) : loopEnv;
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(i));
+                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, items[i]);
+                if (!RunRangeBody(range.Body, iterationEnv)) break;
             }
             return;
         }
@@ -277,14 +291,61 @@ public sealed class Interpreter {
         if (subject.Kind == SgKind.Map) {
             var map = subject.MapValue!;
             foreach (var key in SgValue.SortedKeys(map)) {
-                if (range.KeyName is not null and not "_") loopEnv.Define(range.KeyName, key.ToValue());
-                if (range.ValueName is not null and not "_") loopEnv.Define(range.ValueName, map[key]);
-                if (!RunRangeBody(range.Body, loopEnv)) break;
+                var iterationEnv = perIteration ? new Env(env) : loopEnv;
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, key.ToValue());
+                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, map[key]);
+                if (!RunRangeBody(range.Body, iterationEnv)) break;
             }
             return;
         }
 
         // a nil List or Map has nothing to iterate over
+    }
+
+    /// <summary>
+    /// Whether a loop has to give every iteration its own variables. Only a function literal can
+    /// keep hold of a loop variable, so loops without one are answered once and cached - the
+    /// question costs a tree walk the first time and nothing after that.
+    /// </summary>
+    private bool MayCaptureLoopVariable(ForRangeStmt range) {
+        if (_loopMayCapture.TryGetValue(range, out bool cached)) return cached;
+        bool any = AstWalk.ContainsFuncLiteral(range.Body);
+        _loopMayCapture[range] = any;
+        return any;
+    }
+
+    private bool MayCaptureLoopVariable(ForStmt loop) {
+        if (_loopMayCapture.TryGetValue(loop, out bool cached)) return cached;
+        bool any = AstWalk.ContainsFuncLiteral(loop.Body) || AstWalk.ContainsFuncLiteral(loop.Post) ||
+                   AstWalk.ContainsFuncLiteral(loop.Cond);
+        _loopMayCapture[loop] = any;
+        return any;
+    }
+
+    /// <summary>The names the initializer of <c>for i := 0; …</c> declares for the loop itself.</summary>
+    private static List<string> LoopVariableNames(Stmt? init) {
+        var names = new List<string>();
+        switch (init) {
+            case ShortDeclStmt shortDecl when shortDecl.Name != "_":
+                names.Add(shortDecl.Name);
+                break;
+            case MultiAssignStmt multi when multi.IsDefine:
+                foreach (string name in multi.Names) {
+                    if (name != "_") names.Add(name);
+                }
+                break;
+        }
+        return names;
+    }
+
+    /// <summary>
+    /// The next iteration's variables: declared fresh and initialized with what this iteration
+    /// ended up holding - the value the post statement then works on.
+    /// </summary>
+    private static Env NextIteration(Env outer, Env loopEnv, List<string> names, SourcePos pos) {
+        var next = new Env(outer);
+        foreach (string name in names) next.Define(name, loopEnv.Get(name, pos));
+        return next;
     }
 
     /// <summary>Runs one iteration; false means the loop was broken out of.</summary>

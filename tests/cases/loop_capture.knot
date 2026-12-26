@@ -1,0 +1,100 @@
+// Loop variables and closures: every iteration of a `for` / `for ... range` declares its own
+// loop variable (Go 1.22 semantics). A closure made in iteration k keeps iteration k's variable,
+// so the three closures below return 0, 1 and 2 instead of all returning 3.
+//
+// Only the loop's OWN variables are per-iteration. A variable declared outside the loop is still
+// shared, so a closure that captures it sees every later change (case 8).
+
+// 6. a closure that mutates the iteration variable it captured - the last iteration's own copy
+func mutationOnTheLastIteration() int64 {
+    var bump func() int64
+    for i := 0; i < 3; i++ {
+        if i == 1 {
+            bump = func() int64 {
+                i += 5
+                return i
+            }
+        }
+    }
+    return bump()
+}
+
+public func main() {
+    // 1. the classic: three closures out of one loop head, each with its own counter value
+    var fns List[func() int64] = List[func() int64]{}
+    for i := 0; i < 3; i++ {
+        fns = append(fns, func() int64 { return i })
+    }
+    for _, f := range fns {
+        println(f())                // 0, 1, 2
+    }
+
+    // 2. the loop itself still counts: the post statement works on the next iteration's variable
+    sum := 0
+    for i := 0; i < 5; i++ {
+        sum += i
+    }
+    println(sum)                    // 10
+
+    // 3. range over a List: each closure keeps the element it was made for
+    src := List[int64]{10, 20, 30}
+    var gs List[func() int64] = List[func() int64]{}
+    for _, v := range src {
+        gs = append(gs, func() int64 { return v })
+    }
+    for _, g := range gs {
+        println(g())                // 10, 20, 30
+    }
+
+    // 4. range over a Map (sorted keys) with too many captures to be a coincidence
+    m := Map[string, int64]{"a": 1, "b": 2}
+    var ms List[func() string] = List[func() string]{}
+    for k, v := range m {
+        ms = append(ms, func() string { return k + "=" + str(v) })
+    }
+    for _, g := range ms {
+        println(g())                // a=1, b=2
+    }
+
+    // 5. a variable declared in the body is fresh per iteration as well, and keeps state across
+    //    the calls of its own closure
+    var counters List[func() int64] = List[func() int64]{}
+    for i := 0; i < 3; i++ {
+        n := i * 10
+        counters = append(counters, func() int64 {
+            n++
+            return n
+        })
+    }
+    for _, c := range counters {
+        println(c())                // 1, 11, 21
+    }
+    for _, c := range counters {
+        println(c())                // 2, 12, 22
+    }
+
+    // 6. writing to a captured loop variable changes that iteration's copy, not the loop
+    println(mutationOnTheLastIteration())   // 6
+    println(fns[0]())                       // still 0 - the loop never touched it again
+
+    // 7. a literal inside a literal inside a loop: the inner closure reaches the loop variable
+    //    through the outer one
+    var makers List[func() func() int64] = List[func() func() int64]{}
+    for i := 0; i < 2; i++ {
+        makers = append(makers, func() func() int64 {
+            return func() int64 { return i * 100 }
+        })
+    }
+    for _, make := range makers {
+        println(make()())           // 0, 100
+    }
+
+    // 8. a variable from outside the loop stays one shared variable
+    outer := 0
+    bump := func() int64 { outer++; return outer }
+    for i := 0; i < 3; i++ {
+        outer += 10
+    }
+    println(outer)                  // 30
+    println(bump())                 // 31
+}

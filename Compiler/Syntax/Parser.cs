@@ -164,7 +164,7 @@ public sealed class Parser {
             Expect(TokenKind.RParen, "')' to close the parameters of a function type");
             // a return type only if a type actually follows: 'var f func();' has none
             TypeRef? returnType = null;
-            if (Check(TokenKind.Identifier) || Check(TokenKind.LParen)) {
+            if (Check(TokenKind.Identifier) || Check(TokenKind.LParen) || Check(TokenKind.Func)) {
                 returnType = ParseTypeRef("of a function type result");
             }
             return TypeRef.Function(funcToken.Pos, parameters, returnType);
@@ -1065,7 +1065,10 @@ public sealed class Parser {
         while (true) {
             // generic function call with explicit type arguments: First[int64](xs, 0).
             // A qualified call (shapes.First[int64](xs, 0)) arrives here as a selector.
-            if (Check(TokenKind.LBracket) && (expr is IdentExpr || expr is SelectorExpr) && BracketFollowedBy(_i, TokenKind.LParen)) {
+            // 'fns[0](x)' is followed by '(' too, so the brackets themselves have to look like a
+            // list of types before they are read as type arguments.
+            if (Check(TokenKind.LBracket) && (expr is IdentExpr || expr is SelectorExpr) &&
+                BracketFollowedBy(_i, TokenKind.LParen) && LooksLikeTypeArgList(_i)) {
                 var pos = Current.Pos;
                 var typeArgs = ParseTypeArgList();
                 var callArgs = ParseArgs();
@@ -1202,6 +1205,46 @@ public sealed class Parser {
                 _diags.Error(token.Pos, $"expected an expression, found {Describe(token)}");
                 if (!Check(TokenKind.EOF) && !Check(TokenKind.Semi) && !Check(TokenKind.RBrace)) Advance();
                 return new ErrorExpr(token.Pos);
+        }
+    }
+
+    /// <summary>
+    /// Whether the tokens between the '[' at <paramref name="openIndex"/> and its matching ']' can
+    /// be a list of types. <c>First[int64](xs, 0)</c> has one and <c>fns[0](x)</c> does not - both
+    /// are followed by '(', so the brackets themselves are the only thing to go on. A name is
+    /// deliberately allowed: <c>fns[i](x)</c> stays ambiguous here and reads as a generic call.
+    /// </summary>
+    private bool LooksLikeTypeArgList(int openIndex) {
+        int depth = 1;
+        for (int k = openIndex + 1; k < _tokens.Count; k++) {
+            var kind = _tokens[k].Kind;
+            if (kind == TokenKind.EOF) return false;
+            if (kind == TokenKind.LBracket) {
+                depth++;
+                continue;
+            }
+            if (kind == TokenKind.RBracket) {
+                depth--;
+                if (depth == 0) return k > openIndex + 1;   // '[]' is never a type list
+                continue;
+            }
+            if (!CanAppearInType(kind)) return false;
+        }
+        return false;
+    }
+
+    /// <summary>The tokens that can appear inside a written type: <c>shapes.List[int64]</c>, <c>func(int64) bool</c>.</summary>
+    private static bool CanAppearInType(TokenKind kind) {
+        switch (kind) {
+            case TokenKind.Identifier:
+            case TokenKind.Comma:
+            case TokenKind.Dot:
+            case TokenKind.LParen:
+            case TokenKind.RParen:
+            case TokenKind.Func:
+                return true;
+            default:
+                return false;
         }
     }
 

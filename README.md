@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 128 个编译器用例
+.\tests\run-tests.ps1                      # 129 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
@@ -201,7 +201,7 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
 再和同一个 `.out` 逐字节比。当前 **34/34 通过**（4 个 `.mode` 是 dump 用例不适用，闭包用例有
-`.cskip`）。解释器套件 128 用例、LSP 138 条断言不受影响。
+`.cskip`）。解释器套件 129 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -468,6 +468,25 @@ println(makeCounter()())  // 1 —— 另一个闭包，捕获的是另一份变
 - 嵌套闭包（内层字面量捕获外层函数的变量，中间隔着另一层字面量）
 - 闭包放进 `List[func(...)]`、`== nil`、重新赋值、`<func closure@12>` 打印
 
+**循环变量每轮迭代一份（Go 1.22 语义）**：`for i := 0; …` 和 `for k, v := range xs` 声明的变量，
+每一轮迭代都是**新变量**，所以循环里造出来的闭包各自保留自己那一轮的值：
+
+```knot
+var fns List[func() int64] = List[func() int64]{}
+for i := 0; i < 3; i++ { fns = append(fns, func() int64 { return i }) }
+println(fns[0]())        // 0 —— Go 1.21 及之前这里和下面两个全是 3
+```
+
+- 只有**循环自己声明的**变量是每轮一份：循环外声明的变量还是共享的那一个。
+- 循环体里用 `:=` 声明的变量本来就是每轮一份（循环体每次进来都是一个新作用域）。
+- 迭代变量照样**按引用**捕获：`func() int64 { i += 5; return i }` 改的是那一轮自己的变量，
+  循环计数不受影响（循环已经换到下一轮的变量上继续了）。
+- 这条语义**只在有函数字面量的循环里生效**：`AstWalk.ContainsFuncLiteral` 判一次并缓存，
+  没有字面量的热循环照旧共用一个作用域，所以没给循环加任何开销。
+
+`tests/cases/loop_capture.knot` 钉住了这 8 种情况（含 `range` 的 List/Map、嵌套闭包、写回捕获变量、
+以及"循环外的变量仍然共享"）。
+
 **解释器为什么几乎免费**：`Env` 本来就是堆上的对象，闭包持有一个指向"写这个字面量时的
 `Env`"的引用，调用时新开一个 `Env(captured)` 当父作用域——读写自然穿过引用链，所以捕获就是
 共享，不需要额外的 cell 机制。
@@ -495,8 +514,10 @@ var ops List[func(int64) int64] = List[func(int64) int64]{double, square}
 语法的形状是 `func(参数类型...) 返回类型`（无返回值就是 `func(int64)`）。**这一档（C1）的范围**：
 
 - ✅ 具名**自由函数**当值、通过值调用、`== nil`/`!= nil`、同一个函数比较相等、放进变量/参数/返回值/`List[T]`。
-- ❌ 没有函数**字面量**（`func(x int64){...}`）、没有**捕获**（闭包）、没有**泛型函数当值**
+- ❌ 没有函数**字面量**、没有**捕获**（这两样是上一节的 C2）、没有**泛型函数当值**
   （`gen` 报 `generic function 'gen' has no single type in Knot v1`）、没有**方法当值**（`p.Sum`）。
+- 函数类型可以嵌套：`func() func() int64` 既是类型也能当字面量的签名，函数值可以存进
+  `List[func(...)]` 再 `fns[0]()` 直接调用。
 - 零值是 `nil`，调用 nil 函数值 → 运行期 `nil function value` 报错（和调用 nil 方法一样的风格）。
 - 打印是 `<func double>`（不含地址，golden 用例可移植）。
 
@@ -1117,7 +1138,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 89 个错误/诊断用例（共 128 个用例）。
+以及 89 个错误/诊断用例（共 129 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
 stdout 必须和同一个 `.out` 逐字节相等：当前 34/34（`.mode` 的 dump 用例和 `.cskip` 的闭包用例不适用，会跳过）。
