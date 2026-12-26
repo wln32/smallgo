@@ -107,7 +107,13 @@ public static class AstCloner {
         new Param(param.Pos, param.Name, Type(param.Type)) { NamePos = param.NamePos };
 
     public static TypeRef Type(TypeRef type) {
-        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Type).ToList()) { QualifierPos = type.QualifierPos };
+        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Type).ToList()) {
+            QualifierPos = type.QualifierPos,
+            // a function type's result is part of the type: dropping it here would turn
+            // 'func(int64) int64' into 'func(int64)' for every declaration
+            ReturnType = type.ReturnType == null ? null : Type(type.ReturnType),
+        };
+        copy.ArgNames.AddRange(type.ArgNames);
         copy.ArgNames.AddRange(type.ArgNames);
         return copy;
     }

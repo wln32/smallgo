@@ -150,6 +150,26 @@ public sealed class Parser {
     /// <summary>Parses a type reference, including type arguments: <c>int64</c>, <c>Point</c>,
     /// <c>List[int64]</c>, <c>Map[string, List[int]]</c>.</summary>
     private TypeRef ParseTypeRef(string context) {
+        // a function type: func(int64, string) bool  (no return type written means void)
+        if (Check(TokenKind.Func)) {
+            var funcToken = Advance();
+            Expect(TokenKind.LParen, "'(' after 'func' in a function type");
+            var parameters = new List<TypeRef>();
+            if (!Check(TokenKind.RParen)) {
+                while (true) {
+                    parameters.Add(ParseTypeRef("of a function type parameter"));
+                    if (!Accept(TokenKind.Comma)) break;
+                }
+            }
+            Expect(TokenKind.RParen, "')' to close the parameters of a function type");
+            // a return type only if a type actually follows: 'var f func();' has none
+            TypeRef? returnType = null;
+            if (Check(TokenKind.Identifier) || Check(TokenKind.LParen)) {
+                returnType = ParseTypeRef("of a function type result");
+            }
+            return TypeRef.Function(funcToken.Pos, parameters, returnType);
+        }
+
         // C# style tuple type sugar: (int64, string) / (sum int64, rest int64)
         if (Check(TokenKind.LParen)) {
             var paren = Advance();
@@ -685,7 +705,8 @@ public sealed class Parser {
         var valueNamePos = Current.Pos;
         string name = ExpectIdent(isConst ? "a constant name" : "a variable name");
         TypeRef? type = null;
-        if (Check(TokenKind.Identifier)) type = ParseTypeRef($"for '{name}'");
+        // a type is written here unless '=' comes first; 'func(...)' and '(a, b)' are types too
+        if (Check(TokenKind.Identifier) || Check(TokenKind.Func) || Check(TokenKind.LParen)) type = ParseTypeRef($"for '{name}'");
         Expr? init = null;
         if (Accept(TokenKind.Assign)) {
             init = ParseExpr();
@@ -776,7 +797,8 @@ public sealed class Parser {
         var localNamePos = Current.Pos;
         string name = ExpectIdent(isConst ? "a constant name" : "a variable name");
         TypeRef? type = null;
-        if (Check(TokenKind.Identifier)) type = ParseTypeRef($"for '{name}'");
+        // a type is written here unless '=' comes first; 'func(...)' and '(a, b)' are types too
+        if (Check(TokenKind.Identifier) || Check(TokenKind.Func) || Check(TokenKind.LParen)) type = ParseTypeRef($"for '{name}'");
         Expr? init = null;
         if (Accept(TokenKind.Assign)) {
             init = ParseExpr();

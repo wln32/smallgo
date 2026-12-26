@@ -1,0 +1,2 @@
+cannot use value of type func(string) string as func(int64) int64
+generic function 'gen' has no single type

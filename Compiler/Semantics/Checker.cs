@@ -493,6 +493,12 @@ public sealed class Checker {
 
     private SgType ResolveType(TypeRef type) {
         type = Substitute(type);
+        if (type.IsFunctionType) {
+            var parameters = type.Args.Select(ResolveType).ToList();
+            var returns = type.ReturnType == null ? null : ResolveType(type.ReturnType);
+            if (parameters.Any(p => p.Kind == TypeKind.Error) || returns is { Kind: TypeKind.Error }) return SgType.Error;
+            return SgType.FunctionOf(parameters, returns);
+        }
         switch (type.Name) {
             case "int64": return Scalar(type, SgType.Int);
             case "float64": return Scalar(type, SgType.Float);
@@ -625,6 +631,12 @@ public sealed class Checker {
     /// <summary>Replaces type parameters with their concrete arguments (identity when not instantiating).</summary>
     private TypeRef Substitute(TypeRef type) {
         if (_typeSubstitution == null) return type;
+        // a function type substitutes through its parameters and its result, and keeps its shape
+        if (type.IsFunctionType) {
+            var parameters = type.Args.Select(Substitute).ToList();
+            var returns = type.ReturnType == null ? null : Substitute(type.ReturnType);
+            return TypeRef.Function(type.Pos, parameters, returns);
+        }
         if (type.Args.Count == 0) {
             return _typeSubstitution.TryGetValue(type.Name, out var replacement) ? replacement : type;
         }
@@ -1851,8 +1863,13 @@ public sealed class Checker {
             return g.Type;
         }
         UseSymbol(id.Name, id.Pos, null);
-        if (_result.Functions.ContainsKey(localName)) {
-            Error(id.Pos, $"function '{id.Name}' cannot be used as a value in Knot v1; call it instead");
+        // a function name in a value position: its type is its signature
+        if (_result.Functions.TryGetValue(localName, out var asValue)) {
+            return SgType.FunctionOf(asValue.ParamTypes.ToList(), asValue.ReturnType);
+        }
+        // a generic function is instantiated per call, so it has no single type to hand out
+        if (_genericFunctions.ContainsKey(localName)) {
+            Error(id.Pos, $"generic function '{id.Name}' has no single type in Knot v1: it is instantiated when it is called");
             return SgType.Error;
         }
         if (_result.Classes.ContainsKey(localName)) {
@@ -2103,10 +2120,37 @@ public sealed class Checker {
     }
 
     private SgType CheckCall(CallExpr c) {
-        if (c.Callee is IdentExpr id) return CheckIdentCall(c, id);
+        // a function value: 'f(1)' where f is a variable of type func(int64) int64. The callee is
+        // checked as an expression first only when it is not a name that resolves to a function.
+        if (c.Callee is IdentExpr id) {
+            string key = LocalRef(id.Name);
+            bool builtin = LanguageSurface.IsBuiltinFunction(id.Name) || id.Name is "print" or "println" || IsTypeName(id.Name);
+            // a generic call ('First[int64](xs, 0)') names a template, not a value
+            bool generic = c.TypeArgs.Count > 0;
+            bool namedFunction = _result.Functions.ContainsKey(key) && _scope.Lookup(id.Name) == null;
+            if (!builtin && !generic && !namedFunction) {
+                if (CheckCallexprValue(c) is { } fromValue) return fromValue;
+            }
+            return CheckIdentCall(c, id);
+        }
         if (c.Callee is SelectorExpr sel) return CheckMethodCall(c, sel);
-        Error(c.Pos, "this expression is not callable in Knot v1");
+        // 'pick(0)(9)': the callee is an expression that has to produce a function value
+        if (CheckCallexprValue(c) is { } fromCallExpr) return fromCallExpr;
+        Error(c.Pos, "this expression is not callable: it is not a function value");
         return SgType.Error;
+    }
+
+    /// <summary>Calls a value whose type is a function type; null when the callee is not one.</summary>
+    private SgType? CheckCallexprValue(CallExpr c) {
+        var calleeType = CheckExpr(c.Callee);
+        if (calleeType.Kind == TypeKind.Error) {
+            foreach (var a in c.Args) CheckExpr(a);
+            return SgType.Error;
+        }
+        if (!calleeType.IsFunction) return null;
+        var paramTypes = calleeType.FunctionParams!.ToArray();
+        CheckArguments(c, "a function value", paramTypes);
+        return calleeType.FunctionReturn ?? SgType.Void;
     }
 
     private SgType CheckIdentCall(CallExpr c, IdentExpr id) {

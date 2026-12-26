@@ -50,6 +50,8 @@ public sealed class Interpreter {
         string mapped = MapName(name);
         if (mapped != name && _root.TryGet(mapped, out var global)) return global;
         if (env.TryGet(name, out var value)) return value;
+        // a function name in a value position: the function itself (C1 first-class functions)
+        if (LookupFunction(name) is { } fn) return SgValue.Function(fn);
         throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
     }
 
@@ -888,6 +890,14 @@ public sealed class Interpreter {
                 }
                 throw new SgRuntimeError(call.Pos, $"internal error: no instantiation '{instanceName}'");
             }
+            // a function value in a variable: 'f(1)' where f is func(int64) int64
+            var calleeValue = Eval(call.Callee, env);
+            if (calleeValue.Kind == SgKind.Function) {
+                return CallFunction(calleeValue.FunctionValue!, EvalArgs(call.Args, env), call.Pos);
+            }
+            if (calleeValue.Kind == SgKind.Nil) {
+                throw new SgRuntimeError(call.Pos, $"nil function value: '{id.Name}' is nil");
+            }
             throw new SgRuntimeError(call.Pos, $"internal error: unresolved function '{id.Name}'");
         }
 
@@ -915,6 +925,14 @@ public sealed class Interpreter {
             return CallMethod(method, obj, EvalArgs(call.Args, env), call.Pos);
         }
 
+        // any other callee: an expression that has to evaluate to a function value
+        var anyCallee = Eval(call.Callee, env);
+        if (anyCallee.Kind == SgKind.Function) {
+            return CallFunction(anyCallee.FunctionValue!, EvalArgs(call.Args, env), call.Pos);
+        }
+        if (anyCallee.Kind == SgKind.Nil) {
+            throw new SgRuntimeError(call.Pos, "nil function value: cannot call a nil function");
+        }
         throw new SgRuntimeError(call.Pos, "internal error: expression is not callable");
     }
 
@@ -1020,6 +1038,9 @@ public sealed class Interpreter {
                 return ReferenceEquals(a.ListValue, b.ListValue);
             case SgKind.Map:
                 return ReferenceEquals(a.MapValue, b.MapValue);
+            case SgKind.Function:
+                // two function values are equal when they name the same function
+                return ReferenceEquals(a.FunctionValue, b.FunctionValue);
             case SgKind.Tuple: {
                 // tuples are values: compared element by element (like C# ValueTuple)
                 if (b.Kind != SgKind.Tuple) return false;

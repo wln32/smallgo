@@ -47,17 +47,31 @@ public sealed class TypeRef : Node {
     /// </summary>
     public SourcePos QualifierPos { get; set; }
 
+    /// <summary>
+    /// The return type of a function type (<c>func(int64) string</c>): null for a void one and for
+    /// every type that is not a function type. The parameters live in <see cref="Node"/>'s Args.
+    /// </summary>
+    public TypeRef? ReturnType { get; set; }
+
     public TypeRef(SourcePos pos, string name, List<TypeRef> args, List<string?>? argNames = null) : base(pos) {
         Name = name;
         Args = args;
         if (argNames != null) ArgNames = argNames;
     }
 
+    /// <summary>A function type: <c>func(int64) string</c> (the name is the keyword 'func').</summary>
+    public static TypeRef Function(SourcePos pos, List<TypeRef> parameters, TypeRef? returnType) =>
+        new TypeRef(pos, "func", parameters) { ReturnType = returnType };
+
+    public bool IsFunctionType => Name == "func" && QualifierPos.File == null;
+
     public override string ToString() =>
-        Args.Count == 0
-            ? Name
-            : $"{Name}[{string.Join(", ", Args.Select((a, i) =>
-                ArgNames.Count > i && ArgNames[i] != null ? $"{ArgNames[i]} {a}" : a.ToString()))}]";
+        Name == "func" && QualifierPos.File == null
+            ? $"func({string.Join(", ", Args)}){(ReturnType != null ? " " + ReturnType : "")}"
+            : Args.Count == 0
+                ? Name
+                : $"{Name}[{string.Join(", ", Args.Select((a, i) =>
+                    ArgNames.Count > i && ArgNames[i] != null ? $"{ArgNames[i]} {a}" : a.ToString()))}]";
 }
 
 // ---------------------------------------------------------------- classes

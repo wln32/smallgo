@@ -15,6 +15,8 @@ public enum SgKind {
     List,
     Map,
     Tuple,
+    /// <summary>A function value: a named function passed around as a value (C1).</summary>
+    Function,
 }
 
 /// <summary>A map key: int64, string or bool. Ordered so that <c>keys</c> is deterministic.</summary>
@@ -107,8 +109,12 @@ public sealed class SgValue {
     /// <summary>Elements of a tuple value (immutable: a tuple is a value).</summary>
     public readonly SgValue[]? TupleItems;
 
+    /// <summary>The function a function value names, and its printed name.</summary>
+    public readonly Knot.Semantics.FuncInfo? FunctionValue;
+
     private SgValue(SgKind kind, long i, double f, bool b, string? s, SgObject? o,
-        List<SgValue>? list = null, Dictionary<SgMapKey, SgValue>? map = null, SgValue[]? tuple = null) {
+        List<SgValue>? list = null, Dictionary<SgMapKey, SgValue>? map = null, SgValue[]? tuple = null,
+        Knot.Semantics.FuncInfo? function = null) {
         Kind = kind;
         IntValue = i;
         FloatValue = f;
@@ -118,6 +124,7 @@ public sealed class SgValue {
         ListValue = list;
         MapValue = map;
         TupleItems = tuple;
+        FunctionValue = function;
     }
 
     public static readonly SgValue Nil = new(SgKind.Nil, 0, 0, false, null, null);
@@ -142,6 +149,9 @@ public sealed class SgValue {
     public static SgValue Tuple(SgValue[] items) =>
         new(SgKind.Tuple, 0, 0, false, null, null, tuple: items);
 
+    public static SgValue Function(Knot.Semantics.FuncInfo function) =>
+        new(SgKind.Function, 0, 0, false, null, null, function: function);
+
     public static SgValue Zero(SgType type) {
         switch (type.Kind) {
             case TypeKind.Int: return Int(0);
@@ -161,6 +171,7 @@ public sealed class SgValue {
             case SgKind.Bool: return BoolValue ? "true" : "false";
             case SgKind.String: return StringValue ?? "";
             case SgKind.Nil: return "nil";
+            case SgKind.Function: return $"<func {FunctionValue!.Name}>";
             case SgKind.Object: {
                 var obj = ObjectValue!;
                 if (depth > 8) return obj.Class.Name + "{...}";

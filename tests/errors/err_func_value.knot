@@ -1,0 +1,11 @@
+// a function value must match the signature, and a generic function has no single type
+public func text(s string) string { return s }
+
+func gen[T](x T) T { return x }
+
+public func main() {
+    var f func(int64) int64 = text
+    var g func(int64) int64 = gen
+    var h func(int64) int64
+    println(h(1))                       // a nil function value: the checker accepts it, the run fails
+}

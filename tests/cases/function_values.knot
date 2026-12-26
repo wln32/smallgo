@@ -1,0 +1,89 @@
+// C1: first-class named functions. A function name used as a value has the type of its signature
+// (func(int64) int64), can be stored, passed, returned and called - there are no literals and no
+// captured variables yet.
+
+public func double(n int64) int64 {
+    return n * 2
+}
+
+public func square(n int64) int64 {
+    return n * n
+}
+
+func inc(n int64) int64 {
+    return n + 1
+}
+
+// a function value as a parameter
+func apply(f func(int64) int64, x int64) int64 {
+    return f(x)
+}
+
+// a function value as a return value
+func pick(which int64) func(int64) int64 {
+    if which == 0 {
+        return double
+    }
+    return square
+}
+
+// a void function value
+func greet(name string) {
+    println("hi " + name)
+}
+
+func callIt(f func(string), who string) {
+    f(who)
+}
+
+func noArgs() int64 {
+    return 7
+}
+
+public func main() {
+    // a function value in a variable, then called through it
+    var f func(int64) int64 = double
+    println(f(4))                        // 8
+
+    // it can be reassigned to another function of the same signature
+    f = square
+    println(f(4))                        // 16
+
+    // passed to another function
+    println(apply(double, 5))            // 10
+    println(apply(square, 5))            // 25
+    println(apply(f, 6))                 // 36
+
+    // returned from a function
+    println(pick(0)(9))                  // 18
+    println(pick(1)(9))                  // 81
+
+    // a function value stored in a List: the element type is the signature
+    var ops List[func(int64) int64] = List[func(int64) int64]{double, square, inc}
+    for i, op := range ops {
+        println(op(10))                  // 20, 100, 11
+    }
+
+    // a void signature takes functions without a result
+    callIt(greet, "knot")                // hi knot
+    var g func(string) = greet
+    g("again")                           // hi again
+
+    // and a signature with no parameters
+    var z func() int64 = noArgs
+    println(z())                         // 7
+
+    // a function value has nil as its zero value and can be compared with nil
+    var empty func(int64) int64
+    println(empty == nil)                // true
+    empty = double
+    println(empty == nil)                // false
+    println(empty != nil)                // true
+
+    // a function value prints as its name
+    println(f)
+    println(ops[0])
+    println(empty == empty)              // true - the same function
+    println(f == square)                 // true - assigning copies the reference
+    println(double == square)            // false - two different functions
+}
