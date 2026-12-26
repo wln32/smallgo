@@ -242,6 +242,15 @@ public sealed class FuncInfo {
     /// <summary>True for a method that has a receiver (<c>this</c>).</summary>
     public bool IsInstanceMethod => IsMethod && !IsStatic;
 
+    /// <summary>
+    /// True for an <c>extern func</c>: C provides it, so there is no body to check and no body to
+    /// emit - only a call to make.
+    /// </summary>
+    public bool IsExtern { get; set; }
+
+    /// <summary>The C symbol an extern function calls: its Knot name, or what <c>as "..."</c> said.</summary>
+    public string? ExternName { get; set; }
+
     /// <summary>True when this is a monomorphized copy of a generic declaration.</summary>
     public bool IsInstance { get; set; }
 

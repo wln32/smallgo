@@ -11,7 +11,7 @@ public static class LanguageSurface {
     public static readonly string[] Keywords = {
         "class", "func", "if", "else", "for", "range", "return", "var", "const",
         "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where",
-        "trait", "impl", "package", "import", "is", "static", "defer",
+        "trait", "impl", "package", "import", "is", "static", "defer", "extern",
     };
 
     /// <summary>Builtin type names (the ones that are not classes or traits of the program).</summary>
@@ -61,6 +61,7 @@ public static class LanguageSurface {
         ["is"] = "'x is T' is true when the value is a T at run time; inside 'if x is T' the variable narrows to T",
         ["static"] = "static func in an 'impl Class' block: an associated function (a constructor, a factory) called as Class.name(...)",
         ["defer"] = "'defer call(...)' evaluates the arguments now and runs the call when the enclosing function returns, last in first out",
+        ["extern"] = "'extern func name(params) T' declares a function C provides: int64, float64, bool, string and void map to C's own types",
     };
 
     private static readonly Dictionary<string, string> TypeDocs = new(StringComparer.Ordinal) {

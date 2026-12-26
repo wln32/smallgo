@@ -270,8 +270,28 @@ internal static class KnotRuntimeC {
             return kn_string(text, (int64_t)strlen(text));
         }
 
+        /* ---- the C boundary: what an 'extern func' hands over and takes back ----
+           A Knot string is a length plus a buffer; C wants a NUL-terminated char*. Handing C the
+           buffer itself costs nothing and it stays alive for the call (the value is on the stack
+           the collector scans). A char* coming back is copied at once, and NULL reads as "". */
+        static const char* kn_to_cstr(kn_value v) {
+            if (v.kind == KN_STRING) return v.u.s.data;
+            if (v.kind == KN_NIL) return "";
+            return "";
+        }
+
+        static kn_value kn_from_cstr(const char* text) {
+            if (text == NULL) return kn_string("", 0);
+            return kn_string(text, (int64_t)strlen(text));
+        }
+
+
+
         /* ---- truthiness, numbers ---- */
         static int kn_truthy(kn_value v) { return v.kind == KN_BOOL ? v.u.b : 0; }
+
+        /* a bool crossing the C boundary: C's int (0 is false) in, and back */
+        static int kn_to_cbool(kn_value v) { return kn_truthy(v) ? 1 : 0; }
 
         static double kn_as_double(kn_value v, const char* file, int line) {
             if (v.kind == KN_INT) return (double)v.u.i;

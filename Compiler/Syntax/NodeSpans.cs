@@ -119,6 +119,8 @@ public static class NodeSpans {
                 case ImplDecl impl:
                     foreach (var method in impl.Methods) Decl(method);
                     break;
+                case ExternFuncDecl:
+                    break;                      // a declaration with no body: nothing below it
                 case FuncDecl fn:
                     Block(fn.Body);
                     break;

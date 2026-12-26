@@ -28,6 +28,12 @@ public sealed class CBackendOptions {
 
     /// <summary>Extra directory searched for <c>libgc</c>.</summary>
     public string? GcLib { get; set; }
+
+    /// <summary>Libraries to link (<c>--link m</c> → <c>-lm</c>), for the C an extern declares.</summary>
+    public List<string> LinkLibraries { get; } = new();
+
+    /// <summary>Raw arguments handed to the C compiler (<c>--link-arg shim.c</c>).</summary>
+    public List<string> LinkArguments { get; } = new();
 }
 
 /// <summary>
@@ -91,6 +97,10 @@ public static class CBackend {
             if (options.GcLib != null) arguments.Add("-L" + options.GcLib);
             arguments.Add("-lgc");
         }
+        // what the C side of an 'extern func' needs: libraries to link, and raw compiler arguments
+        // (a shim .c or .o, an include directory, a library path)
+        foreach (string argument in options.LinkArguments) arguments.Add(argument);
+        foreach (string library in options.LinkLibraries) arguments.Add("-l" + library);
 
         if (options.KeepDirectory != null || options.COutputPath != null) @out.WriteLine($"knot: wrote {cFile}");
 
@@ -126,6 +136,13 @@ public static class CBackend {
             if (options.Gc && (stderr.Contains("gc.h") || stderr.Contains("gc_"))) {
                 err.WriteLine("knot: --gc needs the Boehm collector (bdwgc); install gc.h and libgc");
                 err.WriteLine("knot: or point at them with --gc-include <dir> and --gc-lib <dir>");
+            }
+            if (stderr.Contains("conflicting types") || stderr.Contains("undefined reference")) {
+                err.WriteLine("knot: an 'extern func' becomes a C declaration with the types the boundary allows,");
+                err.WriteLine("knot: so it must match the C side exactly (int64_t, double, int, const char*);");
+                err.WriteLine("knot: if a header already declares the name differently, give your own function a");
+                err.WriteLine("knot: name of its own ('extern func k_abs(x int64) int64 as \"k_abs\"') and pass the");
+                err.WriteLine("knot: C file that provides it with --link-arg shim.c");
             }
             err.WriteLine($"knot: the generated source is in {cFile}");
             return 1;

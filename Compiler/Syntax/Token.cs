@@ -42,6 +42,8 @@ public enum TokenKind {
     Static,
     /// <summary><c>defer call()</c>: runs the call when the enclosing function returns.</summary>
     Defer,
+    /// <summary><c>extern func</c>: a function that C provides (FFI).</summary>
+    Extern,
 
     // punctuation
     LParen,

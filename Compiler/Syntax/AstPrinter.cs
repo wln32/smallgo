@@ -60,6 +60,13 @@ public static class AstPrinter {
                 }
                 break;
 
+            case ExternFuncDecl ext: {
+                string parameters = string.Join(", ", ext.Params.Select(p => $"{p.Name} {p.Type}"));
+                string ret = ext.ReturnType == null ? "" : " " + ext.ReturnType;
+                string alias = ext.CName == ext.Name ? "" : " as \"" + ext.CName + "\"";
+                sb.AppendLine($"{pad}{(ext.IsPublic ? "public " : "")}extern func {ext.Name}({parameters}){ret}{alias}");
+                break;
+            }
             case FuncDecl fn: {
                 string recv = fn.Receiver == null ? "" : $"({fn.Receiver.Name} {fn.Receiver.Type}) ";
                 string parameters = string.Join(", ", fn.Params.Select(p => $"{p.Name} {p.Type}"));

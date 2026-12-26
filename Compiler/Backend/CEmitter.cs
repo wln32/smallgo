@@ -453,6 +453,14 @@ public sealed class CEmitter {
         }
         _sb.Append("\n/* ---- functions and methods ---- */\n");
         foreach (var (_, fn) in _info.Functions) {
+            if (fn.IsExtern) {
+                // 'extern func': C provides it, so the declaration is the only thing we write
+                _sb.Append($"extern {CTypeName(fn.ReturnType)} {fn.ExternName}({ExternSignature(fn)});\n");
+                if (_valueFunctions.Contains(fn)) {
+                    _sb.Append($"static kn_value {_funcId[fn]}_val(kn_value** env, kn_value* args);\n");
+                }
+                continue;
+            }
             _sb.Append($"static {ReturnType(fn)} {_funcId[fn]}({Signature(fn)});\n");
             // a function used as a value needs the uniform-signature thunk (see CollectFunctionValues)
             if (_valueFunctions.Contains(fn)) {
@@ -529,7 +537,14 @@ public sealed class CEmitter {
     // ------------------------------------------------------------------ bodies
 
     private void EmitBodies() {
-        foreach (var (_, fn) in _info.Functions) EmitFunction(fn, isMethod: false);
+        foreach (var (_, fn) in _info.Functions) {
+            if (fn.IsExtern) {
+                // C provides the body; a thunk is still emitted when the name is used as a value
+                if (_valueFunctions.Contains(fn)) _sb.Append(Thunk(fn));
+                continue;
+            }
+            EmitFunction(fn, isMethod: false);
+        }
         foreach (var method in _methods) EmitFunction(method, isMethod: true);
         foreach (var lit in _literals) EmitClosure(lit);
         // the thunks the deferred calls need: one per deferred call that a function can stand for
@@ -1192,6 +1207,20 @@ public sealed class CEmitter {
     /// result is boxed where the function returns one.
     /// </summary>
     private string DeferFunctionSource(FuncInfo fn) {
+        if (fn.IsExtern) {
+            var externArgs = new List<string>();
+            for (int i = 0; i < fn.ParamTypes.Length; i++) {
+                externArgs.Add(fn.ParamTypes[i].Kind switch {
+                    TypeKind.Int => $"kn_as_i64(a[{i}])",
+                    TypeKind.Float => $"kn_as_double(a[{i}], \"(generated)\", 0)",
+                    TypeKind.Bool => $"kn_to_cbool(a[{i}])",
+                    TypeKind.String => $"kn_to_cstr(a[{i}])",
+                    _ => $"a[{i}]",
+                });
+            }
+            string externCall = $"{fn.ExternName}({string.Join(", ", externArgs)})";
+            return $"return {ExternResult(externCall, fn.ReturnType)};";
+        }
         var args = new List<string>();
         for (int i = 0; i < fn.ParamTypes.Length; i++) {
             args.Add(fn.ParamTypes[i].Kind == TypeKind.Int ? $"kn_as_i64(a[{i}])" : $"a[{i}]");
@@ -1523,6 +1552,23 @@ public sealed class CEmitter {
     /// unused - closures are emitted separately (<see cref="EmitClosure"/>).
     /// </summary>
     private string Thunk(FuncInfo fn) {
+        if (fn.IsExtern) {
+            // an extern function used as a value: the thunk converts each boxed argument to the C
+            // type the declaration promised and converts the result back
+            var externArgs = new List<string>();
+            for (int i = 0; i < fn.ParamTypes.Length; i++) {
+                externArgs.Add(fn.ParamTypes[i].Kind switch {
+                    TypeKind.Int => $"kn_as_i64(a[{i}])",
+                    TypeKind.Float => $"kn_as_double(a[{i}], \"(generated)\", 0)",
+                    TypeKind.Bool => $"kn_to_cbool(a[{i}])",
+                    TypeKind.String => $"kn_to_cstr(a[{i}])",
+                    _ => $"a[{i}]",
+                });
+            }
+            string externCall = $"{fn.ExternName}({string.Join(", ", externArgs)})";
+            return $"static kn_value {_funcId[fn]}_val(kn_value** env, kn_value* a) {{ (void)env; (void)a; " +
+                   $"return {ExternResult(externCall, fn.ReturnType)}; }}\n\n";
+        }
         var args = new List<string>();
         for (int i = 0; i < fn.ParamTypes.Length; i++) {
             args.Add(fn.ParamTypes[i].Kind == TypeKind.Int ? $"kn_as_i64(a[{i}])" : $"a[{i}]");
@@ -1724,6 +1770,59 @@ public sealed class CEmitter {
             (t.Kind == TypeKind.Int ? "int64_t" : "kn_value") + " p" + i));
     }
 
+    /// <summary>The C type a Knot type is passed as to an extern function.</summary>
+    private static string CTypeName(SgType? type) => type?.Kind switch {
+        TypeKind.Int => "int64_t",
+        TypeKind.Float or TypeKind.UntypedFloat => "double",
+        TypeKind.Bool => "int",
+        TypeKind.String => "const char*",
+        _ => "void",
+    };
+
+    private static string ExternSignature(FuncInfo fn) =>
+        fn.ParamTypes.Length == 0
+            ? "void"
+            : string.Join(", ", fn.ParamTypes.Select(CTypeName));
+
+    /// <summary>One Knot argument as the C value an extern function expects.</summary>
+    private string ExternArgument(Expr arg, SgType? wanted) {
+        switch (wanted?.Kind) {
+            case TypeKind.Int:
+                return EmitInt64(arg);
+            case TypeKind.Float:
+            case TypeKind.UntypedFloat:
+                return $"kn_as_double({EmitExpr(arg)}, {CString(FileOf(arg.Pos))}, {arg.Pos.Line})";
+            case TypeKind.Bool:
+                return $"kn_to_cbool({EmitExpr(arg)})";
+            case TypeKind.String:
+                return $"kn_to_cstr({EmitExpr(arg)})";
+            default:
+                return EmitExpr(arg);
+        }
+    }
+
+    /// <summary>What an extern function's C result becomes as a Knot value.</summary>
+    private string ExternResult(string call, SgType? type) => type?.Kind switch {
+        TypeKind.Int => $"kn_int({call})",
+        TypeKind.Float or TypeKind.UntypedFloat => $"kn_float({call})",
+        TypeKind.Bool => $"kn_bool({call})",
+        TypeKind.String => $"kn_from_cstr({call})",
+        _ => $"({call}, kn_nil())",
+    };
+
+    /// <summary>Calls an extern function: the arguments and the result cross the C boundary.</summary>
+    private string EmitExternCall(FuncInfo fn, CallExpr c) {
+        var args = new List<string>();
+        for (int i = 0; i < c.Args.Count; i++) {
+            args.Add(ExternArgument(c.Args[i], i < fn.ParamTypes.Length ? fn.ParamTypes[i] : null));
+        }
+        string call = $"{fn.ExternName}({(args.Count == 0 ? "" : string.Join(", ", args))})";
+        Line($"KN_ENTER(NULL, {CString(fn.DisplayName)}, {CString(FileOf(c.Pos))}, {c.Pos.Line});");
+        string result = Temp(ExternResult(call, fn.ReturnType));
+        Line("KN_LEAVE();");
+        return result;
+    }
+
     /// <summary>The arguments of a free-function call: native for int64, boxed for the rest.</summary>
     private string EmitTypedArgs(CallExpr c, SgType[] paramTypes) {
         var values = new List<string>();
@@ -1736,6 +1835,7 @@ public sealed class CEmitter {
         return string.Join(", ", values);
     }
     private string EmitCallTo(FuncInfo fn, CallExpr c, string? receiver) {
+        if (fn.IsExtern) return EmitExternCall(fn, c);
         // a free function with an int64 return type hands back a C int64_t: box it here so every
         // EmitExpr result stays an kn_value. gcc folds kn_as_i64(kn_int(x)) back to x.
         string enter = $"KN_ENTER(NULL, {CString(fn.DisplayName)}, {CString(FileOf(c.Pos))}, {c.Pos.Line});";

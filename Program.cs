@@ -154,6 +154,8 @@ internal static class Program {
         bool debug = false;
         string? gcInclude = null;
         string? gcLib = null;
+        var link = new List<string>();
+        var linkArgs = new List<string>();
         var paths = new List<string>();
         var opts = new CompileOptions { Run = false };
 
@@ -195,6 +197,20 @@ internal static class Program {
                     continue;
                 case "--debug":
                     debug = true;
+                    continue;
+                case "--link":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--link' needs a library name, e.g. --link m");
+                        return 2;
+                    }
+                    link.Add(args[++i]);
+                    continue;
+                case "--link-arg":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--link-arg' needs one argument for the C compiler");
+                        return 2;
+                    }
+                    linkArgs.Add(args[++i]);
                     continue;
                 case "--release":
                     debug = false;
@@ -267,6 +283,8 @@ internal static class Program {
             GcInclude = gcInclude,
             GcLib = gcLib,
         };
+        cOptions.LinkLibraries.AddRange(link);
+        cOptions.LinkArguments.AddRange(linkArgs);
         return Knot.Backend.CBackend.Build(compilation, output, cOptions, Console.Out, Console.Error);
     }
 
@@ -377,6 +395,10 @@ internal static class Program {
                                       garbage is reclaimed while the program runs
               --gc-include <dir>      where to find gc.h (implies --gc)
               --gc-lib <dir>          where to find libgc.a (implies --gc)
+              --debug / --release     debug keeps the call stack (panic prints a trace); release is
+                                      the default and prints the message alone
+              --link <lib>            link a C library for the declarations 'extern func' makes (-l<lib>)
+              --link-arg <arg>        hand one raw argument to the C compiler (a shim .c, -I, -L)
 
             language (v1):
               types     int64, float64, bool, string, class (reference semantics, zero value nil)

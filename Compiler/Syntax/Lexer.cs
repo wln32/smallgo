@@ -341,6 +341,7 @@ public sealed class Lexer {
             case "is": return TokenKind.Is;
             case "static": return TokenKind.Static;
             case "defer": return TokenKind.Defer;
+            case "extern": return TokenKind.Extern;
             default: return TokenKind.Identifier;
         }
     }

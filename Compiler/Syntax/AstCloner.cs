@@ -36,6 +36,11 @@ public static class AstCloner {
                 copy.Indexer = cls.Indexer == null ? null : Indexer(cls.Indexer);
                 return copy;
             }
+            case ExternFuncDecl ext:
+                return new ExternFuncDecl(ext.Pos, ext.Name, ext.Params.Select(Param).ToList(),
+                    ext.ReturnType == null ? null : Type(ext.ReturnType), ext.CName, ext.IsPublic, ext.File) {
+                    NamePos = ext.NamePos,
+                };
             case FuncDecl fn: {
                 var copy = new FuncDecl(fn.Pos, fn.Name, fn.IsPublic, fn.File,
                     fn.Receiver == null ? null : Param(fn.Receiver),

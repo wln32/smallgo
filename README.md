@@ -37,6 +37,8 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
+.\tests\test-panic.ps1                     # panic：退出码 2，release 不打堆栈 / --debug 打堆栈
+.\tests\test-extern.ps1                    # extern func：C shim 走 --link-arg，类型跨界，解释器拒绝
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
 dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      2.41 MB
@@ -200,7 +202,7 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 `0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
-再和同一个 `.out` 逐字节比。当前 **39/39 通过**（4 个 `.mode` 是 dump 用例，不适用）。
+再和同一个 `.out` 逐字节比。当前 **40/40 通过**（4 个 `.mode` 是 dump 用例，不适用）。
 解释器套件 138 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
@@ -835,6 +837,58 @@ println(t.Item1)                   // 位置元素永远可用
 | `int64(x)` `float64(x)` `string(x)` `bool(x)` | 类型转换 |
 | `panic(v)` | 终止程序并报出 `file:line: panic: <v>`，**退出码 2**（见下） |
 
+### extern func（FFI：调 C）
+
+`extern func` 声明一个**由 C 提供**的函数：没有函数体，只有签名和（可选的）C 符号名。
+
+```knot
+extern func sqrt(x float64) float64                  // C 符号名就是 sqrt，签名也对得上 libm
+extern func pow(base float64, exp float64) float64
+extern func kn_abs64(x int64) int64 as "kn_abs64"    // as "..." 指定 C 符号名
+```
+
+**跨界类型只有五种**，其余的在声明处就报错：
+
+| Knot | C | 方向细节 |
+|---|---|---|
+| `int64` | `int64_t` | 直接传 |
+| `float64` | `double` | 直接传 |
+| `bool` | `int` | 1/0；回来时 0 是 `false` |
+| `string` | `const char*` | 传进去是 Knot 字符串的缓冲区（调用期间有效，`--gc` 也扫得到）；回来后**立刻拷贝**，`NULL` 读作 `""` |
+| 无返回值 | `void` | 直接调 |
+
+**链接**：`--link <lib>`（→ `-l<lib>`，可重复）加库，`--link-arg <arg>`（可重复）把参数原样交给 C
+编译器（你自己的 shim `.c`、`-I`、`-L` 都走这个）：
+
+```powershell
+knot build app.knot -o app.exe --link-arg shim.c --link m
+```
+
+**一个必须知道的现实**：跨界类型是固定的，所以 extern 必须和 C 侧**签名完全一致**。libm 里
+`double sqrt(double)` 这类正好对得上；但 `int abs(int)`、`size_t strlen(const char*)` 对不上——
+我们生成的是 `extern int64_t abs(int64_t)`，和 `stdlib.h` 的声明**冲突**，gcc 直接报错（knot 会补一句
+怎么处理）。这种时候写一个 C shim，用 `--link-arg` 带进来：
+
+```c
+// shim.c
+int64_t kn_abs64(int64_t x) { return x < 0 ? -x : x; }
+const char* kn_join(const char* a, const char* b) { ... }
+int kn_is_even(int64_t n) { return (n % 2) == 0; }
+```
+
+```knot
+extern func kn_abs64(x int64) int64
+extern func kn_join(a string, b string) string
+extern func kn_is_even(n int64) bool
+```
+
+**两个后端的现实**：解释器没法调 C，所以**声明了 extern 的程序 `knot run` 直接拒绝**：
+`'sqrt' is an extern function: the interpreter cannot call C - build it with 'knot build'`。
+`knot check` 照常通过（类型检查是全语言的）。因此 extern 的 golden 用例只由 C 后端跑——
+`tests/cases/extern_calls.knot` 旁边的 `.native` 标记让 `run-tests.ps1` 跳过它。
+extern 函数在别的方面就是普通函数：可以当值用（`var root func(float64) float64 = sqrt`）、
+放进 `List[func(...)]`、被 `defer`。
+
 ### defer
 
 `defer 调用(...)`：**被调用的东西和参数在写这一行时就算好**，调用推迟到**所在函数返回**时执行，
@@ -1304,9 +1358,9 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 以及 95 个错误/诊断用例（共 138 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 39/39（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 40/40（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-加 `-Gc` 就是同一批 39 个用例在 Boehm 收集器下再跑一遍，一样 39/39。
+加 `-Gc` 就是同一批 40 个用例在 Boehm 收集器下再跑一遍，一样 40/40。
 
 `tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
 **峰值工作集要小一个数量级以上**（本机 1220.6 MiB → 5.5 MiB）。工具链上没有 bdwgc 时脚本直接

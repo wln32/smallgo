@@ -250,6 +250,31 @@ public sealed class TopLevelComptime : Decl {
     }
 }
 
+/// <summary>
+/// <c>extern func sqrt(x float64) float64</c>: a function C provides. The declaration names the C
+/// symbol to call (<see cref="CName"/> - the Knot name, or what <c>as "..."</c> says) and how to
+/// call it. int64, float64, bool, string and void are the types that cross the boundary.
+/// </summary>
+public sealed class ExternFuncDecl : Decl {
+    public string Name { get; }
+    public SourcePos NamePos { get; set; }
+    public List<Param> Params { get; }
+    public TypeRef? ReturnType { get; }
+    public string CName { get; }
+    public bool IsPublic { get; }
+    public string File { get; }
+
+    public ExternFuncDecl(SourcePos pos, string name, List<Param> parameters, TypeRef? returnType,
+        string cName, bool isPublic, string file) : base(pos) {
+        Name = name;
+        Params = parameters;
+        ReturnType = returnType;
+        CName = cName;
+        IsPublic = isPublic;
+        File = file;
+    }
+}
+
 public sealed class ValueDecl : Decl {
     public string Name { get; }
     public SourcePos NamePos { get; set; }

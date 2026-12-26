@@ -392,6 +392,8 @@ public sealed class Parser {
                 program.Decls.Add(ParseValueDecl(start, isPublic, isConst: false));
             } else if (Check(TokenKind.Const)) {
                 program.Decls.Add(ParseValueDecl(start, isPublic, isConst: true));
+            } else if (Check(TokenKind.Extern)) {
+                program.Decls.Add(ParseExtern(start, isPublic));
             } else if (Check(TokenKind.Comptime)) {
                 Advance();
                 if (!Check(TokenKind.LispForm)) {
@@ -409,6 +411,50 @@ public sealed class Parser {
             }
         }
     }
+
+    /// <summary>
+    /// <c>extern func sqrt(x float64) float64</c>, or with a different C symbol name:
+    /// <c>extern func c_abs(x int64) int64 as "abs"</c>. There is no body - the declaration says what
+    /// C provides, and the native build links it.
+    /// </summary>
+    private ExternFuncDecl ParseExtern(SourcePos start, bool isPublic) {
+        Expect(TokenKind.Extern, "'extern'");
+        if (!Check(TokenKind.Func)) {
+            Fail(Current.Pos, $"expected 'func' after 'extern', found {Describe(Current)}");
+        } else {
+            Advance();
+        }
+        var namePos = Current.Pos;
+        string name = ExpectIdent("a function name");
+        if (Check(TokenKind.LBracket)) {
+            Fail(Current.Pos, "an extern function cannot have type parameters: C has no generics");
+        }
+        var parameters = ParseParamList();
+        TypeRef? returnType = null;
+        if (!Check(TokenKind.Semi) && !Check(TokenKind.RBrace) && !Check(TokenKind.EOF) && !CheckAs()) {
+            returnType = ParseTypeRef($"for the result of '{name}'");
+        }
+        string cName = name;
+        if (CheckAs()) {
+            Advance();                                  // 'as' is contextual: only here does it mean anything
+            if (!Check(TokenKind.String)) {
+                Fail(Current.Pos, $"expected a C symbol name in quotes after 'as', found {Describe(Current)}");
+            } else {
+                cName = Advance().Text;
+            }
+        }
+        if (Check(TokenKind.LBrace)) {
+            Fail(Current.Pos, $"an extern function has no body: '{name}' is provided by C");
+            ParseBlock();
+        }
+        Accept(TokenKind.Semi);
+        return Finish(new ExternFuncDecl(start, name, parameters, returnType, cName, isPublic, _file) {
+            NamePos = namePos,
+        });
+    }
+
+    /// <summary><c>as</c> is not a keyword: it only means something after an extern function.</summary>
+    private bool CheckAs() => Check(TokenKind.Identifier) && Current.Text == "as";
 
     private ClassDecl ParseClass(SourcePos start, bool isPublic) {
         Expect(TokenKind.Class, "'class'");

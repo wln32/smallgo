@@ -1356,11 +1356,60 @@ public sealed class Checker {
         }
     }
 
+    /// <summary>
+    /// <c>extern func</c>: a function C provides. It is registered like any other function - so calls
+    /// type-check, and the interpreter and the C backend resolve it the same way - but it has no body
+    /// to check, and its parameters and result must be types that cross the C boundary.
+    /// </summary>
+    private void CollectExtern(ExternFuncDecl ext) {
+        string key = Qualified(ext.Name, ext.File);
+        if (_result.Functions.ContainsKey(key)) {
+            Error(ext.Pos, $"function '{ext.Name}' is already declared at {_result.Functions[key].Pos}");
+            return;
+        }
+        var synth = new FuncDecl(ext.Pos, ext.Name, ext.IsPublic, ext.File, null, ext.Params,
+            ext.ReturnType, new BlockStmt(ext.Pos)) {
+            NamePos = ext.NamePos,
+        };
+        var info = new FuncInfo(key, ext.IsPublic, ext.File, ext.Pos, synth) {
+            IsExtern = true,
+            ExternName = ext.CName,
+        };
+        var paramTypes = new List<SgType>();
+        for (int i = 0; i < ext.Params.Count; i++) {
+            var type = ResolveType(ext.Params[i].Type);
+            if (type.Kind != TypeKind.Error && !ExternTypeOk(type)) {
+                Error(ext.Params[i].Pos, $"'{ext.Params[i].Name}' is {type.Display}: an extern function takes int64, float64, bool or string");
+                type = SgType.Error;
+            }
+            paramTypes.Add(type);
+        }
+        var returnType = ext.ReturnType == null ? SgType.Void : ResolveType(ext.ReturnType);
+        if (returnType.Kind != TypeKind.Error && returnType.Kind != TypeKind.Void && !ExternTypeOk(returnType)) {
+            Error(ext.Pos, $"an extern function returns int64, float64, bool, string or nothing, not {returnType.Display}");
+            returnType = SgType.Error;
+        }
+        info.ParamNames = ext.Params.Select(p => p.Name).ToArray();
+        info.ParamTypes = paramTypes.ToArray();
+        info.ReturnType = returnType;
+        info.Symbol = DeclareSymbol(ext.Name, SymbolKind.Function,
+            ext.NamePos.Line > 0 ? ext.NamePos : ext.Pos, ext.Pos, returnType, ext.IsPublic, null, ext.End);
+        _result.Functions[key] = info;
+    }
+
+    /// <summary>The types that have a C counterpart in an extern declaration.</summary>
+    private static bool ExternTypeOk(SgType type) =>
+        type.Kind is TypeKind.Int or TypeKind.Float or TypeKind.Bool or TypeKind.String;
+
     private void CollectFunctions() {
         foreach (var file in _files) {
             _currentFile = file.Path;
             _currentPackage = file.Package;
             foreach (var decl in file.Program.Decls) {
+                if (decl is ExternFuncDecl externDecl) {
+                    CollectExtern(externDecl);      // "extern" is a C# keyword, so no such variable name
+                    continue;
+                }
                 if (decl is not FuncDecl fn) continue;
 
                 // plain functions are keyed by their (possibly qualified) name; methods stay simple
@@ -1565,7 +1614,10 @@ public sealed class Checker {
 
     private void CheckFunctionBodies() {
         // snapshot: instantiation during checking adds new entries to these collections
-        foreach (var fn in _result.Functions.Values.ToList()) CheckFunctionBody(fn);
+        foreach (var fn in _result.Functions.Values.ToList()) {
+            if (fn.IsExtern) continue;               // no body: C has it
+            CheckFunctionBody(fn);
+        }
         foreach (var m in _result.Methods.ToList()) CheckFunctionBody(m);
         foreach (var fn in _shadowFunctions.ToList()) CheckFunctionBody(fn);
     }

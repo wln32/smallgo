@@ -181,6 +181,14 @@ public static class Driver {
         }
         compilation.Diagnostics.ReportAll(opts.Err);
 
+        // an 'extern func' is C code: the interpreter cannot call it, so a program that declares one
+        // can only be run as a native build
+        var externFunction = compilation.Result.Functions.Values.FirstOrDefault(f => f.IsExtern);
+        if (externFunction != null) {
+            opts.Err.WriteLine($"knot: '{externFunction.DisplayName}' is an extern function: the interpreter cannot call C - build it with 'knot build'");
+            return 1;
+        }
+
         var interpreter = new Interpreter(compilation.Result, opts.Out) { MaxSteps = opts.MaxRunSteps };
         try {
             interpreter.Run();

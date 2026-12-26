@@ -84,6 +84,12 @@ $fail = 0
 
 foreach ($case in Get-Cases 'cases') {
     if ($case.Name -like '*.part.knot') { continue }
+    # a .native case needs a native build (an 'extern func' calls C, which the interpreter cannot do)
+    $nativeFile = [IO.Path]::ChangeExtension($case.FullName, '.native')
+    if (Test-Path $nativeFile) {
+        Write-Host ("skip {0}: native build only ({1})" -f $case.Name, (Get-Content -Raw $nativeFile).Trim()) -ForegroundColor DarkGray
+        continue
+    }
     $expectedFile = [IO.Path]::ChangeExtension($case.FullName, '.out')
     $warnFile = [IO.Path]::ChangeExtension($case.FullName, '.warn')
     Invoke-Knot (Get-ArgList $case.FullName) (Get-CaseMode $case.FullName)
