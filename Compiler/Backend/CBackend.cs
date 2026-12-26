@@ -84,7 +84,7 @@ public static class CBackend {
             arguments.Add("-DKNOT_DEBUG");
         }
         if (options.Gc) {
-            // Boehm GC: the generated source switches sg_alloc/sg_grow over to GC_MALLOC/GC_REALLOC
+            // Boehm GC: the generated source switches kn_alloc/kn_grow over to GC_MALLOC/GC_REALLOC
             // and calls GC_INIT() first thing in main; -lgc is the static bdwgc library.
             arguments.Add("-DKNOT_GC");
             if (options.GcInclude != null) arguments.Add("-I" + options.GcInclude);

@@ -216,23 +216,23 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
    和参数就是 C 的 `int64_t`，两个 int64 的 `+ - * / % < <= > >= == !=` 直接是一条 C 运算符，
    结果在边界处只装箱一次。字面量、`int64` 局部/参数、一元负号、以及它们的组合走
    `EmitInt64`，其余一律退回"装箱再拆箱"——所以正确性不依赖这个快路径覆盖全语言。
-   顺带：`/` 和 `%` 用 `sg_idiv`/`sg_imod` 保住"除零 panic"的语义，`+ - *` 用 uint64 包裹
+   顺带：`/` 和 `%` 用 `kn_idiv`/`kn_imod` 保住"除零 panic"的语义，`+ - *` 用 uint64 包裹
    以匹配解释器的 unchecked 溢出（`arith.knot` 里就有 `-9223372036854775808`）。
 2. **自由函数带类型化签名**：Knot 还没有函数值，所以自由函数只会被静态调用，签名可以写成
    `static int64_t fn_fib(int64_t p0)`——参数和返回值都不再装箱。方法保持
-   `(sg_object*, sg_value*)` 统一约定，因为类的方法表（trait 动态分派）要通过指针调用它们。
+   `(kn_object*, kn_value*)` 统一约定，因为类的方法表（trait 动态分派）要通过指针调用它们。
 
 `if`/`for` 的条件也直接发成 C 表达式（`if (v2_i >= 200000LL) goto L_break_0;`）而不是
-`if (!sg_truthy(sg_bool(...)))`，gcc 反正会折叠，但生成的 C 可读多了。
+`if (!kn_truthy(kn_bool(...)))`，gcc 反正会折叠，但生成的 C 可读多了。
 
 几个 emitter 上的决定：
 
-- **每个表达式结果都落到一个新临时变量**（`sg_value t7 = …;`），C 的求值顺序不确定，这样
+- **每个表达式结果都落到一个新临时变量**（`kn_value t7 = …;`），C 的求值顺序不确定，这样
   Knot 的顺序语义永不被编译器重排。
 - **break/continue 用 `goto` 标签**：`for` 循环的 post 语句在 Knot 里 `continue` 之后仍要执行，
   用 C 的 `for` 头装不下"多行临时变量"，所以显式标签最稳。
 - **`#line` 指令**：生成代码里每条语句前都有 `#line <行> "<knot 文件>"`，于是 gcc 的编译错误、
-  以及运行期 `sg_check_steps(__FILE__, __LINE__)` 的步数超限消息，都直接指向 Knot 源码位置。
+  以及运行期 `kn_check_steps(__FILE__, __LINE__)` 的步数超限消息，都直接指向 Knot 源码位置。
 - **内存默认不回收**：Knot 程序跑完就退出，arena 式"故意泄漏"比引用计数简单且不会出错。
   需要回收就加 `--gc`（见下）。Map 用线性查找（`keys()`/`for range` 按排序键），List 是动态数组。
 - 未支持的东西会**显式 panic**（例如字符串下标），不会静默出错。
@@ -244,15 +244,15 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 #### 闭包（C3）：把被捕获的变量搬到堆上
 
 C 里没有 `Env` 这种对象，所以按引用捕获要**造**出来：被捕获的变量不再是一个栈上的
-`sg_value`，而是一个堆上的 `sg_value*` **cell**，外层函数和闭包都指着同一个 cell，
+`kn_value`，而是一个堆上的 `kn_value*` **cell**，外层函数和闭包都指着同一个 cell，
 所有读写都经过它。于是"闭包改了捕获变量，外层也看见"和"同一份变量被两个闭包共享"都自然成立。
 
 ```c
-sg_value* v1_i = sg_cell(sg_int(0LL));            /* i 被捕获：改成 cell */
-sg_value* env4[1] = { v1_i };
-sg_value t5 = sg_closure_value(cl_1, "closure@13", 1, env4);   /* 闭包记住 cell 的地址 */
+kn_value* v1_i = kn_cell(kn_int(0LL));            /* i 被捕获：改成 cell */
+kn_value* env4[1] = { v1_i };
+kn_value t5 = kn_closure_value(cl_1, "closure@13", 1, env4);   /* 闭包记住 cell 的地址 */
 ...
-v1_i = sg_cell(*v1_i);                            /* 每轮迭代换一个新 cell（Go 1.22） */
+v1_i = kn_cell(*v1_i);                            /* 每轮迭代换一个新 cell（Go 1.22） */
 ```
 
 **发射前先扫一遍（`AnalyzeClosures`）**：模拟发射器自己的作用域（声明顺序、一个块一帧），
@@ -264,19 +264,19 @@ v1_i = sg_cell(*v1_i);                            /* 每轮迭代换一个新 ce
 嵌套字面量会把同一个外层名字沿着捕获链一路传下去（`env` 的槽位就是"父作用域指针"），
 和解释器的 `Env` 父链一一对应。所以一个闭包嵌套两层还能改到外层函数的变量。
 
-**闭包本身**：`static sg_value cl_3(sg_value** env, sg_value* args)`——返回值统一是装箱的
-`sg_value`（因为它只能通过 `sg_call_value` 被调用），捕获的变量在函数头从 `env` 里取出来当 cell
+**闭包本身**：`static kn_value cl_3(kn_value** env, kn_value* args)`——返回值统一是装箱的
+`kn_value`（因为它只能通过 `kn_call_value` 被调用），捕获的变量在函数头从 `env` 里取出来当 cell
 用，其余部分和普通函数体一模一样。同一段代码生成的 C，`makeCounter()` 的计数器就是一个
-`sg_cell`；`sg_equal` 比较两个函数值是比较"同一段代码 + 同一批 cell"，所以同一个作用域里
+`kn_cell`；`kn_equal` 比较两个函数值是比较"同一段代码 + 同一批 cell"，所以同一个作用域里
 两次求值同一个字面量相等，两个不同字面量不相等——和解释器逐条对齐。
 
 **循环变量**：`for i := 0; …` 的变量如果被捕获，cell 在循环头建一次，然后在 `cont:` 标签
-（`continue` 落点）之后、post 语句之前换成**新 cell**：`v1_i = sg_cell(*v1_i);`。
+（`continue` 落点）之后、post 语句之前换成**新 cell**：`v1_i = kn_cell(*v1_i);`。
 闭包记的是 cell 的地址，所以上一轮的闭包留在旧的 cell 上——这就是 Go 1.22 的每轮迭代新变量。
 `for … range` 的键/值本来就在循环体内声明，天生每轮一个新 cell，不用额外处理。
-没被捕获的循环变量还是普通的 `int64_t`/`sg_value`，一次分配都不会多。
+没被捕获的循环变量还是普通的 `int64_t`/`kn_value`，一次分配都不会多。
 
-**内存**：cell 用 `sg_alloc` 分配，所以默认跟其他东西一样不回收（程序跑完就退出），
+**内存**：cell 用 `kn_alloc` 分配，所以默认跟其他东西一样不回收（程序跑完就退出），
 加 `--gc` 就跟着 Boehm 收集器走。
 
 #### 可选：Boehm GC（`--gc`）
@@ -284,15 +284,15 @@ v1_i = sg_cell(*v1_i);                            /* 每轮迭代换一个新 ce
 默认"故意泄漏"对短命程序是对的，对长跑程序（服务器、批处理、流式处理）不合适。
 `knot build app.knot --gc` 把运行时切到 **Boehm GC（bdwgc）**：
 
-- `sg_alloc`/`sg_grow` 换成 `GC_MALLOC`/`GC_REALLOC`（`GC_MALLOC` 也返回清零内存，所以是 `calloc`
+- `kn_alloc`/`kn_grow` 换成 `GC_MALLOC`/`GC_REALLOC`（`GC_MALLOC` 也返回清零内存，所以是 `calloc`
   的直接替代）；`main` 的第一行前插 `GC_INIT()`；gcc 多 `-DKNOT_GC -lgc`。
 - 生成代码里这三处都在 `#ifdef KNOT_GC` 里，所以**同一份运行时、同一份生成的 C**，加不加 `--gc`
   只差一个编译开关——不存在两套语义。
 - `--gc-include <dir>` / `--gc-lib <dir>` 指 `gc.h` / `libgc.a` 的位置（隐含 `--gc`）。
   找不到时 gcc 会报错，knot 会补一句提示怎么装。
 
-为什么是保守式收集器而不是引用计数或精确 GC：这里的值就是 `sg_value` 结构体，指针在栈、寄存器、
-`static sg_value g_xxx` 全局里到处都是；Boehm 把栈、寄存器和各模块数据段里"看着像指针"的字都当根，
+为什么是保守式收集器而不是引用计数或精确 GC：这里的值就是 `kn_value` 结构体，指针在栈、寄存器、
+`static kn_value g_xxx` 全局里到处都是；Boehm 把栈、寄存器和各模块数据段里"看着像指针"的字都当根，
 正好匹配这个模型，一个槽位都不用标注。Windows 上它是靠 `GC_register_dynamic_libraries` 走 PE 段表
 扫数据段的，所以全局变量自动是根（实测 `static` 全局里的字符串在 300 次垃圾分配 + 两次强制回收后完好）。
 静态库链接，产物仍然是一个 exe。
@@ -530,7 +530,7 @@ println(fns[0]())        // 0 —— Go 1.21 及之前这里和下面两个全�
 共享，不需要额外的 cell 机制。
 
 **C 后端（C3）**：做了同一件事，只是没有 `Env` 这种对象，而是把**被捕获的变量本身搬到堆上**——
-一个 `sg_value*` 单元（cell），外层函数和闭包都指着它，读写都经过它，所以捕获仍然是按引用。
+一个 `kn_value*` 单元（cell），外层函数和闭包都指着它，读写都经过它，所以捕获仍然是按引用。
 细节见下面「C 后端：`knot build`」里的「闭包（C3）」。`tests/cases/closures.knot` 与
 `tests/cases/loop_capture.knot` 现在两个后端都跑，输出逐字节相同。
 
@@ -561,9 +561,9 @@ var ops List[func(int64) int64] = List[func(int64) int64]{double, square}
 - 打印是 `<func double>`（不含地址，golden 用例可移植）。
 
 **两个后端怎么存的**：解释器的值就是 `SgKind.Function` + 那个 `FuncInfo`；C 后端给每个"被当值用"
-的函数生成一个统一签名的 **thunk**（`sg_value f(sg_value** env, sg_value* a)`，转发给强类型直调的
+的函数生成一个统一签名的 **thunk**（`kn_value f(kn_value** env, kn_value* a)`，转发给强类型直调的
 那个函数），函数值本身是 `SG_FUNCTION`（thunk 指针 + 名字 + 捕获的 cell）——所以**直接调用的强类型
-快路径完全没动**，只有通过函数值的调用走 `sg_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST
+快路径完全没动**，只有通过函数值的调用走 `kn_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST
 决定的（`CollectFunctionValues`），没被当值用的函数一行额外代码都不生成。
 
 ### 类型测试：`x is T`
@@ -860,8 +860,8 @@ stack trace (most recent call first):
 **C 后端怎么弄出堆栈**：一个**影子调用栈**，只在 `-DKNOT_DEBUG` 下编进去——发射器在每个调用点写
 `SG_ENTER(NULL, "fib", "main.knot", 12);` / `SG_LEAVE();`，两个宏在 release 里展开成 `((void)0)`，
 所以 release 二进制里既没有那个数组也没有那些调用（`--debug` 同时把 gcc 参数换成 `-O0 -g`）。
-通过函数值的调用由 `sg_call_value` 自己压帧（它知道值的名字，所以闭包显示成 `closure@12`），
-trait 动态分派由 `sg_call_method` 压帧（它才知道类名，所以显示成 `Cat.show`）——于是 debug 构建的
+通过函数值的调用由 `kn_call_value` 自己压帧（它知道值的名字，所以闭包显示成 `closure@12`），
+trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显示成 `Cat.show`）——于是 debug 构建的
 堆栈和解释器**逐帧逐行相同**。
 
 `panic(...)` 还能让"函数以它结尾"通过返回检查：`func f() int64 { panic("x") }` 不需要再写 `return`。
