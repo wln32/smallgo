@@ -1,0 +1,12 @@
+package main
+
+import "std/strings"
+
+public func main() {
+    parts := strings.Split("a,b,c", ",")
+    println(strings.Join(parts, "-"))
+    println(strings.ToUpper("knot"))
+    s := "aé漢b"
+    println(s[1:3])
+    println(len(s))
+}

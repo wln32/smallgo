@@ -200,6 +200,26 @@ $session += Frame ('{"jsonrpc":"2.0","id":87,"method":"textDocument/completion",
 # semantic tokens: 'T' is coloured as a type parameter
 $session += Frame ('{"jsonrpc":"2.0","id":88,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"' + $traitUri + '"}}}')
 
+# ---- standard library: 'import "std/strings"' is compiled into the server, not read from disk
+$stdDir = Join-Path $fixtureDir 'stdlib'
+$stdFile = Join-Path $stdDir 'main.knot'
+$stdUri = 'file:///' + ((Resolve-Path $stdFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $stdFile).Path.Substring(2).Replace('\', '/'))
+$stdText = ([System.IO.File]::ReadAllText($stdFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $stdUri + '","languageId":"knot","version":1,"text":"' + $stdText + '"}}}')
+# completion inside the import path offers the standard library
+$session += Frame ('{"jsonrpc":"2.0","id":90,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":2,"character":8}}}')
+# line 5 (0-based): println(strings.Join(parts, "-")) - completion after "strings."
+$session += Frame ('{"jsonrpc":"2.0","id":91,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":20}}}')
+# hover and definition on Join: the jump has to land in a file that exists
+$session += Frame ('{"jsonrpc":"2.0","id":92,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":93,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22}}}')
+# rename must be refused: the library's source is not a file this program owns
+$session += Frame ('{"jsonrpc":"2.0","id":94,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":95,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22},"newName":"Cat"}}')
+# line 10 (0-based 9): println(s[1:3]) - the 's' of the substring is an ordinary identifier
+$session += Frame ('{"jsonrpc":"2.0","id":96,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":12}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":97,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $stdUri + '"}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -593,6 +613,45 @@ for ($i = 0; $i -lt $traitTokens.Count; $i += 5) {
 }
 Check (@($traitTokenList | Where-Object { $_.Line -eq 4 -and $_.Char -eq 17 -and $_.Type -eq 6 }).Count -eq 1) "semanticTokens colours the use of 'T' as a type parameter"
 Check (@($traitTokenList | Where-Object { $_.Line -eq 4 -and $_.Char -eq 9 -and $_.Type -eq 2 }).Count -eq 1) "semanticTokens colours 'Next' as a method of the trait"
+
+# ------------------------------------------------------------ standard library
+# The stdlib ships inside knot-lsp.exe. A server without those resources reports
+# "no standard library package" on a file that knot.exe compiles, so these assertions are as
+# much about the build as about the answers.
+$stdDiagnostics = @($messages | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' -and $_.params.uri -like '*stdlib/main.knot' })
+Check (@($stdDiagnostics | Where-Object { @($_.params.diagnostics).Count -gt 0 }).Count -eq 0) "stdlib: importing std/strings produces no diagnostics"
+
+$stdImport = @(($messages | Where-Object { $_.id -eq 90 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
+Check ($stdImport -contains 'std/strings') "stdlib: completion inside an import path offers std/strings"
+Check ($stdImport -contains 'std/list') "stdlib: completion inside an import path offers the whole standard library"
+$stdImportItem = @(($messages | Where-Object { $_.id -eq 90 } | Select-Object -First 1).result.items | Where-Object { $_.label -eq 'std/strings' }) | Select-Object -First 1
+Check ($stdImportItem.detail -eq 'standard library') "stdlib: the import completion says it is the standard library"
+
+$stdMembers = @(($messages | Where-Object { $_.id -eq 91 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
+Check ($stdMembers -contains 'Join') "stdlib: completion after 'strings.' offers the package's functions"
+Check ($stdMembers -contains 'Split') "stdlib: completion after 'strings.' offers all of them"
+
+$stdHoverText = ($messages | Where-Object { $_.id -eq 92 } | Select-Object -First 1).result.contents.value
+Check ($stdHoverText -like '*Join : string*') "stdlib: hover on strings.Join says what it is"
+Check ($stdHoverText -like '*standard library (std/strings/strings.knot)*') "stdlib: hover names the package the function comes from"
+
+$stdDefinition = ($messages | Where-Object { $_.id -eq 93 } | Select-Object -First 1).result
+Check ($null -ne $stdDefinition.uri) "stdlib: definition on a standard library function answers a location"
+$stdDefinitionPath = if ($stdDefinition.uri) { ([System.Uri]$stdDefinition.uri).LocalPath } else { '' }
+Check (Test-Path -LiteralPath $stdDefinitionPath) "stdlib: the jump lands in a file that exists ($stdDefinitionPath)"
+Check ($stdDefinitionPath -like '*std\strings\strings.knot') "stdlib: the jump lands in the package's own source"
+Check ($stdDefinition.range.start.line -gt 0) "stdlib: the jump points at the function, not at the top of the file"
+
+$stdPrepare = ($messages | Where-Object { $_.id -eq 94 } | Select-Object -First 1)
+Check ($null -eq $stdPrepare.result) "stdlib: prepareRename refuses a standard library symbol"
+$stdRename = ($messages | Where-Object { $_.id -eq 95 } | Select-Object -First 1)
+Check ($null -ne $stdRename.error) "stdlib: rename of a standard library symbol is an error"
+Check ($stdRename.error.message -like '*standard library*') "stdlib: the rename error says why"
+
+$stdSliceHover = ($messages | Where-Object { $_.id -eq 96 } | Select-Object -First 1).result.contents.value
+Check ($stdSliceHover -like '*s : string*') "stdlib: hover inside a substring expression answers with the receiver's type"
+$stdOutline = @(($messages | Where-Object { $_.id -eq 97 } | Select-Object -First 1).result | ForEach-Object { $_.name })
+Check ($stdOutline -contains 'main') "stdlib: the outline of a file that imports the standard library is intact"
 
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red

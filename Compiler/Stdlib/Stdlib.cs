@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Knot.Stdlib;
 
@@ -35,6 +37,57 @@ public static class Stdlib {
         importPath.StartsWith(Prefix, StringComparison.Ordinal) && importPath.Length > Prefix.Length;
 
     public static bool TryGet(string importPath, out Package package) => ByPath.TryGetValue(importPath, out package!);
+
+    /// <summary>
+    /// Where a standard library source can be read as a real file, for the editor: a jump to a
+    /// definition has to land somewhere the client can open, and an embedded resource is not a
+    /// file. The sources are written once into a cache directory named after a hash of their
+    /// contents, so an upgrade replaces them and nothing stale is left behind. Null when the file
+    /// is not part of the standard library, or when there is nowhere to write.
+    /// </summary>
+    public static string? PathOnDisk(string displayPath) {
+        var written = OnDisk();
+        return written != null && written.TryGetValue(displayPath, out string? path) ? path : null;
+    }
+
+    private static Dictionary<string, string>? _onDisk;
+    private static readonly object OnDiskLock = new();
+
+    private static Dictionary<string, string>? OnDisk() {
+        lock (OnDiskLock) {
+            if (_onDisk != null) return _onDisk;
+            try {
+                string hash = ContentHash();
+                string root = Path.Combine(Path.GetTempPath(), "knot-stdlib", hash);
+                var written = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var utf8 = new UTF8Encoding(false);
+                foreach (var package in All) {
+                    string target = Path.Combine(root,
+                        package.DisplayPath.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    if (!File.Exists(target) || File.ReadAllText(target, utf8) != package.Source) {
+                        File.WriteAllText(target, package.Source, utf8);
+                    }
+                    written[package.DisplayPath] = target;
+                }
+                _onDisk = written;
+                return written;
+            } catch (Exception) {
+                return null;      // no writable temp directory: the editor simply cannot jump in
+            }
+        }
+    }
+
+    /// <summary>A short hash of every package's text: the directory name these files live under.</summary>
+    private static string ContentHash() {
+        using var sha = SHA256.Create();
+        var bytes = new List<byte>();
+        foreach (var package in All) {
+            bytes.AddRange(Encoding.UTF8.GetBytes(package.ImportPath));
+            bytes.AddRange(Encoding.UTF8.GetBytes(package.Source));
+        }
+        return Convert.ToHexString(sha.ComputeHash(bytes.ToArray()), 0, 6).ToLowerInvariant();
+    }
 
     /// <summary>The package names, for the error a wrong import path deserves.</summary>
     public static string Available() => string.Join(", ", All.Select(p => $"\"{p.ImportPath}\""));

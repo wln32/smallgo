@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    The standard library's sources, as resources.
+
+    Both executables need them: the CLI compiles programs that import "std/...", and the language
+    server does the same thing for the editor. Keeping the list here is what stops the two from
+    drifting apart - a knot-lsp.exe without these resources reports "no standard library package"
+    on a file that knot.exe compiles fine.
+  -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)std\*.knot"
+                      LogicalName="Knot.Stdlib.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

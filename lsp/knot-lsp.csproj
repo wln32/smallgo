@@ -22,4 +22,15 @@
     <Compile Include="..\Compiler\**\*.cs" LinkBase="Compiler" />
   </ItemGroup>
 
+  <!--
+    The compiler's resources travel with its sources: the embedded standard library (so an
+    'import "std/..."' in the editor compiles the same way it does in the CLI) and the C++ runtime
+    header. The list itself is shared with knot.csproj through Stdlib.props.
+  -->
+  <Import Project="..\Compiler\Stdlib\Stdlib.props" />
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\Compiler\Backend\knot_rt.hpp" LogicalName="Knot.Backend.knot_rt.hpp" Link="Backend\knot_rt.hpp" />
+  </ItemGroup>
+
 </Project>

@@ -132,6 +132,13 @@ public static class CompletionProvider {
             item["textEdit"] = new JsonObject { ["range"] = range.DeepClone(), ["newText"] = importPath };
             items.Add(item);
         }
+        // the standard library is not a directory of the module: it ships inside the compiler, and
+        // it is offered here for the same reason - this is where a package is named
+        foreach (var package in Knot.Stdlib.Stdlib.Packages) {
+            var item = Item(package.ImportPath, KindModule, "standard library");
+            item["textEdit"] = new JsonObject { ["range"] = range.DeepClone(), ["newText"] = package.ImportPath };
+            items.Add(item);
+        }
         return items.Count > 0;
     }
 

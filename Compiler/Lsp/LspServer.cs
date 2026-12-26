@@ -351,9 +351,18 @@ public sealed class LspServer {
         }
     }
 
+    /// <summary>
+    /// The URI of a file a feature points at. A standard library file has no path of its own - it
+    /// is embedded in this executable - so it is answered with the copy the compiler wrote out for
+    /// the editor (see <see cref="Knot.Stdlib.Stdlib.PathOnDisk"/>); everything else is the file
+    /// the compilation read.
+    /// </summary>
+    private string UriFor(string file) =>
+        LspJson.ToUri(Knot.Stdlib.Stdlib.PathOnDisk(file) ?? AbsolutePath(file));
+
     private void Publish(string path, JsonArray items) {
         _connection.Notify("textDocument/publishDiagnostics", new JsonObject {
-            ["uri"] = LspJson.ToUri(AbsolutePath(path)),
+            ["uri"] = UriFor(path),
             ["diagnostics"] = items,
         });
     }
@@ -525,8 +534,18 @@ public sealed class LspServer {
         }
         // a type parameter is its own kind of thing: 'T : type parameter of Iterator', not 'T : <error>'
         string typeText = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.Type.Display;
+        // where the declaration lives, when that is not the file being read: for a name that came
+        // from another package - or from the standard library, which has no file of its own - this
+        // is the difference between "declared at line 245" and knowing what you are looking at
+        string declaredIn = "";
+        if (symbol.Declaration.File.Length > 0 &&
+            !string.Equals(symbol.Declaration.File, occurrence.Position.File, StringComparison.OrdinalIgnoreCase)) {
+            declaredIn = Knot.Stdlib.Stdlib.IsStdPath(symbol.Declaration.File)
+                ? $", in the standard library ({symbol.Declaration.File})"
+                : $", in {symbol.Declaration.File}";
+        }
         string value = $"```knot\n{symbol.Name} : {typeText}\n```\n" +
-                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}{externNote}";
+                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}{declaredIn}{externNote}";
 
         _connection.Respond(id, new JsonObject {
             ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = value },
@@ -621,7 +640,7 @@ public sealed class LspServer {
                 var target = package.DeclaredAt.Line > 0 ? package.DeclaredAt : SourcePos.None;
                 string file = target.Line > 0 ? target.File : package.FirstFile;
                 _connection.Respond(id, LspJson.Location(
-                    LspJson.ToUri(AbsolutePath(file)),
+                    UriFor(file),
                     Math.Max(0, target.Line - 1),
                     Math.Max(0, target.Column - 1),
                     package.PackageName.Length));
@@ -632,7 +651,7 @@ public sealed class LspServer {
         }
         var declaration = symbol.Declaration;
         _connection.Respond(id, LspJson.Location(
-            LspJson.ToUri(AbsolutePath(declaration.File)),
+            UriFor(declaration.File),
             Math.Max(0, declaration.Line - 1),
             Math.Max(0, declaration.Column - 1),
             symbol.Name.Length));
@@ -648,14 +667,25 @@ public sealed class LspServer {
 
         // context.includeDeclaration tells us whether the declaration belongs in the list
         bool includeDeclaration = LspJson.Bool(LspJson.Obj(parameters, "context"), "includeDeclaration") ?? true;
-        _connection.Respond(id, ReferencesProvider.Locations(symbol, includeDeclaration, file => LspJson.ToUri(AbsolutePath(file))));
+        _connection.Respond(id, ReferencesProvider.Locations(symbol, includeDeclaration, UriFor));
     }
+
+    /// <summary>
+    /// True when a symbol belongs to the standard library. Its source ships inside this executable
+    /// rather than in a file the program owns, so it must not be renamed: the edits would be sent
+    /// to a file the editor is not editing, and the next compiler would not have them anyway.
+    /// </summary>
+    private static bool IsStdlibSymbol(Symbol? symbol) =>
+        symbol != null && Knot.Stdlib.Stdlib.IsStdPath(symbol.Declaration.File);
 
     private void HandlePrepareRename(JsonNode? id, JsonNode? parameters) {
         var (_, pos) = ResolvePosition(parameters);
         var occurrence = _compilation?.Result.OccurrenceAt(pos);
         // null tells the editor that this position cannot be renamed
-        _connection.Respond(id, occurrence?.Symbol == null ? null : ReferencesProvider.PrepareRename(occurrence!));
+        _connection.Respond(id,
+            occurrence?.Symbol == null || IsStdlibSymbol(occurrence.Symbol)
+                ? null
+                : ReferencesProvider.PrepareRename(occurrence!));
     }
 
     private void HandleRename(JsonNode? id, JsonNode? parameters) {
@@ -663,6 +693,11 @@ public sealed class LspServer {
         var symbol = _compilation?.Result.OccurrenceAt(pos)?.Symbol;
         if (symbol == null) {
             _connection.RespondError(id, -32602, "there is no known symbol at this position");
+            return;
+        }
+
+        if (IsStdlibSymbol(symbol)) {
+            _connection.RespondError(id, -32602, "a standard library symbol cannot be renamed");
             return;
         }
 
