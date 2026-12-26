@@ -1,0 +1,70 @@
+// std/strconv: text to numbers and back.
+//
+// Parsing answers (value, false) instead of panicking - text that is not a number is an ordinary
+// thing to meet. Formatting is the other direction of the same question, so what FormatInt writes
+// ParseInt reads back, and what str(f) writes ParseFloat reads back as the same float64.
+
+package main
+
+import "std/strconv"
+
+public func main() {
+    // the two ends of int64 are the interesting cases
+    println(strconv.ParseInt("42"))
+    println(strconv.ParseInt("+42"))
+    println(strconv.ParseInt("-42"))
+    println(strconv.ParseInt("9223372036854775807"))
+    println(strconv.ParseInt("-9223372036854775808"))
+    println(strconv.ParseInt("9223372036854775808"))       // one too far
+    println(strconv.ParseInt("-9223372036854775809"))      // one too far the other way
+    println(strconv.ParseInt("007"))
+    println(strconv.ParseInt(""))                          // nothing is not a number
+    println(strconv.ParseInt("12x"))
+    println(strconv.ParseInt(" 12"))
+    println(strconv.ParseInt("1.5"))
+
+    // int32 is the same parser with a narrower range
+    println(strconv.ParseInt32("2147483647"))
+    println(strconv.ParseInt32("2147483648"))
+    println(strconv.ParseInt32("-2147483648"))
+    println(strconv.ParseInt32("-2147483649"))
+
+    // a bool is spelled out, not guessed
+    println(strconv.ParseBool("true"), strconv.ParseBool("false"))
+    println(strconv.ParseBool("TRUE"), strconv.ParseBool("1"))
+
+    // floats: the shape is checked here, the rounding is IEEE
+    println(strconv.ParseFloat("1.5"))
+    println(strconv.ParseFloat("-0.25"))
+    println(strconv.ParseFloat("1e3"))
+    println(strconv.ParseFloat("2.5E-2"))
+    println(strconv.ParseFloat("1."))
+    println(strconv.ParseFloat(".5"))
+    println(strconv.ParseFloat("."))
+    println(strconv.ParseFloat("1e"))
+    println(strconv.ParseFloat("0x10"))
+    println(strconv.ParseFloat("abc"))
+    println(strconv.ParseFloat(" 1.5"))
+
+    // and back again: what str writes, ParseFloat reads as the same value
+    values := List[float64]{0.0, 1.5, -0.125, 3.141592653589793, 1e21, 1.0 / 3.0}
+    for _, f := range values {
+        s := str(f)
+        back, ok := strconv.ParseFloat(s)
+        println(s, ok, back == f)
+    }
+
+    // formatting integers
+    println(strconv.FormatInt(-42), strconv.FormatInt(0))
+    println(strconv.Hex(255), strconv.Hex(0), strconv.Hex(-255))
+    println(strconv.Binary(10), strconv.Octal(64))
+    println(strconv.FormatIntBase(35, 36), strconv.FormatIntBase(-35, 36))
+    println(strconv.FormatIntBase(5, 1) + "|")            // a base outside 2..36 is nothing
+    println(strconv.Hex(-9223372036854775807))
+
+    // Quote writes a literal that reads back as the same text
+    println(strconv.Quote("plain"))
+    println(strconv.Quote("a\"b\\c"))
+    println(strconv.Quote("one\ttwo\nthree"))
+    println(strconv.Quote("é漢"))
+}

@@ -177,6 +177,12 @@ public static class ModuleLoader {
         string where = Location(graph, file, decl);
         string importPath = decl.Path.TrimEnd('/');
 
+        // 'std/...' is the standard library: it ships inside the compiler, so the module path rule
+        // below does not apply and nothing is read from disk.
+        if (Stdlib.Stdlib.IsStdPath(importPath)) {
+            return LoadStdPackage(importPath, where, graph, cache, stack, diagnostics, result, parseCache);
+        }
+
         string? relative;
         if (importPath == module.Path) {
             relative = ".";
@@ -218,8 +224,63 @@ public static class ModuleLoader {
         return LoadPackage(depDir, null, isEntry: false, module, graph, cache, stack, diagnostics, overrides, result, parseCache);
     }
 
-    private static string? ReadSource(string fullPath, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {
-        if (overrides != null && overrides.TryGetValue(fullPath, out var text)) return text;
+    /// <summary>
+    /// Loads one standard library package. Its source is already in memory (it is embedded in the
+    /// compiler), so this is the disk path of <see cref="LoadPackage"/> with the reading replaced
+    /// by a lookup: the import path doubles as the package's directory, which is also the key the
+    /// cache and the import-cycle check use.
+    /// </summary>
+    private static PackageUnit? LoadStdPackage(string importPath, string where, PackageGraph graph,
+        Dictionary<string, PackageUnit> cache, List<string> stack, DiagnosticBag diagnostics,
+        LoadResult result, ParseCache? parseCache) {
+        if (cache.TryGetValue(importPath, out var known)) {
+            if (stack.Contains(known.ImportPath)) {
+                int from = stack.IndexOf(known.ImportPath);
+                string cycle = string.Join(" -> ", stack.Skip(from).Append(known.ImportPath));
+                result.Errors.Add((where, $"import cycle: {cycle}"));
+                return null;
+            }
+            return known;
+        }
+        if (!Stdlib.Stdlib.TryGet(importPath, out var package)) {
+            result.Errors.Add((where,
+                $"no standard library package \"{importPath}\" (there is {Stdlib.Stdlib.Available()})"));
+            return null;
+        }
+
+        var unit = new PackageUnit(importPath, importPath);
+        cache[importPath] = unit;                // visible to nested loads: cycles show up here
+        stack.Add(unit.ImportPath);
+        string sourceFile = package.DisplayPath;
+        graph.DisplayPaths[sourceFile] = sourceFile;
+        unit.SourcePaths.Add(sourceFile);
+
+        var parsedHere = new List<ParsedFile>();
+        var parsed = parseCache != null
+            ? parseCache.Parse(sourceFile, package.Source, diagnostics)
+            : Parser.Parse(sourceFile, package.Source, diagnostics);
+        if (parsed != null) {
+            parsedHere.Add(parsed);
+            if (parsed.PackageName != null) unit.Name = parsed.PackageName;
+            foreach (var import in parsed.Imports) unit.ImportDecls.Add((sourceFile, import));
+        }
+        unit.Name ??= unit.DefaultName;
+
+        foreach (var (fromFile, decl) in unit.ImportDecls) {
+            var target = ResolveImport(unit, fromFile, decl, graph.Module, graph, cache, stack, diagnostics,
+                overrides: null, result, parseCache);
+            if (target == null) continue;
+            string binding = decl.Alias ?? target.Name ?? target.DefaultName;
+            unit.Imports.Add(new ResolvedImport(decl, fromFile, target, binding));
+        }
+
+        stack.RemoveAt(stack.Count - 1);
+        foreach (var file in parsedHere) result.Parsed.Add(file);
+        graph.Order.Add(unit);
+        return unit;
+    }
+
+    private static string? ReadSource(string fullPath, IReadOnlyDictionary<string, string>? overrides, LoadResult result) {        if (overrides != null && overrides.TryGetValue(fullPath, out var text)) return text;
         try {
             return File.ReadAllText(fullPath);
         } catch (Exception ex) {

@@ -1,0 +1,45 @@
+(42, true)
+(42, true)
+(-42, true)
+(9223372036854775807, true)
+(-9223372036854775808, true)
+(0, false)
+(0, false)
+(7, true)
+(0, false)
+(0, false)
+(0, false)
+(0, false)
+(2147483647, true)
+(0, false)
+(-2147483648, true)
+(0, false)
+(true, true) (false, true)
+(false, false) (false, false)
+(1.5, true)
+(-0.25, true)
+(1000, true)
+(0.025, true)
+(1, true)
+(0.5, true)
+(0, false)
+(0, false)
+(0, false)
+(0, false)
+(0, false)
+0 true true
+1.5 true true
+-0.125 true true
+3.141592653589793 true true
+1E+21 true true
+0.3333333333333333 true true
+-42 0
+ff 0 -ff
+1010 100
+z -z
+|
+-7fffffffffffffff
+"plain"
+"a\"b\\c"
+"one\ttwo\nthree"
+"é漢"

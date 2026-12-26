@@ -1,0 +1,1 @@
+function 'isSpaceByte' is private to package 'strings' (declared in std/strings/strings.knot)

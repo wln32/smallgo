@@ -23,4 +23,13 @@
     <EmbeddedResource Include="Compiler\Backend\knot_rt.hpp" LogicalName="Knot.Backend.knot_rt.hpp" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!--
+      The standard library: 'import "std/strings"' and friends. It is Knot source - compiled like
+      any other package, so the interpreter and the C++ backend run the same code - and it is
+      embedded so that a compiler needs nothing installed beside it.
+    -->
+    <EmbeddedResource Include="Compiler\Stdlib\std\*.knot" LogicalName="Knot.Stdlib.%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

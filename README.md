@@ -1225,6 +1225,76 @@ public func main() {
 
 ---
 
+## 标准库（std/...）
+
+标准库**用 Knot 自己写**，随编译器一起发布：`Compiler/Stdlib/std/<名字>.knot` 是真实文件（可读、
+可 diff），同时以 `EmbeddedResource` 打进 `knot.exe`，所以装好的编译器旁边不需要任何东西。
+
+```go
+import "std/strings"       // 'std/' 是保留前缀，不走 knot.mod 的模块路径规则
+import "std/strconv"
+import "std/list"
+import "std/map"
+
+strings.Join(parts, ", ")                      // 包名 = 文件名
+list.SortInts(List[int64]{3, 1, 2})            // 泛型函数的类型实参要写全（v1 规则）
+```
+
+**为什么用 Knot 写**：解释器和 C++ 后端编译的是**同一份源码**，所以标准库里不可能出现"两个后端
+不一致"这种 bug。只有语言本身表达不了的那几步（`parseFloat` 的最后一次转换）才落到原语上，而那几步由
+差分测试盯着。
+
+**约定**：
+
+- **字符串是 UTF-8 字节序列**：`len` 数字节，`range` 的索引是字节偏移，`s[i]` 是第 i 个**字节**
+  （0..255，所以它是 `int64`，不是文本），`s[from:to]` 是字节区间上的**子串**。
+- **可失败的就返回 `(值, bool)`**：文本不是数字、下标越界之类的都是普通情况，不 panic。
+- **不修改参数**：`List` / `Map` 是引用语义，所以 `std/list`、`std/map` 里每个产出容器的函数都返回新的。
+
+### 字符串下标与切片（语言层）
+
+```go
+s := "aé漢b"          // 1 + 2 + 3 + 1 = 7 字节，4 个字符
+len(s)                // 7
+s[1]                  // 195 —— 第 1 个字节（'é' 的首字节）
+s[1:3]                // "é" —— 字节区间 [1, 3) 上的子串
+s[:1] s[6:] s[:]      // 省略的一端是 0 / len(s)
+for i, ch := range s { s[i:i+len(ch)] == ch }    // 每个字符
+```
+
+`s[from:to]` 的两端必须落在**字符之间**：切到半个字符的请求是运行错误（`slice bounds are not on a
+character boundary: offset 2 of a 7-byte string`），两个后端逐字一致。`s[i]` 取的是字节，所以任意
+偏移都合法（越界才会报 `index out of range [i] with length n`）。
+
+### `std/strings`
+
+字节偏移的一套文本函数：`Len` `RuneCount` `Chars` `At` `ByteAt` `IsBoundary` `Sub` `SubFrom`
+`SubTo` `Contains` `Index` `LastIndex` `Count` `HasPrefix` `HasSuffix` `Split` `Fields` `Join`
+`Repeat` `Replace` `TrimSpace` `Trim` `TrimPrefix` `TrimSuffix` `ToUpper` `ToLower` `EqualFold`
+`Reverse` `PadLeft` `PadRight` `IsDigit` `IsLetter` `IsUpper` `IsLower` `IsSpace` `Compare`。
+
+`At` / `Sub` 这类会失败的都答 `(值, bool)`；`ToUpper` / `ToLower` / `IsXxx` 只认 ASCII，非 ASCII 原样
+保留（"大写的 é"不是 UTF-8 层面的事）。
+
+### `std/strconv`
+
+`ParseInt` `ParseInt32` `ParseBool` `ParseFloat` 全部 `(值, bool)`；`FormatInt` `FormatIntBase`
+`Binary` `Octal` `Hex` `Quote`。`ParseFloat` 的形状检查在 Knot 里（所以 `"1e"`、`"0x10"`、`" 1"`
+都是 false），最后一次"文本 → 最近 float64"用原语（C++ `strtod` / .NET `double.Parse`，两边都是
+正确舍入，因此值相同）：`str(f)` 写出来的，`ParseFloat` 读回来是同一个 `float64`。
+
+### `std/list` 与 `std/map`
+
+`std/list`：`Contains` `IndexOf` `FindIndex` `Any` `All` `Count` `Copy` `Map` `Filter` `Fold`
+`Concat` `Slice` `Reverse` `Repeat` `Range` `Insert` `RemoveAt` `SortBy` `SortInts` `SortStrings`
+`Unique` `Chunk` `Flatten` `Zip` `Sum` `Average` `Min` `Max`（排序是稳定的插入排序，`Slice` 越界 panic）。
+
+`std/map`：`Get`（带默认值，能区分"没有这个键"和"值是零值"）`Copy` `Merge` `Entries`
+`FromEntries` `Filter` `Count` `Keys` `Values`。基础的读、写、`has`、`delete`、`keys`、`values`、
+`len` 仍然是语言内建。
+
+---
+
 ## comptime：内嵌 Lisp 引擎
 
 ### 两种语法形式

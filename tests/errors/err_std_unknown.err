@@ -1,0 +1,1 @@
+no standard library package "std/nope" (there is "std/list", "std/map", "std/strconv", "std/strings")

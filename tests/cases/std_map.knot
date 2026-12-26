@@ -1,0 +1,55 @@
+// std/map: working with Map[K, V].
+//
+// The builtins already cover reading (a missing key gives the zero value), writing, has, delete,
+// keys, values and len. This package is the rest: reading with a fallback, and building a new map
+// out of an old one. Nothing here changes the map it is given.
+
+package main
+
+import "std/map"
+
+public func main() {
+    scores := Map[string, int64]{"ann": 3, "bob": 7, "cy": 5}
+
+    // reading with a fallback: unlike m[key], this tells "no entry" from "zero"
+    println(map.Get[string, int64](scores, "bob", -1))
+    println(map.Get[string, int64](scores, "zed", -1))
+    println(map.Get[string, int64](Map[string, int64]{"ann": 0}, "ann", -1))
+    println(map.Get[string, int64](Map[string, int64]{"ann": 0}, "zed", -1))
+
+    // entries, in key order
+    println(map.Entries[string, int64](scores))
+    println(map.Keys[string, int64](scores), map.Values[string, int64](scores))
+
+    // building new maps
+    println(map.Copy[string, int64](scores))
+    println(map.Merge[string, int64](scores, Map[string, int64]{"bob": 70, "dee": 1}))
+    println(map.Filter[string, int64](scores, func(k string, v int64) bool { return v > 3 }))
+    println(map.FromEntries[string, int64](map.Entries[string, int64](scores)))
+    println(map.Count[string, int64](scores, func(k string, v int64) bool { return v >= 5 }))
+
+    // a repeated key keeps the value that comes last
+    println(map.FromEntries[string, int64](List[Tuple[string, int64]]{
+        Tuple[string, int64]{"a", 1},
+        Tuple[string, int64]{"b", 2},
+        Tuple[string, int64]{"a", 3},
+    }))
+
+    // the map it was given is still the map it was
+    println(scores)
+    println(len(scores))
+
+    // int keys and bool keys work the same way
+    counts := Map[int64, int64]{1: 10, 2: 20}
+    println(map.Get[int64, int64](counts, 2, 0), map.Entries[int64, int64](counts))
+    println(map.Merge[int64, int64](counts, Map[int64, int64]{2: 99, 3: 30}))
+
+    flags := Map[bool, string]{true: "yes", false: "no"}
+    println(map.Entries[bool, string](flags))
+    println(map.Get[bool, string](flags, true, "?"))
+
+    // an empty map is still a map
+    empty := Map[string, int64]{}
+    println(map.Entries[string, int64](empty), len(map.Copy[string, int64](empty)))
+    println(map.Get[string, int64](empty, "nothing", 42))
+}

@@ -1,0 +1,7 @@
+package main
+
+import "std/strings"
+
+public func main() {
+    println(strings.isSpaceByte(32))
+}

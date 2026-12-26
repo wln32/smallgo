@@ -1,0 +1,475 @@
+// std/strings - text, as a sequence of UTF-8 bytes.
+//
+// Every offset in this package is a *byte* offset: the one len() counts, the one a range loop
+// hands out, the one s[i] and s[from:to] take. A character (code point) is a string of its own -
+// Knot has no rune type - so the functions that work per character say so in their name or in
+// their comment.
+//
+// Nothing here can fail silently: what can go wrong returns (value, false).
+
+package strings
+
+const lowerAscii = "abcdefghijklmnopqrstuvwxyz"
+const upperAscii = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// ------------------------------------------------------------ length and characters
+
+/// Len: the byte length of s, the same as len(s).
+public func Len(s string) int64 {
+    return len(s)
+}
+
+/// RuneCount: how many characters (UTF-8 code points) s holds.
+public func RuneCount(s string) int64 {
+    var n int64 = 0
+    for range s {
+        n++
+    }
+    return n
+}
+
+/// Chars: s split into one string per character.
+public func Chars(s string) List[string] {
+    var out List[string] = List[string]{}
+    for _, ch := range s {
+        out = append(out, ch)
+    }
+    return out
+}
+
+/// At: the i-th character of s, counting characters from 0. False when there is no such one.
+public func At(s string, i int64) (string, bool) {
+    if i < 0 {
+        return "", false
+    }
+    var n int64 = 0
+    for _, ch := range s {
+        if n == i {
+            return ch, true
+        }
+        n++
+    }
+    return "", false
+}
+
+/// ByteAt: the byte at offset i, as a number from 0 to 255. s[i] is the same thing, panicking
+/// instead of answering false.
+public func ByteAt(s string, i int64) (int64, bool) {
+    if i < 0 || i >= len(s) {
+        return 0, false
+    }
+    return s[i], true
+}
+
+/// IsBoundary: true when offset falls between two characters - when both s[:offset] and
+/// s[offset:] are text. Every offset a range loop hands out is a boundary.
+public func IsBoundary(s string, offset int64) bool {
+    if offset == 0 || offset == len(s) {
+        return true
+    }
+    if offset < 0 || offset > len(s) {
+        return false
+    }
+    for i, _ := range s {
+        if i == offset {
+            return true
+        }
+    }
+    return false
+}
+
+/// Sub: the substring between two byte offsets. False unless 0 <= from <= to <= len(s) and both
+/// ends sit between two characters.
+public func Sub(s string, from int64, to int64) (string, bool) {
+    if from < 0 || to > len(s) || from > to {
+        return "", false
+    }
+    if !IsBoundary(s, from) || !IsBoundary(s, to) {
+        return "", false
+    }
+    return s[from:to], true
+}
+
+/// SubFrom: s from a byte offset to the end.
+public func SubFrom(s string, from int64) (string, bool) {
+    return Sub(s, from, len(s))
+}
+
+/// SubTo: s from the start up to a byte offset.
+public func SubTo(s string, to int64) (string, bool) {
+    return Sub(s, 0, to)
+}
+
+// -------------------------------------------------------------------- searching
+
+// The byte at 'at' starts 'sub': a compare that never slices, so it can never land inside a
+// character.
+func bytesAt(s string, at int64, sub string) bool {
+    if at < 0 || at + len(sub) > len(s) {
+        return false
+    }
+    for j := 0; j < len(sub); j++ {
+        if s[at + j] != sub[j] {
+            return false
+        }
+    }
+    return true
+}
+
+/// Contains: true when sub appears in s. Contains(s, "") is true.
+public func Contains(s string, sub string) bool {
+    return Index(s, sub) >= 0
+}
+
+/// Index: the byte offset of the first sub in s, or -1. Index(s, "") is 0.
+public func Index(s string, sub string) int64 {
+    if len(sub) == 0 {
+        return 0
+    }
+    i := int64(0)
+    for i + len(sub) <= len(s) {
+        if bytesAt(s, i, sub) {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+/// LastIndex: the byte offset of the last sub in s, or -1.
+public func LastIndex(s string, sub string) int64 {
+    if len(sub) == 0 {
+        return len(s)
+    }
+    i := len(s) - len(sub)
+    for i >= 0 {
+        if bytesAt(s, i, sub) {
+            return i
+        }
+        i--
+    }
+    return -1
+}
+
+/// Count: how many times sub appears in s, left to right and without overlapping.
+public func Count(s string, sub string) int64 {
+    if len(sub) == 0 {
+        return RuneCount(s) + 1
+    }
+    var n int64 = 0
+    i := int64(0)
+    for i + len(sub) <= len(s) {
+        if bytesAt(s, i, sub) {
+            n++
+            i += len(sub)
+        } else {
+            i++
+        }
+    }
+    return n
+}
+
+/// HasPrefix: true when s starts with prefix.
+public func HasPrefix(s string, prefix string) bool {
+    return len(prefix) <= len(s) && bytesAt(s, 0, prefix)
+}
+
+/// HasSuffix: true when s ends with suffix.
+public func HasSuffix(s string, suffix string) bool {
+    if len(suffix) > len(s) {
+        return false
+    }
+    at := len(s) - len(suffix)
+    if !IsBoundary(s, at) {
+        return false
+    }
+    return bytesAt(s, at, suffix)
+}
+
+// ---------------------------------------------------------------- splitting
+
+/// Split: s cut at every sep. With an empty sep it splits into characters.
+public func Split(s string, sep string) List[string] {
+    var out List[string] = List[string]{}
+    if len(sep) == 0 {
+        for _, ch := range s {
+            out = append(out, ch)
+        }
+        if len(out) == 0 {
+            out = append(out, "")
+        }
+        return out
+    }
+    from := int64(0)
+    i := int64(0)
+    for i + len(sep) <= len(s) {
+        if bytesAt(s, i, sep) {
+            out = append(out, s[from:i])
+            i += len(sep)
+            from = i
+        } else {
+            i++
+        }
+    }
+    out = append(out, s[from:])
+    return out
+}
+
+// ASCII whitespace, as bytes: a space, a tab, a newline, a return, a vertical tab, a form feed.
+// None of them can appear inside a multi-byte character, so scanning them by byte is safe.
+func isSpaceByte(b int64) bool {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+/// Fields: the runs of text between whitespace, with no empty entries.
+public func Fields(s string) List[string] {
+    var out List[string] = List[string]{}
+    i := int64(0)
+    for i < len(s) {
+        for i < len(s) && isSpaceByte(s[i]) {
+            i++
+        }
+        if i >= len(s) {
+            break
+        }
+        from := i
+        for i < len(s) && !isSpaceByte(s[i]) {
+            i++
+        }
+        out = append(out, s[from:i])
+    }
+    return out
+}
+
+/// Join: the parts with sep between them.
+public func Join(parts List[string], sep string) string {
+    var out string = ""
+    for i, part := range parts {
+        if i > 0 {
+            out = out + sep
+        }
+        out = out + part
+    }
+    return out
+}
+
+/// Repeat: s repeated n times (n <= 0 gives "").
+public func Repeat(s string, n int64) string {
+    var out string = ""
+    for i := 0; i < n; i++ {
+        out = out + s
+    }
+    return out
+}
+
+/// Replace: s with every occurrence of old replaced by replacement. An empty old leaves s alone.
+public func Replace(s string, old string, replacement string) string {
+    if len(old) == 0 || len(old) > len(s) {
+        return s
+    }
+    var out string = ""
+    from := int64(0)
+    i := int64(0)
+    for i + len(old) <= len(s) {
+        if bytesAt(s, i, old) {
+            out = out + s[from:i] + replacement
+            i += len(old)
+            from = i
+        } else {
+            i++
+        }
+    }
+    return out + s[from:]
+}
+
+// -------------------------------------------------------------------- trimming
+
+/// TrimSpace: s without whitespace at either end.
+public func TrimSpace(s string) string {
+    from := int64(0)
+    to := len(s)
+    for from < to && isSpaceByte(s[from]) {
+        from++
+    }
+    for to > from && isSpaceByte(s[to - 1]) {
+        to--
+    }
+    return s[from:to]
+}
+
+/// TrimPrefix: s without prefix at the front, if it has it.
+public func TrimPrefix(s string, prefix string) string {
+    if HasPrefix(s, prefix) {
+        return s[len(prefix):]
+    }
+    return s
+}
+
+/// TrimSuffix: s without suffix at the end, if it has it.
+public func TrimSuffix(s string, suffix string) string {
+    if HasSuffix(s, suffix) {
+        return s[:len(s) - len(suffix)]
+    }
+    return s
+}
+
+// The byte width a UTF-8 character starting with b takes: 1 for ASCII, 2/3/4 by the leading byte,
+// and 1 for a byte that starts nothing valid (so a walk always ends).
+func leadWidth(b int64) int64 {
+    if b < 128 {
+        return 1
+    }
+    if b >= 240 && b < 248 {
+        return 4
+    }
+    if b >= 224 && b < 240 {
+        return 3
+    }
+    if b >= 192 && b < 224 {
+        return 2
+    }
+    return 1
+}
+
+// Where the character that ends at 'to' begins.
+func charStartBefore(s string, to int64) int64 {
+    i := to - 1
+    for i > 0 && s[i] >= 128 && s[i] < 192 {
+        i--
+    }
+    return i
+}
+
+/// Trim: s without any character of cut at either end.
+public func Trim(s string, cut string) string {
+    from := int64(0)
+    to := len(s)
+    for from < to {
+        width := leadWidth(s[from])
+        if from + width > to || Index(cut, s[from:from + width]) < 0 {
+            break
+        }
+        from += width
+    }
+    for to > from {
+        start := charStartBefore(s, to)
+        if start < from || Index(cut, s[start:to]) < 0 {
+            break
+        }
+        to = start
+    }
+    return s[from:to]
+}
+
+// ---------------------------------------------------------------------- case
+
+/// ToUpper: s with the ASCII letters 'a'..'z' uppercased. Text outside ASCII is left alone.
+public func ToUpper(s string) string {
+    var out string = ""
+    for i, ch := range s {
+        if len(ch) == 1 && s[i] >= 97 && s[i] <= 122 {
+            out = out + upperAscii[s[i] - 97:s[i] - 96]
+        } else {
+            out = out + ch
+        }
+    }
+    return out
+}
+
+/// ToLower: s with the ASCII letters 'A'..'Z' lowercased. Text outside ASCII is left alone.
+public func ToLower(s string) string {
+    var out string = ""
+    for i, ch := range s {
+        if len(ch) == 1 && s[i] >= 65 && s[i] <= 90 {
+            out = out + lowerAscii[s[i] - 65:s[i] - 64]
+        } else {
+            out = out + ch
+        }
+    }
+    return out
+}
+
+/// EqualFold: true when a and b are the same text up to ASCII case.
+public func EqualFold(a string, b string) bool {
+    return ToLower(a) == ToLower(b)
+}
+
+/// Reverse: s with its characters in the other order.
+public func Reverse(s string) string {
+    chars := Chars(s)
+    var out string = ""
+    i := len(chars) - 1
+    for i >= 0 {
+        out = out + chars[i]
+        i--
+    }
+    return out
+}
+
+/// PadLeft: s pushed right to 'width' characters with pad in front of it.
+public func PadLeft(s string, width int64, pad string) string {
+    missing := width - RuneCount(s)
+    if missing <= 0 || len(pad) == 0 {
+        return s
+    }
+    var out string = ""
+    for i := 0; i < missing; i++ {
+        out = out + pad
+    }
+    return out + s
+}
+
+/// PadRight: s filled up to 'width' characters with pad behind it.
+public func PadRight(s string, width int64, pad string) string {
+    missing := width - RuneCount(s)
+    if missing <= 0 || len(pad) == 0 {
+        return s
+    }
+    var out string = s
+    for i := 0; i < missing; i++ {
+        out = out + pad
+    }
+    return out
+}
+
+// -------------------------------------------------------------- one character
+
+/// IsDigit: true when c is exactly one ASCII digit.
+public func IsDigit(c string) bool {
+    return len(c) == 1 && c[0] >= 48 && c[0] <= 57
+}
+
+/// IsLetter: true when c is exactly one ASCII letter.
+public func IsLetter(c string) bool {
+    if len(c) != 1 {
+        return false
+    }
+    b := c[0]
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+/// IsUpper: true when c is exactly one uppercase ASCII letter.
+public func IsUpper(c string) bool {
+    return len(c) == 1 && c[0] >= 65 && c[0] <= 90
+}
+
+/// IsLower: true when c is exactly one lowercase ASCII letter.
+public func IsLower(c string) bool {
+    return len(c) == 1 && c[0] >= 97 && c[0] <= 122
+}
+
+/// IsSpace: true when c is exactly one whitespace character.
+public func IsSpace(c string) bool {
+    return len(c) == 1 && isSpaceByte(c[0])
+}
+
+/// Compare: -1, 0 or 1 as a sorts before, with, or after b (by byte, i.e. by code point).
+public func Compare(a string, b string) int64 {
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}

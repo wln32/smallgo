@@ -1,0 +1,7 @@
+package main
+
+import "std/nope"
+
+public func main() {
+    println(1)
+}

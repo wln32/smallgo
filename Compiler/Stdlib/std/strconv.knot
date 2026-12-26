@@ -1,0 +1,230 @@
+// std/strconv - text to numbers and back.
+//
+// Parsing and formatting are the two directions of the same question, so they live together and
+// agree: what FormatInt writes, ParseInt reads, and what str(f) writes, ParseFloat reads.
+//
+// Every parse answers (value, false) instead of panicking: text that is not a number is an
+// ordinary thing to meet. The one native step is the final conversion in ParseFloat - the digits
+// are checked here, in Knot, and the answer is the nearest float64 to them, exactly as strtod and
+// double.Parse give it.
+
+package strconv
+
+// ------------------------------------------------------------------- parsing
+
+// The digits of a decimal number, without sign, '.', or exponent. True when there is at least
+// one and nothing else.
+func onlyDigits(s string, from int64, to int64) bool {
+    if from >= to {
+        return false
+    }
+    for i := from; i < to; i++ {
+        b := s[i]
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    return true
+}
+
+// The text of an integer: an optional sign and then one or more digits.
+func looksLikeInt(s string) bool {
+    if len(s) == 0 {
+        return false
+    }
+    from := int64(0)
+    if s[0] == 43 || s[0] == 45 {
+        from = 1
+    }
+    return onlyDigits(s, from, len(s))
+}
+
+/// ParseInt: the int64 the text spells. False when the text is not a decimal integer, or when the
+/// value does not fit in an int64 (9223372036854775807 is the largest, -9223372036854775808 the
+/// smallest).
+public func ParseInt(s string) (int64, bool) {
+    if !looksLikeInt(s) {
+        return 0, false
+    }
+    negative := s[0] == 45
+    from := int64(0)
+    if s[0] == 43 || s[0] == 45 {
+        from = 1
+    }
+    // Accumulate in the negative direction: that way the most negative int64 is reachable and
+    // there is one boundary to check instead of two. (The literals stay inside int64: the smallest
+    // one cannot be written down, so the check is written as -(max - digit) - 1.)
+    var value int64 = 0
+    for i := from; i < len(s); i++ {
+        digit := s[i] - 48
+        if value < -922337203685477580 {
+            return 0, false
+        }
+        value = value * 10
+        if value < -(9223372036854775807 - digit) - 1 {
+            return 0, false
+        }
+        value = value - digit
+    }
+    if negative {
+        return value, true
+    }
+    if value < -9223372036854775807 {
+        return 0, false
+    }
+    return -value, true
+}
+
+/// ParseInt32: the int32 the text spells, and false when it does not fit one.
+public func ParseInt32(s string) (int32, bool) {
+    value, ok := ParseInt(s)
+    if !ok {
+        return int32(0), false
+    }
+    if value < -2147483648 || value > 2147483647 {
+        return int32(0), false
+    }
+    return int32(value), true
+}
+
+/// ParseBool: "true" or "false" (and nothing else, not "TRUE" and not "1").
+public func ParseBool(s string) (bool, bool) {
+    if s == "true" {
+        return true, true
+    }
+    if s == "false" {
+        return false, true
+    }
+    return false, false
+}
+
+// The shape of a decimal float: an optional sign, digits with an optional '.', then an optional
+// exponent. Left as written (no spaces, no hex, no "inf", no ".")
+func looksLikeFloat(s string) bool {
+    if len(s) == 0 {
+        return false
+    }
+    i := int64(0)
+    if s[0] == 43 || s[0] == 45 {
+        i = 1
+    }
+    mantissaFrom := i
+    for i < len(s) && s[i] >= 48 && s[i] <= 57 {
+        i++
+    }
+    digits := i > mantissaFrom
+    if i < len(s) && s[i] == 46 {
+        i++
+        fractionFrom := i
+        for i < len(s) && s[i] >= 48 && s[i] <= 57 {
+            i++
+        }
+        digits = digits || i > fractionFrom
+    }
+    if !digits {
+        return false
+    }
+    if i < len(s) && (s[i] == 101 || s[i] == 69) {
+        i++
+        if i < len(s) && (s[i] == 43 || s[i] == 45) {
+            i++
+        }
+        if !onlyDigits(s, i, len(s)) {
+            return false
+        }
+        i = len(s)
+    }
+    return i == len(s)
+}
+
+/// ParseFloat: the float64 the text spells, and false when the text is not a decimal number.
+/// The answer is the float64 nearest the number the text names, so what str(f) wrote reads back
+/// as the same value.
+public func ParseFloat(s string) (float64, bool) {
+    if !looksLikeFloat(s) {
+        return 0.0, false
+    }
+    return parseFloat(s), true
+}
+
+// ---------------------------------------------------------------- formatting
+
+const digitChars = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// FormatInt: the text of an int64 (the same as str(n)).
+public func FormatInt(n int64) string {
+    return str(n)
+}
+
+/// FormatIntBase: n written in base 2..36, with a minus sign in front of a negative number.
+public func FormatIntBase(n int64, base int64) string {
+    if base < 2 || base > 36 {
+        return ""
+    }
+    if n == 0 {
+        return "0"
+    }
+    negative := n < 0
+    // count in the negative direction, so that the most negative int64 does not overflow
+    value := n
+    if !negative {
+        value = -value
+    }
+    var digits string = ""
+    for value < 0 {
+        digit := -(value % base)
+        digits = digitChars[digit:digit + 1] + digits
+        value = value / base
+    }
+    if negative {
+        return "-" + digits
+    }
+    return digits
+}
+
+/// Binary: n in base 2.
+public func Binary(n int64) string {
+    return FormatIntBase(n, 2)
+}
+
+/// Octal: n in base 8.
+public func Octal(n int64) string {
+    return FormatIntBase(n, 8)
+}
+
+/// Hex: n in base 16, lowercase and without a "0x".
+public func Hex(n int64) string {
+    return FormatIntBase(n, 16)
+}
+
+/// Quote: s as a double-quoted Knot string literal that reads back as the same text.
+public func Quote(s string) string {
+    var out string = "\""
+    for i, ch := range s {
+        b := s[i]
+        if b == 34 {
+            out = out + "\\\""
+        } else if b == 92 {
+            out = out + "\\\\"
+        } else if b == 10 {
+            out = out + "\\n"
+        } else if b == 9 {
+            out = out + "\\t"
+        } else if b == 13 {
+            out = out + "\\r"
+        } else if b < 32 {
+            out = out + "\\x" + Pad2(Hex(b))
+        } else {
+            out = out + ch
+        }
+    }
+    return out + "\""
+}
+
+// "7" -> "07": the two hex digits a \x escape needs.
+func Pad2(s string) string {
+    if len(s) == 1 {
+        return "0" + s
+    }
+    return s
+}

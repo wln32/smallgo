@@ -1,0 +1,35 @@
+7 4
+[a, é, 漢, b]
+(漢, true)
+(, false)
+(, false)
+(195, true) (0, false)
+(é, true)
+(, false)
+(, false)
+(a, true) (b, true)
+false true
+1 3
+true false
+2 7
+true true
+false
+[a, b, , c]
+[a, é, 漢]
+[one, two, three]
+x-y-z
+ababab 
+a+b+c
+ba
+padded|
+hello lang
+file no
+HéLLO WöRLD hÉllo
+true -1 0
+b漢éa
+007 | ab..
+00é
+true false
+true false
+true false
+true false

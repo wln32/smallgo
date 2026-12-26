@@ -1,0 +1,91 @@
+// std/map - working with Map[K, V].
+//
+// The language already has the basics as builtins: m[k] reads (a missing key gives the zero
+// value), m[k] = v writes, has(m, k), delete(m, k), keys(m), values(m) and len(m) are all there.
+// What is here is the rest: reading with a fallback, and building a new map out of an old one.
+//
+// A map has reference semantics, so nothing here changes one: every function returns a new map.
+// Type arguments are always written out.
+
+package map
+
+/// Get: the value under key, or fallback when the map has no such key. Unlike m[key] this can
+/// tell "no entry" from "an entry holding the zero value".
+public func Get[K, V](m Map[K, V], key K, fallback V) V {
+    if has(m, key) {
+        return m[key]
+    }
+    return fallback
+}
+
+/// Copy: a new map with the same entries.
+public func Copy[K, V](m Map[K, V]) Map[K, V] {
+    var out Map[K, V] = Map[K, V]{}
+    for k, v := range m {
+        out[k] = v
+    }
+    return out
+}
+
+/// Merge: a new map with a's entries, then b's on top of them (b wins where they collide).
+public func Merge[K, V](a Map[K, V], b Map[K, V]) Map[K, V] {
+    var out Map[K, V] = Map[K, V]{}
+    for k, v := range a {
+        out[k] = v
+    }
+    for k, v := range b {
+        out[k] = v
+    }
+    return out
+}
+
+/// Entries: the pairs of the map, ordered by key (the order a range loop uses).
+public func Entries[K, V](m Map[K, V]) List[Tuple[K, V]] {
+    var out List[Tuple[K, V]] = List[Tuple[K, V]]{}
+    for k, v := range m {
+        out = append(out, Tuple[K, V]{k, v})
+    }
+    return out
+}
+
+/// FromEntries: a map built from pairs. A repeated key keeps the value that comes last.
+public func FromEntries[K, V](entries List[Tuple[K, V]]) Map[K, V] {
+    var out Map[K, V] = Map[K, V]{}
+    for _, entry := range entries {
+        out[entry.Item1] = entry.Item2
+    }
+    return out
+}
+
+/// Filter: a new map with the entries the predicate likes.
+public func Filter[K, V](m Map[K, V], keep func(K, V) bool) Map[K, V] {
+    var out Map[K, V] = Map[K, V]{}
+    for k, v := range m {
+        if keep(k, v) {
+            out[k] = v
+        }
+    }
+    return out
+}
+
+/// Count: how many entries the predicate likes.
+public func Count[K, V](m Map[K, V], pred func(K, V) bool) int64 {
+    var n int64 = 0
+    for k, v := range m {
+        if pred(k, v) {
+            n++
+        }
+    }
+    return n
+}
+
+/// Values: the map's values in key order (the builtin values() does the same thing; this is the
+/// name that reads the same way as Keys below).
+public func Values[K, V](m Map[K, V]) List[V] {
+    return values(m)
+}
+
+/// Keys: the map's keys, in sorted order (the builtin keys() does the same thing).
+public func Keys[K, V](m Map[K, V]) List[K] {
+    return keys(m)
+}
