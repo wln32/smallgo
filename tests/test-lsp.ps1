@@ -235,6 +235,21 @@ $session += Frame ('{"jsonrpc":"2.0","id":95,"method":"textDocument/rename","par
 $session += Frame ('{"jsonrpc":"2.0","id":96,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":12}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":97,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $stdUri + '"}}}')
 
+# ---- a method of a builtin container: what it is, and what it is offered as
+$methodDir = Join-Path $fixtureDir 'stdlib_methods'
+$methodFile = Join-Path $methodDir 'main.knot'
+$methodUri = 'file:///' + ((Resolve-Path $methodFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $methodFile).Path.Substring(2).Replace('\', '/'))
+$methodText = ([System.IO.File]::ReadAllText($methodFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $methodUri + '","languageId":"knot","version":1,"text":"' + $methodText + '"}}}')
+# line 7 (0-based 6): println(xs.Contains(2)) - hover on the method name
+$session += Frame ('{"jsonrpc":"2.0","id":100,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":6,"character":17}}}')
+# right after "xs." on the same line: the methods a List has
+$session += Frame ('{"jsonrpc":"2.0","id":101,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":6,"character":15}}}')
+# line 8 (0-based 7): xs.Map[string](...) - a method with a type parameter of its own
+$session += Frame ('{"jsonrpc":"2.0","id":102,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":7,"character":17}}}')
+# line 9 (0-based 8): println(list.Range(0, 2)) - right after "list."
+$session += Frame ('{"jsonrpc":"2.0","id":103,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":8,"character":17}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -667,6 +682,30 @@ $stdSliceHover = ($messages | Where-Object { $_.id -eq 96 } | Select-Object -Fir
 Check ($stdSliceHover -like '*s : string*') "stdlib: hover inside a substring expression answers with the receiver's type"
 $stdOutline = @(($messages | Where-Object { $_.id -eq 97 } | Select-Object -First 1).result | ForEach-Object { $_.name })
 Check ($stdOutline -contains 'main') "stdlib: the outline of a file that imports the standard library is intact"
+
+# --------------------------------------------- methods of the builtin containers
+# A method of List is a template: it has no single type, so hover shows the signature it was
+# written with - 'func[T](v T) bool' - and never an unresolved type.
+$cmHover = ($messages | Where-Object { $_.id -eq 100 } | Select-Object -First 1).result.contents.value
+Check ($cmHover.Contains('Contains : func[T](v T) bool')) "container method: hover shows the signature it was written with"
+Check ($cmHover -notlike '*<error>*') "container method: hover does not leak an unresolved type"
+Check ($cmHover -like '*in the standard library (std/list/list.knot)*') "container method: hover says where it comes from"
+
+$cmMembers = @(($messages | Where-Object { $_.id -eq 101 } | Select-Object -First 1).result.items)
+$cmLabels = @($cmMembers | ForEach-Object { $_.label })
+Check ($cmLabels -contains 'Contains') "container method: completion after a List offers its methods"
+Check ($cmLabels -contains 'SortBy') "container method: completion after a List offers all of them"
+Check ($cmLabels -contains 'Map') "container method: completion after a List offers the generic ones"
+$cmMap = $cmMembers | Where-Object { $_.label -eq 'Map' } | Select-Object -First 1
+Check ($cmMap.detail -eq 'func[T, U](f func(T) U) List[U]') "container method: the completion detail is the signature"
+Check (@($cmMembers | Where-Object { $_.detail -like '*<error>*' }).Count -eq 0) "container method: no member is offered with an unresolved type"
+
+$cmMapHover = ($messages | Where-Object { $_.id -eq 102 } | Select-Object -First 1).result.contents.value
+Check ($cmMapHover.Contains('Map : func[T, U](f func(T) U) List[U]')) "container method: a method with its own type parameter shows both"
+
+$cmPackage = @(($messages | Where-Object { $_.id -eq 103 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
+Check ($cmPackage -contains 'Range') "container method: 'list.' still offers the package's own functions"
+Check ($cmPackage -notcontains 'Contains') "container method: 'list.' does not offer List's methods as if they were functions"
 
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red

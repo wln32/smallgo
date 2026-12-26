@@ -15,7 +15,7 @@ public static class SymbolPrinter {
             string owner = symbol.Owner != null ? $" in {symbol.Owner.Name}" : "";
             string visibility = symbol.IsPublic ? " public" : "";
             // a type parameter has no type of its own - it *is* one
-            string type = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.Type.Display;
+            string type = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.DisplayType;
             sb.AppendLine($"  {symbol.Kind} {symbol.Name} : {type}{owner}{visibility} @ {symbol.Declaration} ({symbol.References.Count} refs)");
         }
 

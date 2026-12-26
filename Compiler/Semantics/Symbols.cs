@@ -424,6 +424,13 @@ public sealed class CheckResult {
     public Dictionary<string, ClassInfo> Classes { get; } = new();
     public List<ClassInfo> ClassOrder { get; } = new();
     public Dictionary<string, TraitInfo> Traits { get; } = new();
+
+    /// <summary>
+    /// The methods the standard library gives the builtin containers, in declaration order:
+    /// 'List' → Contains, IndexOf, … and 'Map' → Get, Copy, …. They belong to no class - that is
+    /// the point of an impl block on a container - so the editor asks for them by container name.
+    /// </summary>
+    public Dictionary<string, List<Symbol>> ContainerMethods { get; } = new();
     public Dictionary<string, FuncInfo> Functions { get; } = new();
     public Dictionary<string, VarInfo> Globals { get; } = new();
     public List<VarInfo> GlobalOrder { get; } = new();

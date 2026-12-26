@@ -254,15 +254,18 @@ public sealed class Checker {
                     _genericTraitSymbols[name] = symbol;
                     DeclareTypeParameters(trait, trait.TypeParams, symbol);
                     foreach (var method in trait.Methods) {
-                        DeclareSymbol(method.Name, SymbolKind.Method,
+                        var methodSymbol = DeclareSymbol(method.Name, SymbolKind.Method,
                             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
                             KnType.Error, trait.IsPublic, symbol, method.Body?.End ?? method.Pos);
+                        methodSymbol.Signature = SignatureOf("func", trait.TypeParams.Select(p => p.Name),
+                            method.Params, method.ReturnType);
                     }
                     continue;
                 }
                 var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
                 info.Symbol = DeclareSymbol(trait.Name, SymbolKind.Trait,
                     trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos, KnType.Error, trait.IsPublic, null, trait.End);
+                info.Symbol.Signature = "trait " + trait.Name + TypeParameterList(trait.TypeParams);
                 _result.Traits[name] = info;
             }
         }
@@ -891,7 +894,15 @@ public sealed class Checker {
         _containerMethods[(receiver.Name, method.Name)] = storedName;
         var symbol = DeclareSymbol(method.Name, SymbolKind.Method,
             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos, KnType.Error, method.IsPublic, null, method.End);
+        // a method of List[T] works for whatever T the list holds, so it has no single type to
+        // show: the editor gets the signature as it was written instead of an unresolved one
+        var ownerParams = receiver.Args.Select(a => a.Name).Concat(method.TypeParams.Select(t => t.Name));
+        symbol.Signature = SignatureOf("func", ownerParams, method.Params, method.ReturnType);
         _genericFunctionSymbols[storedName] = symbol;
+        if (!_result.ContainerMethods.TryGetValue(receiver.Name, out var ownerMethods)) {
+            _result.ContainerMethods[receiver.Name] = ownerMethods = new List<Symbol>();
+        }
+        ownerMethods.Add(symbol);
         // the block's own type parameters are named by the receiver, so the editor has something to
         // hover and complete inside it
         DeclareTypeParameters(decl, decl.TypeParams, symbol);
@@ -1605,6 +1616,25 @@ public sealed class Checker {
         return info;
     }
 
+    /// <summary>
+    /// A template's signature as it was written: what an editor shows for a declaration that has no
+    /// single type. <c>func[T](xs List[T], fallback T) T</c>, <c>func[U](f func(T) U) List[U]</c>.
+    /// </summary>
+    private static string SignatureOf(string keyword, IEnumerable<string> typeParams, IEnumerable<Param> parameters,
+        TypeRef? returnType) {
+        var parametersText = string.Join(", ", parameters.Select(p => $"{p.Name} {p.Type}"));
+        string text = keyword + TypeParameterList(typeParams) + "(" + parametersText + ")";
+        return returnType == null ? text : text + " " + returnType;
+    }
+
+    private static string TypeParameterList(IEnumerable<string> typeParams) {
+        var names = typeParams.ToList();
+        return names.Count == 0 ? "" : "[" + string.Join(", ", names) + "]";
+    }
+
+    private static string TypeParameterList(IEnumerable<TypeParamDecl> typeParams) =>
+        TypeParameterList(typeParams.Select(p => p.Name));
+
     private KnType Scalar(TypeRef type, KnType scalar) {
         if (type.Args.Count > 0) Error(type.Pos, $"type '{type.Name}' does not take type arguments");
         return scalar;
@@ -1684,13 +1714,17 @@ public sealed class Checker {
                     if (!_genericClassSymbols.ContainsKey(name)) {
                         _genericClassSymbols[name] = DeclareSymbol(cls.Name, SymbolKind.Class,
                             cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, KnType.Error, cls.IsPublic, null, cls.End);
+                        _genericClassSymbols[name].Signature =
+                            "class " + cls.Name + TypeParameterList(cls.TypeParams);
                         DeclareTypeParameters(cls, cls.TypeParams, _genericClassSymbols[name]);
                     }
                     // the template has no ClassInfo, but its properties still belong in the outline
                     foreach (var property in cls.Properties) {
-                        DeclareSymbol(property.Name, SymbolKind.Property,
+                        var propertySymbol = DeclareSymbol(property.Name, SymbolKind.Property,
                             property.NamePos.Line > 0 ? property.NamePos : property.Pos, property.Pos,
                             KnType.Error, property.IsPublic, _genericClassSymbols[name], property.End);
+                        // its type is written in terms of the class's parameters ('value T')
+                        propertySymbol.Signature = property.Type.ToString();
                     }
                     if (!_genericClasses.TryAdd(name, cls)) {
                         Error(cls.NamePos, $"class '{cls.Name}' is already declared at {_genericClasses[name].Pos}");
@@ -1961,6 +1995,8 @@ public sealed class Checker {
                     if (!_genericFunctionSymbols.ContainsKey(genericName)) {
                         _genericFunctionSymbols[genericName] = DeclareSymbol(fn.Name, SymbolKind.Function,
                             fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, KnType.Error, fn.IsPublic, null, fn.End);
+                        _genericFunctionSymbols[genericName].Signature =
+                            SignatureOf("func", fn.TypeParams.Select(p => p.Name), fn.Params, fn.ReturnType);
                     }
                     DeclareTypeParameters(fn, fn.TypeParams, _genericFunctionSymbols[genericName]);
                     if (!_genericFunctions.TryAdd(genericName, fn)) {

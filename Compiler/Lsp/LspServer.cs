@@ -533,7 +533,7 @@ public sealed class LspServer {
                 : $", extern: C symbol '{cName}'";
         }
         // a type parameter is its own kind of thing: 'T : type parameter of Iterator', not 'T : <error>'
-        string typeText = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.Type.Display;
+        string typeText = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.DisplayType;
         // where the declaration lives, when that is not the file being read: for a name that came
         // from another package - or from the standard library, which has no file of its own - this
         // is the difference between "declared at line 245" and knowing what you are looking at
@@ -796,7 +796,7 @@ public sealed class LspServer {
         // the selection range
         var node = new JsonObject {
             ["name"] = symbol.Name,
-            ["detail"] = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.Type.Display,
+            ["detail"] = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.DisplayType,
             ["kind"] = LspSymbolKind(symbol.Kind),
             ["range"] = symbol.DeclaredEnd.Line > 0 ? SpanRange(symbol.Scope, symbol.DeclaredEnd) : PositionRange(symbol.Declaration, symbol.Name.Length),
             ["selectionRange"] = PositionRange(symbol.Declaration, symbol.Name.Length),

@@ -221,19 +221,19 @@ public static class CompletionProvider {
             if (!paths.Contains(symbol.File)) continue;
             switch (symbol.Kind) {
                 case SymbolKind.Class:
-                    items.Add(Item(symbol.Name, KindClass, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindClass, symbol.DisplayType));
                     break;
                 case SymbolKind.Trait:
-                    items.Add(Item(symbol.Name, KindInterface, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindInterface, symbol.DisplayType));
                     break;
                 case SymbolKind.Function:
-                    items.Add(Item(symbol.Name, KindFunction, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindFunction, symbol.DisplayType));
                     break;
                 case SymbolKind.Constant:
-                    items.Add(Item(symbol.Name, KindConstant, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindConstant, symbol.DisplayType));
                     break;
                 case SymbolKind.Variable:
-                    items.Add(Item(symbol.Name, KindVariable, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindVariable, symbol.DisplayType));
                     break;
             }
         }
@@ -339,6 +339,17 @@ public static class CompletionProvider {
             return;
         }
 
+        // a List or a Map: the methods its impl block in the standard library declares
+        if (receiver.Kind is TypeKind.List or TypeKind.Map) {
+            string container = receiver.Kind == TypeKind.List ? "List" : "Map";
+            if (result.ContainerMethods.TryGetValue(container, out var containerMethods)) {
+                foreach (var method in containerMethods) {
+                    items.Add(Item(method.Name, KindMethod, method.DisplayType));
+                }
+            }
+            return;
+        }
+
         if (receiver.IsTuple) {
             for (int i = 0; i < receiver.Elements!.Count; i++) {
                 items.Add(Item($"Item{i + 1}", KindField, receiver.Elements[i].Display));
@@ -386,25 +397,25 @@ public static class CompletionProvider {
             if (symbol.Kind is SymbolKind.Parameter or SymbolKind.Variable && symbol.Owner == callable) {
                 // a local is only visible after it was declared
                 if (symbol.Declaration.Offset > offset) continue;
-                items.Add(Item(symbol.Name, KindVariable, symbol.Type.Display));
+                items.Add(Item(symbol.Name, KindVariable, symbol.DisplayType));
                 continue;
             }
             if (symbol.Owner != null) continue;                 // members belong to '.' completion
             switch (symbol.Kind) {
                 case SymbolKind.Class:
-                    items.Add(Item(symbol.Name, KindClass, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindClass, symbol.DisplayType));
                     break;
                 case SymbolKind.Trait:
-                    items.Add(Item(symbol.Name, KindInterface, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindInterface, symbol.DisplayType));
                     break;
                 case SymbolKind.Function:
-                    items.Add(Item(symbol.Name, KindFunction, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindFunction, symbol.DisplayType));
                     break;
                 case SymbolKind.Variable:
-                    items.Add(Item(symbol.Name, KindVariable, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindVariable, symbol.DisplayType));
                     break;
                 case SymbolKind.Constant:
-                    items.Add(Item(symbol.Name, KindConstant, symbol.Type.Display));
+                    items.Add(Item(symbol.Name, KindConstant, symbol.DisplayType));
                     break;
             }
         }

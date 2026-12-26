@@ -23,6 +23,17 @@ public sealed class Symbol {
     public SymbolKind Kind { get; }
     public KnType Type { get; set; } = KnType.Error;
 
+    /// <summary>
+    /// What to show instead of <see cref="Type"/> when the type cannot be named: a generic
+    /// template has no single type - it is instantiated when it is called - and neither has a
+    /// method of a builtin container. What the author wrote is the honest answer, so the checker
+    /// leaves the signature here ('func(v T) bool', 'class Box[T]') and every view reads it.
+    /// </summary>
+    public string? Signature { get; set; }
+
+    /// <summary>The type as a view prints it: the signature when there is no single type.</summary>
+    public string DisplayType => Signature ?? Type.Display;
+
     /// <summary>Position of the declared identifier itself (not the whole declaration).</summary>
     public SourcePos Declaration { get; }
 
