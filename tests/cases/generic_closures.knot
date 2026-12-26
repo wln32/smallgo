@@ -9,6 +9,17 @@ public func Apply[T](x T, f func(T) T) T {
     return f(x)
 }
 
+// a generic function calling another generic one: the type argument is written as this body's
+// own type parameter ('Ident[T]'), which the parser reads as an index and the substitution has to
+// turn back into a type argument
+public func Ident[T](x T) T {
+    return x
+}
+
+public func TwiceWith[T](x T) T {
+    return Ident[T](Ident[T](x))
+}
+
 public func Twice[T](x T) T {
     double := func(v T) T {
         return v + v
@@ -40,6 +51,10 @@ public func main() {
     println(Twice[int64](21))
     println(Twice[string]("ab"))
     println(Twice[float64](1.25))
+
+    // a generic calling a generic with its own type parameter as the argument
+    println(TwiceWith[int64](21))
+    println(TwiceWith[string]("ab"))
 
     three := Constant[int64](3)
     println(three())

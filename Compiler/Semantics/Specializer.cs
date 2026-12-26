@@ -158,6 +158,19 @@ internal sealed class Specializer {
             case UnaryExpr u: return new UnaryExpr(u.Pos, u.Op, ExprCopy(u.Operand));
             case BinaryExpr b: return new BinaryExpr(b.Pos, b.Op, ExprCopy(b.Left), ExprCopy(b.Right));
             case CallExpr c: {
+                // 'First[T](xs, 0)' inside a generic body: the parser leaves a bare name in
+                // brackets as an index expression, because it cannot tell a type argument from a
+                // variable. The substitution has to reach the type argument, so a bracket naming
+                // one of this body's type parameters becomes a real type argument here - before
+                // the name it holds is specialized away. (Without this, the second instantiation
+                // reported "unknown type 'T'".)
+                if (c.TypeArgs.Count == 0 && c.Callee is IndexExpr ix && ix.Indices.Count == 1 &&
+                    ix.Target is IdentExpr or SelectorExpr &&
+                    ix.Indices[0] is IdentExpr argName && _map.ContainsKey(argName.Name)) {
+                    var generic = new CallExpr(c.Pos, ExprCopy(ix.Target), c.Args.Select(ExprCopy).ToList());
+                    generic.TypeArgs.Add(Sub(new TypeRef(argName.Pos, argName.Name, new List<TypeRef>())));
+                    return generic;
+                }
                 var copy = new CallExpr(c.Pos, ExprCopy(c.Callee), c.Args.Select(ExprCopy).ToList());
                 copy.TypeArgs = c.TypeArgs.Select(Sub).ToList();
                 return copy;
@@ -168,6 +181,10 @@ internal sealed class Specializer {
                 for (int i = 1; i < ix.Indices.Count; i++) copy.Indices.Add(ExprCopy(ix.Indices[i]));
                 return copy;
             }
+            case SliceExpr slice:
+                return new SliceExpr(slice.Pos, ExprCopy(slice.Target),
+                    slice.From == null ? null : ExprCopy(slice.From),
+                    slice.To == null ? null : ExprCopy(slice.To));
             case ClassLitExpr cl:
                 return new ClassLitExpr(cl.Pos, Sub(cl.Type),
                     cl.Inits.Select(fi => new FieldInit(fi.Pos, fi.Name, ExprCopy(fi.Value))).ToList());

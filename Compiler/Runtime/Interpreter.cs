@@ -636,6 +636,7 @@ public sealed class Interpreter {
             case FuncLitExpr lit: return EvalFuncLiteral(lit, env);
             case ClassLitExpr cl: return EvalClassLiteral(cl, env);
             case IndexExpr idx: return EvalIndex(idx, env);
+            case SliceExpr slice: return EvalSlice(slice, env);
             case ListLitExpr lit: return EvalListLiteral(lit, env);
             case MapLitExpr lit: return EvalMapLiteral(lit, env);
             case TupleLitExpr lit: return EvalTupleLiteral(lit, env);
@@ -886,8 +887,19 @@ public sealed class Interpreter {
             return items[(int)i];
         }
 
-        if (target.Kind == SgKind.Map) {
-            var key = SgMapKey.Of(index, idx.Pos);
+        if (target.Kind == SgKind.String) {
+            // s[i] is the byte at offset i, as a number: the index is a byte offset, like the one
+            // a range loop over a string hands out and like len() counts
+            if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: string index must be int64");
+            var bytes = Encoding.UTF8.GetBytes(target.StringValue ?? "");
+            long i = index.IntValue;
+            if (i < 0 || i >= bytes.Length) {
+                throw new SgRuntimeError(idx.Pos, $"index out of range [{i}] with length {bytes.Length}");
+            }
+            return SgValue.Int(bytes[(int)i]);
+        }
+
+        if (target.Kind == SgKind.Map) {            var key = SgMapKey.Of(index, idx.Pos);
             if (target.MapValue!.TryGetValue(key, out var value)) return value;
             // a missing key reads as the zero value of the map's value type
             return _info.Types.TryGetValue(idx, out var elemType) ? SgValue.Zero(elemType) : SgValue.Nil;
@@ -902,6 +914,56 @@ public sealed class Interpreter {
         }
 
         throw new SgRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
+    }
+
+    /// <summary>
+    /// <c>s[from:to]</c>: the bytes in [from, to) as a string of its own. Both ends are byte offsets
+    /// and both have to fall between two characters; the C++ runtime checks the same two things and
+    /// says the same words, so a bad slice fails identically on both sides.
+    /// </summary>
+    private SgValue EvalSlice(SliceExpr slice, Env env) {
+        var target = Eval(slice.Target, env);
+        if (target.Kind != SgKind.String) {
+            throw new SgRuntimeError(slice.Pos, $"internal error: cannot slice {TypeWords.Describe(target.Kind)}");
+        }
+        var bytes = Encoding.UTF8.GetBytes(target.StringValue ?? "");
+        long from = 0;
+        if (slice.From != null) {
+            var fromValue = Eval(slice.From, env);
+            if (fromValue.Kind != SgKind.Int) throw new SgRuntimeError(slice.Pos, "internal error: a substring start must be int64");
+            from = fromValue.IntValue;
+        }
+        long to = bytes.Length;
+        if (slice.To != null) {
+            var toValue = Eval(slice.To, env);
+            if (toValue.Kind != SgKind.Int) throw new SgRuntimeError(slice.Pos, "internal error: a substring end must be int64");
+            to = toValue.IntValue;
+        }
+        if (from < 0 || to > bytes.Length || from > to) {
+            throw new SgRuntimeError(slice.Pos,
+                $"slice bounds out of range [{from}:{to}] with length {bytes.Length}");
+        }
+        foreach (long offset in new[] { from, to }) {
+            if (!IsByteBoundary(target.StringValue ?? "", offset)) {
+                throw new SgRuntimeError(slice.Pos,
+                    $"slice bounds are not on a character boundary: offset {offset} of a {bytes.Length}-byte string");
+            }
+        }
+        return SgValue.String(Encoding.UTF8.GetString(bytes, (int)from, (int)(to - from)));
+    }
+
+    /// <summary>True when a byte offset lands on the start of a character (0 and len included).</summary>
+    private static bool IsByteBoundary(string text, long offset) {
+        if (offset == 0) return true;
+        long at = 0;
+        for (int i = 0; i < text.Length; ) {
+            int width = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            at += Encoding.UTF8.GetByteCount(text.AsSpan(i, width));
+            if (at == offset) return true;
+            if (at > offset) return false;
+            i += width;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1207,7 +1269,7 @@ public sealed class Interpreter {
     /// <summary>The names the interpreter handles itself, before any function of the program.</summary>
     private static bool IsBuiltinName(string name) => name is "print" or "println" or "len" or "str" or
         "panic" or "append" or "has" or "delete" or "keys" or "values" or
-        "int64" or "int32" or "float64" or "string" or "bool";
+        "int64" or "int32" or "float64" or "string" or "bool" or "parseFloat";
 
     /// <summary>
     /// Applies a builtin to arguments that have already been evaluated. Keeping the two steps
@@ -1243,6 +1305,17 @@ public sealed class Interpreter {
 
             case "str":
                 return SgValue.String(args[0].Display());
+
+            case "parseFloat": {
+                // The one native step of strconv.ParseFloat: the text has already been checked to
+                // be a plain decimal number, so this is an ordinary correctly rounded parse - the
+                // same thing the C++ side gets from strtod, and therefore the same value.
+                string text = args[0].StringValue ?? "";
+                if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)) {
+                    throw new SgRuntimeError(pos, $"internal error: parseFloat cannot read '{text}'");
+                }
+                return SgValue.Float(value);
+            }
 
             case "panic":
                 // the trace is taken now: by the time the exception reaches the top, the frames

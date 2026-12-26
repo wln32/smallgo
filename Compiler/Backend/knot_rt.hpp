@@ -75,6 +75,15 @@ static char* kn_copy_message(const char* message) {
     throw KnRuntimeError{kn_copy_message(message), pos};
 }
 
+/* The one message every checked index shares, so a list, a string and a byte all say the same
+   thing when the index is out of range. */
+[[noreturn]] static void kn_index_fail(kn_int64 index, kn_int64 length, KnPos pos) {
+    char msg[128];
+    std::snprintf(msg, sizeof msg, "index out of range [%lld] with length %lld",
+                  (long long)index, (long long)length);
+    kn_fail(pos, msg);
+}
+
 /* The only two places that write to stderr: whatever was buffered on stdout goes out first, so
    the printed output of the program ends where the program ended. */
 [[noreturn]] static void kn_report_panic(const KnPanic& e) {
@@ -298,6 +307,49 @@ static kn_int64 kn_utf8_len(const char* p) {
     return 1;
 }
 
+/* s[i]: the byte at offset i, as a number. A string is a sequence of UTF-8 bytes and its length is
+   a byte length, so the index is a byte offset - the same one a range loop hands out. */
+static kn_int64 kn_str_at(const KnString& s, kn_int64 i, KnPos pos) {
+    if (i < 0 || i >= s.len) kn_index_fail(i, s.len, pos);
+    return (kn_int64)(unsigned char)s.data[i];
+}
+
+/* s[from:to]: the bytes in [from, to) as a string of its own. Both ends have to fall between two
+   characters - a substring that cut one in half would not be text - and the two ends may be given
+   as a byte offset from a range loop or from kn_str_index. */
+static KnString kn_str_slice(const KnString& s, kn_int64 from, kn_int64 to, KnPos pos) {
+    if (from < 0 || to > s.len || from > to) {
+        char msg[128];
+        std::snprintf(msg, sizeof msg, "slice bounds out of range [%lld:%lld] with length %lld",
+                      (long long)from, (long long)to, (long long)s.len);
+        kn_fail(pos, msg);
+    }
+    for (kn_int64 i = 0; i < from; ) {
+        kn_int64 width = kn_utf8_len(s.data + i);
+        if (i + width > from) {
+            char msg[128];
+            std::snprintf(msg, sizeof msg,
+                          "slice bounds are not on a character boundary: offset %lld of a %lld-byte string",
+                          (long long)from, (long long)s.len);
+            kn_fail(pos, msg);
+        }
+        i += width;
+    }
+    for (kn_int64 i = 0; i < to; ) {
+        kn_int64 width = kn_utf8_len(s.data + i);
+        if (i + width > to) {
+            char msg[128];
+            std::snprintf(msg, sizeof msg,
+                          "slice bounds are not on a character boundary: offset %lld of a %lld-byte string",
+                          (long long)to, (long long)s.len);
+            kn_fail(pos, msg);
+        }
+        i += width;
+    }
+    /* the bytes are already there and never change: a substring is a view, not a copy */
+    return KnString(s.data + from, to - from);
+}
+
 /* ============================================================== building text */
 
 struct KnBuf {
@@ -360,6 +412,13 @@ static kn_float64 kn_str_to_float(const KnString& s, KnPos pos) {
     return (kn_float64)value;
 }
 
+/* parseFloat: the one native step of strconv.ParseFloat. The text has already been checked in
+   Knot to be a plain decimal number, so this is an ordinary correctly rounded parse - the same
+   value the interpreter gets from double.Parse. */
+static kn_float64 kn_parse_float(const KnString& s) {
+    return (kn_float64)std::strtod(s.CStr(), nullptr);
+}
+
 /* A receiver that is not there. Every method call, property read and index on a class or a trait
    goes through this first: a virtual call through a null pointer would be undefined behaviour,
    while Knot says it is a runtime error - and with a message that names the member. */
@@ -409,13 +468,6 @@ template <class To, class From> static KnOpt<To> kn_opt_as(const KnOpt<From>& o)
     return out;
 }
 
-[[noreturn]] static void kn_index_fail(kn_int64 index, kn_int64 length, KnPos pos) {
-    char msg[128];
-    std::snprintf(msg, sizeof msg, "index out of range [%lld] with length %lld",
-                  (long long)index, (long long)length);
-    kn_fail(pos, msg);
-}
-
 /* A list is a growable array with reference semantics: `KnList<T>*`, and every variable that
    holds one points at the same elements. `At`/`Set` are the checked access Knot's `xs[i]` means;
    `operator[]` is the unchecked one, for the code that has already checked. */
@@ -424,10 +476,15 @@ public:
     std::vector<T, KnAllocator<T>> items;
 
     kn_int64 Len() const { return (kn_int64)items.size(); }
-    const T& operator[](kn_int64 i) const { return items[(std::size_t)i]; }
-    T& operator[](kn_int64 i) { return items[(std::size_t)i]; }
 
-    const T& At(kn_int64 i, KnPos pos) const {
+    /* These return T by value, not by reference. T can be bool, and std::vector<bool, AnyAllocator>
+       is the bit-packed specialisation whatever the allocator is: its operator[] hands back a
+       proxy object, so a `const T&` would be a reference to a temporary. Reading through a
+       dangling one of those is how `xs[0]` on a List[bool] came to crash. A Knot value is a
+       scalar or a couple of words, so the copy costs nothing. */
+    T operator[](kn_int64 i) const { return items[(std::size_t)i]; }
+
+    T At(kn_int64 i, KnPos pos) const {
         if (i < 0 || i >= Len()) kn_index_fail(i, Len(), pos);
         return items[(std::size_t)i];
     }
@@ -456,7 +513,7 @@ template <class T> static KnList<T>* KnPush(KnList<T>* list, const T& value) {
 static kn_int64 KnLen(const KnString& s) { return s.Len(); }
 template <class T> static kn_int64 KnLen(const KnList<T>* list) { return list ? list->Len() : 0; }
 
-template <class T> static const T& KnAt(const KnList<T>* list, kn_int64 i, KnPos pos) {
+template <class T> static T KnAt(const KnList<T>* list, kn_int64 i, KnPos pos) {
     if (!list) kn_fail(pos, "index out of range: cannot index a nil List");
     return list->At(i, pos);
 }
@@ -629,7 +686,7 @@ template <class T> static void kn_print_into(KnBuf& b, const KnList<T>* l, int d
     b.add("[");
     for (std::size_t i = 0; i < l->items.size(); i++) {
         if (i > 0) b.add(", ");
-        kn_print_into(b, l->items[i], depth + 1);
+        kn_print_into(b, (T)l->items[i], depth + 1);
     }
     b.add("]");
 }

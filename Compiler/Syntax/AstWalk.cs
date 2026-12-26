@@ -111,6 +111,10 @@ public static class AstWalk {
                     if (ContainsFuncLiteral(part)) return true;
                 }
                 return false;
+            case SliceExpr slice:
+                return ContainsFuncLiteral(slice.Target) ||
+                       (slice.From != null && ContainsFuncLiteral(slice.From)) ||
+                       (slice.To != null && ContainsFuncLiteral(slice.To));
             case ListLitExpr listLit:
                 foreach (var item in listLit.Items) {
                     if (ContainsFuncLiteral(item)) return true;

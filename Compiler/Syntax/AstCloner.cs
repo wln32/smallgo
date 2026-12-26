@@ -216,6 +216,10 @@ public static class AstCloner {
                 for (int i = 1; i < ix.Indices.Count; i++) copy.Indices.Add(Expr(ix.Indices[i]));
                 return copy;
             }
+            case SliceExpr slice:
+                return new SliceExpr(slice.Pos, Expr(slice.Target),
+                    slice.From == null ? null : Expr(slice.From),
+                    slice.To == null ? null : Expr(slice.To)) { End = slice.End };
             case ClassLitExpr cl:
                 return new ClassLitExpr(cl.Pos, Type(cl.Type),
                     cl.Inits.Select(fi => new FieldInit(fi.Pos, fi.Name, Expr(fi.Value))).ToList());

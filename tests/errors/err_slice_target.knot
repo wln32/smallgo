@@ -1,0 +1,4 @@
+public func main() {
+    n := 3
+    println(n[0:1])
+}

@@ -1185,20 +1185,28 @@ public sealed class Parser {
                 var bracket = Advance();
                 bool saved = _noLiteral;
                 _noLiteral = false;
-                var indices = new List<Expr>();
                 try {
-                    // a list or a map has one index; a class indexer may take several: g[row, col]
-                    while (true) {
-                        indices.Add(ParseExpr());
-                        if (!Accept(TokenKind.Comma)) break;
+                    // 's[from:to]': a substring in byte offsets. Either side may be left out -
+                    // s[:3], s[2:] and s[:] mean 0 and len(s) - so a ':' right after the bracket
+                    // starts a slice whose start is 0.
+                    Expr? from = Check(TokenKind.Colon) ? null : ParseExpr();
+                    if (Check(TokenKind.Colon)) {
+                        Advance();
+                        Expr? to = Check(TokenKind.RBracket) ? null : ParseExpr();
+                        Expect(TokenKind.RBracket, "']'");
+                        expr = Finish(new SliceExpr(bracket.Pos, expr, from, to));
+                        continue;
                     }
+                    // a list or a map has one index; a class indexer may take several: g[row, col]
+                    var indices = new List<Expr> { from! };
+                    while (Accept(TokenKind.Comma)) indices.Add(ParseExpr());
+                    Expect(TokenKind.RBracket, "']'");
+                    var indexExpr = new IndexExpr(bracket.Pos, expr, indices[0]);
+                    for (int i = 1; i < indices.Count; i++) indexExpr.Indices.Add(indices[i]);
+                    expr = Finish(indexExpr);
                 } finally {
                     _noLiteral = saved;
                 }
-                Expect(TokenKind.RBracket, "']'");
-                var indexExpr = new IndexExpr(bracket.Pos, expr, indices[0]);
-                for (int i = 1; i < indices.Count; i++) indexExpr.Indices.Add(indices[i]);
-                expr = Finish(indexExpr);
                 continue;
             }
             if (Check(TokenKind.Dot) || Check(TokenKind.QuestionDot)) {

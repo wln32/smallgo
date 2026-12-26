@@ -735,6 +735,29 @@ public sealed class IndexExpr : Expr {
     public Expr? Index => Indices.Count == 1 ? Indices[0] : null;
 }
 
+/// <summary>
+/// <c>s[from:to]</c>: a substring of a string, in byte offsets. Either side may be left out
+/// (<c>s[:3]</c>, <c>s[2:]</c>, <c>s[:]</c>), which means 0 and <c>len(s)</c>.
+///
+/// The offsets are bytes, like <c>len</c> and like the index a range loop over a string hands out,
+/// and both ends have to sit between two characters - a substring cannot cut one in half.
+/// </summary>
+public sealed class SliceExpr : Expr {
+    public Expr Target { get; set; }
+
+    /// <summary>The start offset, or null for 0.</summary>
+    public Expr? From { get; set; }
+
+    /// <summary>The end offset, or null for <c>len(s)</c>.</summary>
+    public Expr? To { get; set; }
+
+    public SliceExpr(SourcePos pos, Expr target, Expr? from, Expr? to) : base(pos) {
+        Target = target;
+        From = from;
+        To = to;
+    }
+}
+
 /// <summary><c>List[T]{a, b, c}</c></summary>
 public sealed class ListLitExpr : Expr {
     public TypeRef Type { get; }

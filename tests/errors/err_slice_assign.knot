@@ -1,0 +1,4 @@
+public func main() {
+    s := "abc"
+    s[0:1] = "z"
+}

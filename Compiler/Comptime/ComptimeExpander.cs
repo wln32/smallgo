@@ -370,6 +370,11 @@ public sealed class ComptimeExpander {
                 idx.Target = RewriteExpr(idx.Target);
                 for (int i = 0; i < idx.Indices.Count; i++) idx.Indices[i] = RewriteExpr(idx.Indices[i]);
                 return idx;
+            case SliceExpr slice:
+                slice.Target = RewriteExpr(slice.Target);
+                if (slice.From != null) slice.From = RewriteExpr(slice.From);
+                if (slice.To != null) slice.To = RewriteExpr(slice.To);
+                return slice;
             case ListLitExpr listLit:
                 for (int i = 0; i < listLit.Items.Count; i++) listLit.Items[i] = RewriteExpr(listLit.Items[i]);
                 return listLit;

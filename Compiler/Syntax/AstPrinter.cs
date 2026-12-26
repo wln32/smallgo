@@ -208,6 +208,9 @@ public static class AstPrinter {
             }
             case IndexExpr idx:
                 return $"{Raw(idx.Target, types)}[{string.Join(", ", idx.Indices.Select(index => Raw(index, types)))}]";
+            case SliceExpr slice:
+                return $"{Raw(slice.Target, types)}[{(slice.From == null ? "" : Raw(slice.From, types))}:" +
+                       $"{(slice.To == null ? "" : Raw(slice.To, types))}]";
             case ListLitExpr listLit: return $"{listLit.Type}{{{string.Join(", ", listLit.Items.Select(i => Raw(i, types)))}}}";
             case MapLitExpr mapLit:
                 return $"{mapLit.Type}{{{string.Join(", ", mapLit.Entries.Select(e => $"{Raw(e.Key, types)}: {Raw(e.Value, types)}"))}}}";

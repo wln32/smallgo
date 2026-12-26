@@ -392,6 +392,11 @@ public sealed class Checker {
                 CollectTypeRefs(index.Target, into);
                 foreach (var part in index.Indices) CollectTypeRefs(part, into);
                 return;
+            case SliceExpr slice:
+                CollectTypeRefs(slice.Target, into);
+                CollectTypeRefs(slice.From, into);
+                CollectTypeRefs(slice.To, into);
+                return;
             case ListLitExpr listLit:
                 CollectTypeRefs(listLit.Type, into);
                 foreach (var item in listLit.Items) CollectTypeRefs(item, into);
@@ -2387,6 +2392,10 @@ public sealed class Checker {
                 // additionally needs a 'set')
                 return CheckIndexAssignable(idx);
             }
+            case SliceExpr slice:
+                CheckSlice(slice);
+                Error(target.Pos, "cannot assign to a substring: a string is immutable, so build a new one instead");
+                return SgType.Error;
             default:
                 Error(target.Pos, "cannot assign to this expression");
                 return SgType.Error;
@@ -2440,6 +2449,7 @@ public sealed class Checker {
             case FuncLitExpr lit: return CheckFuncLiteral(lit);
             case ClassLitExpr cl: return CheckClassLiteral(cl);
             case IndexExpr idx: return CheckIndex(idx);
+            case SliceExpr slice: return CheckSlice(slice);
             case ListLitExpr lit: return CheckListLiteral(lit);
             case MapLitExpr lit: return CheckMapLiteral(lit);
             case TupleLitExpr lit: return CheckTupleLiteral(lit);
@@ -2983,6 +2993,23 @@ public sealed class Checker {
                 }
                 CheckExpr(c.Args[0]);
                 return SgType.Void;
+            }
+
+            case "parseFloat": {
+                // the one native step of strconv.ParseFloat: a decimal number in, the nearest
+                // float64 out. The text is validated in Knot (strconv.ParseFloat), so this only
+                // ever sees a plain decimal and never has to decide what "1e" or "0x1p3" means.
+                if (c.Args.Count != 1) {
+                    Error(c.Pos, "'parseFloat' takes exactly one argument: parseFloat(\"1.5\")");
+                    foreach (var a in c.Args) CheckExpr(a);
+                    return SgType.Error;
+                }
+                var argument = CheckExpr(c.Args[0]);
+                if (argument.Kind != TypeKind.Error && argument.Kind != TypeKind.String) {
+                    Error(c.Args[0].Pos, $"'parseFloat' expects a string, got {argument.Display}");
+                    return SgType.Error;
+                }
+                return SgType.Float;
             }
         }
 
@@ -3541,11 +3568,44 @@ public sealed class Checker {
             Pin(idx.Indices[0], target.KeyType!, idx.Indices[0].Pos, $"a key of {target.Display}");
             return target.ElemType!;
         }
+        if (target.Kind == TypeKind.String) {
+            // s[i] is the byte at offset i, as a number: a string is a sequence of UTF-8 bytes and
+            // its length is a byte length, so the index is a byte offset like the one a range
+            // loop over the string hands out. (A byte is not text, so it is an int64: the
+            // character at that offset is what 'for _, ch := range s' gives.)
+            if (!CheckSingleIndex(idx, "a string")) return SgType.Error;
+            CheckExpr(idx.Indices[0]);
+            Pin(idx.Indices[0], SgType.Int, idx.Indices[0].Pos, "an index into a string");
+            return SgType.Int;
+        }
         if (target.IsClass) return CheckClassIndex(idx, target, forWrite: false);
 
         foreach (var index in idx.Indices) CheckExpr(index);
-        Error(idx.Pos, $"type {target.Display} cannot be indexed (only List[T], Map[K, V] and a class with an 'index' declaration can)");
+        Error(idx.Pos, $"type {target.Display} cannot be indexed (only List[T], Map[K, V], a string and a class with an 'index' declaration can)");
         return SgType.Error;
+    }
+
+    /// <summary>
+    /// <c>s[from:to]</c>: a substring in byte offsets, another string (not a view that outlives the
+    /// original in any way the program can see). Either side may be left out.
+    /// </summary>
+    private SgType CheckSlice(SliceExpr slice) {
+        var target = CheckExpr(slice.Target);
+        if (slice.From != null) {
+            CheckExpr(slice.From);
+            Pin(slice.From, SgType.Int, slice.From.Pos, "a substring start");
+        }
+        if (slice.To != null) {
+            CheckExpr(slice.To);
+            Pin(slice.To, SgType.Int, slice.To.Pos, "a substring end");
+        }
+        if (target.Kind == TypeKind.Error) return SgType.Error;
+        if (target.Kind != TypeKind.String) {
+            Error(slice.Pos, $"type {target.Display} cannot be sliced (only a string can: a List[T] has " +
+                             "list.Slice(xs, from, to), which copies)");
+            return SgType.Error;
+        }
+        return SgType.String;
     }
 
     /// <summary>Lists and maps have exactly one index; anything else is a mistake worth naming.</summary>

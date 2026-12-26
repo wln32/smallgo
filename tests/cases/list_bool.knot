@@ -1,0 +1,70 @@
+// A List[bool] and a Map[bool, V] hold bools like any other element.
+//
+// The C++ backend keeps a list in a std::vector, and std::vector<bool> is the bit-packed
+// specialisation whatever allocator it is given: its operator[] hands back a proxy object rather
+// than a bool&. Reading through a reference to one of those is what made xs[0] on a List[bool]
+// crash, so the list hands its elements out by value.
+
+public func main() {
+    flags := List[bool]{true, false, true}
+    println(flags)
+    println(len(flags))
+
+    // reading one element
+    println(flags[0])
+    println(flags[1])
+    println(flags[2])
+
+    // writing one
+    flags[1] = true
+    println(flags)
+    flags[0] = !flags[0]
+    println(flags)
+
+    // a range loop over the list
+    for i, v := range flags {
+        println(str(i) + ":" + str(v))
+    }
+    for _, v := range flags {
+        if v {
+            print("y")
+        } else {
+            print("n")
+        }
+    }
+    println("")
+
+    // appending and building from a loop
+    var grown List[bool] = List[bool]{}
+    for i := range 4 {
+        grown = append(grown, i % 2 == 0)
+    }
+    println(grown, len(grown))
+
+    // a bool array in a List of Lists
+    rows := List[List[bool]]{List[bool]{true}, List[bool]{false, false}}
+    println(rows)
+    println(rows[1][0])
+
+    // a map with bool keys: keys, values and a range loop all read the same elements
+    yes := Map[bool, string]{true: "yes", false: "no"}
+    println(yes)
+    println(yes[true], yes[false])
+    println(keys(yes), values(yes))
+    for k, v := range yes {
+        println(k, v)
+    }
+
+    // and a map whose values are bools
+    odd := Map[string, bool]{"one": true, "two": false}
+    println(odd["one"], odd["two"], odd["missing"])
+    for k, v := range odd {
+        println(k + "=" + str(v))
+    }
+
+    // the index a range loop hands out is still an int64
+    for i := range flags {
+        flags[i] = !flags[i]
+    }
+    println(flags)
+}

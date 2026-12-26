@@ -1,0 +1,75 @@
+// A string is a sequence of UTF-8 bytes: len is a byte count, a range loop's index is a byte
+// offset, and s[i] and s[from:to] are byte offsets too.
+//
+// s[i] is a number - the byte at that offset - because a byte is not text. The character at that
+// offset is what 'for _, ch := range s' hands out. s[from:to] is a string, and both ends have to
+// fall between two characters: a substring cannot cut one in half.
+
+public func main() {
+    s := "aé漢b"                    // 1 + 2 + 3 + 1 = 7 bytes, 4 characters
+    println(len(s))
+
+    // each byte, in order
+    println(s[0])                   // 97  'a'
+    println(s[1])                   // 195 0xC3, the first byte of 'é'
+    println(s[2])                   // 169 0xA9, its second byte
+    println(s[3])                   // 230 the first byte of '漢'
+    println(s[5])                   // 162 the last one
+    println(s[6])                   // 98  'b'
+
+    // a substring is a string, in byte offsets
+    println(s[0:1])                 // a
+    println(s[1:3])                 // é
+    println(s[3:6])                 // 漢
+    println(s[6:7])                 // b
+    println(s[0:7] == s)            // the whole thing is the same string
+
+    // either end may be left out
+    println(s[:1])                  // a
+    println(s[6:])                  // b
+    println(s[:])                   // aé漢b
+    println(s[1:1] == "")           // an empty substring
+    println(len(s[1:3]))            // 2 bytes, one character
+
+    // the offsets a range loop hands out are exactly what a substring wants
+    var chars List[string] = List[string]{}
+    for i, ch := range s {
+        chars = append(chars, s[i:i + len(ch)] + "=" + ch)
+    }
+    println(chars)                  // a=a é=é 漢=漢 b=b
+
+    // a substring is an ordinary string: it concatenates, compares and prints
+    println(s[0:1] + s[6:7])        // ab
+    println(s[1:3] == "é")          // true
+    println(s[1:3] < "z")           // false: é starts with 0xC3, which is above 'z' (0x7A)
+    println(s[0:1] < "z")           // true
+
+    // ASCII text reads the way you would expect
+    hello := "hello"
+    println(hello[0] + hello[4])    // 104 + 111
+    println(hello[1:4])             // ell
+    i := 0
+    for i < len(hello) {
+        print(hello[i:i + 1])
+        i++
+    }
+    println("")
+
+    // an empty string has no bytes, and only one substring
+    empty := ""
+    println(len(empty))
+    println(empty[:] == "")
+    println(empty[0:0] == "")
+
+    // a substring of a substring, and one built from a variable
+    cut := hello[1:4]
+    println(cut[1:2])               // l
+    println(cut + cut)              // ellell
+
+    // bytes added up are the byte length again
+    total := 0
+    for i := 0; i < len(s); i++ {
+        total += s[i]
+    }
+    println(total)                  // 97+195+169+230+188+162+98
+}

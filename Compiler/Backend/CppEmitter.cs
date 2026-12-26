@@ -1305,6 +1305,7 @@ public sealed class CppEmitter {
             case CallExpr call: return Call(call);
             case SelectorExpr selector: return Selector(selector);
             case IndexExpr index: return IndexRead(index);
+            case SliceExpr slice: return SliceRead(slice);
             case ListLitExpr listLit: return ListLiteral(listLit);
             case MapLitExpr mapLit: return MapLiteral(mapLit);
             case TupleLitExpr tupleLit: return TupleLiteral(tupleLit);
@@ -1806,6 +1807,9 @@ public sealed class CppEmitter {
         switch (targetType.Kind) {
             case TypeKind.List:
                 return Temp(Cpp(TypeOfNode(index)), $"KnAt({target}, {indices[0]}, {Here(index)})");
+            case TypeKind.String:
+                // s[i] is the byte at offset i, as a number
+                return Temp("kn_int64", $"kn_str_at({target}, {indices[0]}, {Here(index)})");
             case TypeKind.Map: {
                 var valueType = targetType.ElemType ?? SgType.Int;
                 return Temp(Cpp(valueType), $"KnGet({target}, {indices[0]}, {Zero(valueType)})");
@@ -1817,6 +1821,14 @@ public sealed class CppEmitter {
                 }
                 return "0";
         }
+    }
+
+    /// <summary>'s[from:to]': a substring in byte offsets; an omitted side is 0 or len(s).</summary>
+    private string SliceRead(SliceExpr slice) {
+        string target = Temp("KnString", Expr(slice.Target));
+        string from = slice.From == null ? "((kn_int64)0)" : Expr(slice.From);
+        string to = slice.To == null ? $"{target}.len" : Expr(slice.To);
+        return Temp("KnString", $"kn_str_slice({target}, {from}, {to}, {Here(slice)})");
     }
 
     // --------------------------------------------------------------------- calls
@@ -2001,6 +2013,7 @@ public sealed class CppEmitter {
             case "keys": return $"KnKeys({Expr(call.Args[0])})";
             case "values": return $"KnValues({Expr(call.Args[0])})";
             case "str": return $"kn_str_of({Expr(call.Args[0])})";
+            case "parseFloat": return $"kn_parse_float({Expr(call.Args[0])})";
             case "panic": {
                 string value = Expr(call.Args[0]);
                 Line($"kn_panic_value({value}, {Here(call)});");
@@ -2189,6 +2202,11 @@ public sealed class CppEmitter {
                 CollectLiterals(index.Target, into);
                 foreach (var part in index.Indices) CollectLiterals(part, into);
                 return;
+            case SliceExpr slice:
+                CollectLiterals(slice.Target, into);
+                CollectLiterals(slice.From, into);
+                CollectLiterals(slice.To, into);
+                return;
             case ListLitExpr listLit:
                 foreach (var item in listLit.Items) CollectLiterals(item, into);
                 return;
@@ -2286,6 +2304,11 @@ public sealed class CppEmitter {
             case IndexExpr index:
                 ScanExpr(index.Target, bound, free);
                 foreach (var part in index.Indices) ScanExpr(part, bound, free);
+                return;
+            case SliceExpr slice:
+                ScanExpr(slice.Target, bound, free);
+                ScanExpr(slice.From, bound, free);
+                ScanExpr(slice.To, bound, free);
                 return;
             case ListLitExpr listLit:
                 foreach (var item in listLit.Items) ScanExpr(item, bound, free);

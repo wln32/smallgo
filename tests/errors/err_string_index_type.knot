@@ -1,0 +1,4 @@
+public func main() {
+    s := "abc"
+    println(s["a"])
+}
