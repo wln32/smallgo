@@ -1,0 +1,5 @@
+package traits
+
+public trait Show {
+    func Show() string
+}

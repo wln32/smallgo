@@ -1,0 +1,19 @@
+package main
+
+import "app/shapes"
+import "app/traits"
+
+// neither the trait nor the class is declared here, so this impl has no home: the orphan rule
+// says it belongs to one of the two packages that declare them
+impl traits.Show for shapes.Point {
+    func Show() string { return "point" }
+}
+
+// and a bare impl block may only be written in the class's own package
+impl shapes.Point {
+    func Sum() int64 { return 0 }
+}
+
+public func main() {
+    println(1)
+}

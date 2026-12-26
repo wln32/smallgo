@@ -1,0 +1,5 @@
+package shapes
+
+public class Point {
+    public x int64
+}

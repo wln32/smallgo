@@ -578,32 +578,19 @@ public sealed class Checker {
             RegisterInherentImpl(impl);
             return;
         }
-        string traitName = Qualified(impl.Trait.Name, impl.File);
-        TraitInfo? trait;
-        if (_genericTraits.ContainsKey(traitName)) {
-            // 'impl Iterator[int64] for Countdown': the trait of the impl is an instantiation
-            var resolved = ResolveType(impl.Trait);
-            if (resolved.Kind != TypeKind.Trait) return;      // ResolveType has said what is wrong
-            trait = _result.Traits[resolved.TraitName!];
-        } else if (_result.Traits.TryGetValue(traitName, out var named)) {
-            trait = named;
-        } else {
-            Error(impl.Trait.Pos, $"unknown trait '{impl.Trait}'");
-            return;
-        }
+        TraitInfo? trait = ImplTrait(impl.Trait);
+        if (trait == null) return;
         if (!Visible(trait.IsPublic, trait.File)) {
             Error(impl.Trait.Pos, $"trait '{trait.Name}' is private to package '{PackageOf(trait.File)}' (declared in {trait.File})");
         }
 
-        string className = Qualified(impl.Receiver.Name, impl.File);
-        if (!_result.Classes.TryGetValue(className, out var cls)) {
-            if (_genericClasses.ContainsKey(className)) {
-                Error(impl.Receiver.Pos, $"impls for generic classes are not supported yet ('{impl.Receiver}' is a template)");
-            } else {
-                Error(impl.Receiver.Pos, $"unknown class '{impl.Receiver}' (only classes can implement traits)");
-            }
-            return;
+        string? className = ImplClassName(impl.Receiver, inherent: false);
+        if (className == null) return;
+        var cls = _result.Classes[className];
+        if (!Visible(cls.IsPublic, cls.File)) {
+            Error(impl.Receiver.Pos, $"class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
         }
+        if (!ImplAllowed(impl, cls, trait)) return;
         // A class has one method namespace, so it can carry one 'Next' - which means one
         // instantiation of a generic trait. (The C++ side has the same wall: two bases that each
         // declare a pure virtual 'Next' with a different result cannot both be overridden.)
@@ -829,16 +816,84 @@ public sealed class Checker {
     /// no receiver and are called through the class name - so a constructor is just a static function
     /// called <c>new</c>, and a factory is any other name.
     /// </summary>
-    private void RegisterInherentImpl(ImplDecl impl) {
-        string className = Qualified(impl.Receiver.Name, impl.File);
-        if (!_result.Classes.TryGetValue(className, out var cls)) {
-            if (_genericClasses.ContainsKey(className)) {
-                Error(impl.Receiver.Pos, $"impl blocks for generic classes are not supported yet ('{impl.Receiver}' is a template)");
-            } else {
-                Error(impl.Receiver.Pos, $"unknown class '{impl.Receiver}' (an impl block needs a class)");
-            }
-            return;
+    /// <summary>
+    /// The trait an impl names, qualified ('traits.Show') or not. Null after reporting when the
+    /// name is not a trait. The trait of an impl is resolved the same way a type is, so
+    /// <c>impl traits.Iterator[int64] for C</c> works from any package, not only from the one that
+    /// declares the trait.
+    /// </summary>
+    private TraitInfo? ImplTrait(TypeRef reference) {
+        string stored = StoredName(reference);
+        if (_genericTraits.ContainsKey(stored)) {
+            // 'impl Iterator[int64] for Countdown': the trait of the impl is an instantiation
+            var resolved = ResolveType(reference);
+            return resolved.Kind == TypeKind.Trait ? _result.Traits[resolved.TraitName!] : null;
         }
+        if (_result.Traits.TryGetValue(stored, out var named)) return named;
+        Error(reference.Pos, $"unknown trait '{reference}'");
+        return null;
+    }
+
+    /// <summary>The class an impl is for. Null after reporting when the name is not a class.</summary>
+    private string? ImplClassName(TypeRef receiver, bool inherent) {
+        string stored = StoredName(receiver);
+        if (_result.Classes.ContainsKey(stored)) return stored;
+        if (_genericClasses.ContainsKey(stored)) {
+            Error(receiver.Pos, inherent
+                ? $"impl blocks for generic classes are not supported yet ('{receiver}' is a template)"
+                : $"impls for generic classes are not supported yet ('{receiver}' is a template)");
+            return null;
+        }
+        Error(receiver.Pos, inherent
+            ? $"unknown class '{receiver}' (an impl block needs a class)"
+            : $"unknown class '{receiver}' (only classes can implement traits)");
+        return null;
+    }
+
+    /// <summary>
+    /// The name a type reference stores: 'Point' in this package, 'shapes.Point' through an import.
+    /// Unlike a type position there is no builtin to fall back on, so this is only the naming step.
+    /// </summary>
+    private string StoredName(TypeRef type) {
+        int dot = type.Name.IndexOf('.');
+        if (dot <= 0) return LocalRef(type.Name);
+        string? qualified = QualifiedFromImport(type.Name.Substring(0, dot), type.Name.Substring(dot + 1),
+            type.Pos, type.QualifierPos);
+        return qualified ?? type.Name;
+    }
+
+    /// <summary>
+    /// The orphan rule: an impl belongs to the package that declares the class, or to the package
+    /// that declares the trait. Without it any package could hang methods on any class it can see,
+    /// so what a class <em>is</em> would depend on which packages a program happens to import - and
+    /// two packages could each claim the same trait for the same class. (The second one is an error
+    /// anyway, but an error whose position depends on load order is worse than a rule.)
+    /// </summary>
+    private bool ImplAllowed(ImplDecl impl, ClassInfo cls, TraitInfo? trait) {
+        string here = PackageOf(impl.File);
+        if (here == PackageOf(cls.File)) return true;
+        if (trait != null && here == PackageOf(trait.File)) return true;
+
+        if (trait == null) {
+            Error(impl.Pos,
+                $"cannot add methods to class '{cls.Name}' here: it is declared in another package\n" +
+                $"  class '{cls.Name}' is declared in {cls.File} (package '{PackageOf(cls.File)}')\n" +
+                "write the impl in that package");
+            return false;
+        }
+        Error(impl.Pos,
+            $"cannot implement '{trait.Name}' for '{cls.Name}' here: package '{here}' declares neither of them\n" +
+            $"  trait '{trait.Name}' is declared in {trait.File}\n" +
+            $"  class '{cls.Name}' is declared in {cls.File}\n" +
+            "write the impl in one of those two packages");
+        return false;
+    }
+
+    private void RegisterInherentImpl(ImplDecl impl) {
+        string? className = ImplClassName(impl.Receiver, inherent: true);
+        if (className == null) return;
+        var cls = _result.Classes[className];
+        if (!ImplAllowed(impl, cls, null)) return;
         foreach (var method in impl.Methods) {
             if (method.IsStatic) {
                 RegisterStaticFunction(cls, method);

@@ -1,0 +1,5 @@
+cannot implement 'traits.Show' for 'shapes.Point' here: package 'main' declares neither of them
+trait 'traits.Show' is declared in traits/traits.knot
+class 'shapes.Point' is declared in shapes/shapes.knot
+write the impl in one of those two packages
+cannot add methods to class 'shapes.Point' here: it is declared in another package

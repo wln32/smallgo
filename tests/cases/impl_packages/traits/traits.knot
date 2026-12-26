@@ -1,0 +1,13 @@
+package traits
+
+import "impls/shapes"
+
+public trait Show {
+    func Show() string
+}
+
+// an impl in the trait's own package, for a class from another package: allowed, because the
+// trait is declared here
+impl Show for shapes.Point {
+    func Show() string { return "(" + str(1 + 1) + ") point" }
+}

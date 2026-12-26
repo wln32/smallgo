@@ -1,0 +1,30 @@
+// An impl lives with the type or with the trait: these two live in the packages that declare
+// them, and a program that imports neither class nor trait cannot add methods to them.
+
+package main
+
+import "impls/shapes"
+import "impls/traits"
+
+public func main() {
+    p := shapes.Point{x: 3, y: 4}
+
+    // the impl written in the class's package
+    println(p.Name())
+    var named shapes.Named = p
+    println(named.Name())
+
+    // the impl written in the trait's package, for a class from another package
+    println(p.Show())
+    var shown traits.Show = p
+    println(shown.Show())
+
+    // a trait value can hold the class through either impl
+    println(shapes.Point{x: 0, y: 0}.Show())
+
+    // a value of the trait type dispatches on the class it really holds
+    values := List[traits.Show]{p, shapes.Point{x: 9, y: 9}}
+    for _, v := range values {
+        println(v.Show())
+    }
+}

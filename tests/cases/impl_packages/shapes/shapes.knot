@@ -1,0 +1,15 @@
+package shapes
+
+public class Point {
+    public x int64
+    public y int64
+}
+
+// an impl in the class's own package: the class is here, so this is where its methods live
+public trait Named {
+    func Name() string
+}
+
+impl Named for Point {
+    func Name() string { return "point" }
+}
