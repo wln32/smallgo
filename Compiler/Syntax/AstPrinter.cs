@@ -186,6 +186,9 @@ public static class AstPrinter {
             case CallExpr c: return $"{Raw(c.Callee, types)}({string.Join(", ", c.Args.Select(a => Raw(a, types)))})";
             case SelectorExpr s: return $"{Raw(s.Target, types)}{(s.IsNullSafe ? "?." : ".")}{s.Name}";
             case IsExpr isExpr: return $"{Raw(isExpr.Target, types)} is {isExpr.Type}";
+            case FuncLitExpr lit:
+                return $"func({string.Join(", ", lit.Params.Select(p => $"{p.Name} {p.Type}"))})" +
+                       (lit.ReturnType != null ? $" {lit.ReturnType}" : "") + $" {{ {lit.Body.Stmts.Count} stmt(s) }}";
             case ClassLitExpr cl: {
                 var parts = cl.Inits.Select(init => init.Name == null ? Raw(init.Value, types) : $"{init.Name}: {Raw(init.Value, types)}");
                 return $"{cl.ClassName}{{{string.Join(", ", parts)}}}";

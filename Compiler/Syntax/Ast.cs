@@ -573,6 +573,25 @@ public sealed class CallExpr : Expr {
 /// another trait - but the same syntax works for every type, and the checker folds the cases
 /// it can answer by itself.
 /// </summary>
+/// <summary>
+/// <c>func(x int64) int64 { return x * 2 }</c>: a function literal. It is a value of the function
+/// type its signature gives, and it captures the enclosing locals it uses <em>by reference</em>,
+/// so a closure that mutates a captured variable changes the variable itself.
+/// </summary>
+public sealed class FuncLitExpr : Expr {
+    public List<Param> Params { get; }
+
+    /// <summary>The declared result, or null for the void <c>func(x int64) { }</c>.</summary>
+    public TypeRef? ReturnType { get; }
+
+    public BlockStmt Body { get; }
+
+    public FuncLitExpr(SourcePos pos, List<Param> parameters, TypeRef? returnType, BlockStmt body) : base(pos) {
+        Params = parameters;
+        ReturnType = returnType;
+        Body = body;
+    }
+}
 public sealed class IsExpr : Expr {
     public Expr Target { get; set; }
 

@@ -186,6 +186,9 @@ public static class AstCloner {
                 return new SelectorExpr(s.Pos, Expr(s.Target), s.Name, s.IsNullSafe) { NamePos = s.NamePos };
             case IsExpr isExpr:
                 return new IsExpr(isExpr.Pos, Expr(isExpr.Target), Type(isExpr.Type)) { End = isExpr.End };
+            case FuncLitExpr lit:
+                return new FuncLitExpr(lit.Pos, lit.Params.Select(Param).ToList(),
+                    lit.ReturnType == null ? null : Type(lit.ReturnType), Block(lit.Body)) { End = lit.End };
             case IndexExpr ix: {
                 var copy = new IndexExpr(ix.Pos, Expr(ix.Target), Expr(ix.Indices[0]));
                 for (int i = 1; i < ix.Indices.Count; i++) copy.Indices.Add(Expr(ix.Indices[i]));

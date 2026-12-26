@@ -292,6 +292,14 @@ public sealed class IsCheck {
 public sealed class CheckResult {
     /// <summary>What each <c>is</c> expression tests, and whether the checker answered it already.</summary>
     public Dictionary<Node, IsCheck> IsChecks { get; } = new();
+    /// <summary>
+    /// The anonymous function behind each function literal (<c>func(x int64) int64 { … }</c>). It
+    /// has no name in the source, so it is not in <see cref="Functions"/>.
+    /// </summary>
+    public Dictionary<Node, FuncInfo> Literals { get; } = new();
+
+    /// <summary>True when the program has a function literal, i.e. a closure.</summary>
+    public bool HasClosures => Literals.Count > 0;
     /// <summary>Resolved type per AST node; missing entries mean "no coercion needed".</summary>
     public Dictionary<Node, SgType> Types { get; } = new();
 

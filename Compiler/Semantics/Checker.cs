@@ -1834,6 +1834,7 @@ public sealed class Checker {
             case CallExpr c: return CheckCall(c);
             case SelectorExpr s: return CheckSelector(s);
             case IsExpr isExpr: return CheckIs(isExpr);
+            case FuncLitExpr lit: return CheckFuncLiteral(lit);
             case ClassLitExpr cl: return CheckClassLiteral(cl);
             case IndexExpr idx: return CheckIndex(idx);
             case ListLitExpr lit: return CheckListLiteral(lit);
@@ -2511,6 +2512,62 @@ public sealed class Checker {
     /// the interesting half - a trait-typed value tested against a class or another trait, where
     /// only the value's own class can answer.
     /// </summary>
+    /// <summary>
+    /// A function literal. It is checked like a function body, except that the scope it closes
+    /// over is the enclosing one: that is what makes the captured names resolve, and (in the
+    /// interpreter) what makes them <em>shared</em> rather than copied. The result is a value of
+    /// the function type its signature gives.
+    /// </summary>
+    private SgType CheckFuncLiteral(FuncLitExpr lit) {
+        var parameters = lit.Params.Select(p => ResolveType(p.Type)).ToList();
+        if (parameters.Any(p => p.Kind == TypeKind.Error)) return SgType.Error;
+        var returnType = lit.ReturnType == null ? SgType.Void : ResolveType(lit.ReturnType);
+        if (returnType.Kind == TypeKind.Error) return SgType.Error;
+
+        string name = $"closure@{lit.Pos.Line}";
+        var decl = new FuncDecl(lit.Pos, name, isPublic: false, _currentFile, null, lit.Params, lit.ReturnType, lit.Body) {
+            NamePos = lit.Pos,
+        };
+        var info = new FuncInfo(name, false, _currentFile, lit.Pos, decl) {
+            ParamNames = lit.Params.Select(p => p.Name).ToArray(),
+            ParamTypes = parameters.ToArray(),
+            ReturnType = returnType,
+        };
+        _result.Literals[lit] = info;
+
+        // the body is checked with the enclosing scope as its parent
+        var savedScope = _scope;
+        var savedFunction = _currentFunction;
+        var savedCallable = _currentCallableSymbol;
+        int savedLoopDepth = _loopDepth;
+        _scope = new Scope(savedScope);
+        _currentFunction = info;
+        _currentCallableSymbol = DeclareSymbol(name, SymbolKind.Function,
+            lit.Pos, lit.Pos, returnType, false, null, lit.End);
+        info.Symbol = _currentCallableSymbol;
+        _loopDepth = 0;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < lit.Params.Count; i++) {
+            var p = lit.Params[i];
+            if (!seen.Add(p.Name)) Error(p.NamePos.Line > 0 ? p.NamePos : p.Pos, $"duplicate parameter '{p.Name}'");
+            var symbol = DeclareSymbol(p.Name, SymbolKind.Parameter,
+                p.NamePos.Line > 0 ? p.NamePos : p.Pos, p.Pos, parameters[i], false, info.Symbol, p.Type.End);
+            info.ParameterSymbols.Add(symbol);
+            _scope.Define(p.Name, parameters[i], isConst: false, symbol);
+        }
+        try {
+            CheckStmt(lit.Body);
+            if (returnType.Kind != TypeKind.Void && returnType.Kind != TypeKind.Error && !DefinitelyReturns(lit.Body)) {
+                Error(lit.Pos, $"a function literal that returns {returnType.Display} must end with a return statement");
+            }
+        } finally {
+            _scope = savedScope;
+            _currentFunction = savedFunction;
+            _currentCallableSymbol = savedCallable;
+            _loopDepth = savedLoopDepth;
+        }
+        return SgType.FunctionOf(parameters, returnType == SgType.Void ? null : returnType);
+    }
     private SgType CheckIs(IsExpr isExpr) {
         var target = CheckExpr(isExpr.Target);
         var wanted = ResolveType(isExpr.Type);

@@ -193,6 +193,9 @@ public static class NodeSpans {
                 case IndexExpr ix:
                     NoteFromReceiver(ix, ix.Target);
                     break;
+                case IsExpr isExpr:
+                    NoteFromReceiver(isExpr, isExpr.Target);
+                    break;
                 default:
                     Note(expr);
                     break;
@@ -223,6 +226,12 @@ public static class NodeSpans {
                 case IndexExpr ix:
                     Expr(ix.Target);
                     foreach (var index in ix.Indices) Expr(index);
+                    break;
+                case IsExpr isExpr:
+                    Expr(isExpr.Target);
+                    break;
+                case FuncLitExpr lit:
+                    Block(lit.Body);
                     break;
                 case ListLitExpr ll:
                     foreach (var item in ll.Items) Expr(item);

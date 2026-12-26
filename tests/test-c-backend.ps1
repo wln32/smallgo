@@ -43,6 +43,13 @@ foreach ($case in $cases) {
         continue
     }
 
+    # a .cskip file means the case uses something the C backend does not emit yet
+    $skipFile = [System.IO.Path]::ChangeExtension($case.FullName, '.cskip')
+    if (Test-Path $skipFile) {
+        Write-Host ("skip {0}: {1}" -f $case.Name, (Get-Content $skipFile -Raw).Trim()) -ForegroundColor DarkGray
+        continue
+    }
+
     # a .files list names the files of a multi-file program
     $filesFile = [System.IO.Path]::ChangeExtension($case.FullName, '.files')
     $inputs = @()

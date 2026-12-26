@@ -471,6 +471,7 @@ public sealed class Interpreter {
             case CallExpr c: return EvalCall(c, env);
             case SelectorExpr s: return EvalSelector(s, env);
             case IsExpr isExpr: return EvalIs(isExpr, env);
+            case FuncLitExpr lit: return EvalFuncLiteral(lit, env);
             case ClassLitExpr cl: return EvalClassLiteral(cl, env);
             case IndexExpr idx: return EvalIndex(idx, env);
             case ListLitExpr lit: return EvalListLiteral(lit, env);
@@ -577,6 +578,26 @@ public sealed class Interpreter {
     /// <c>x is T</c>. When the checker could answer it from the static type the answer is already
     /// in the result; otherwise the value's own class decides - that is the trait case.
     /// </summary>
+    /// <summary>
+    /// A function literal evaluates to a closure that holds the environment it was written in.
+    /// Capture is by reference: the Env objects are shared, so a closure that assigns a captured
+    /// variable changes the variable the enclosing function sees.
+    /// </summary>
+    private SgValue EvalFuncLiteral(FuncLitExpr lit, Env env) {
+        if (!_info.Literals.TryGetValue(lit, out var info)) {
+            throw new SgRuntimeError(lit.Pos, "internal error: a function literal was not checked");
+        }
+        return SgValue.Closure(info, env);
+    }
+
+    /// <summary>Runs a closure: the parameters go into a fresh scope whose parent is the capture.</summary>
+    private SgValue CallClosure(SgValue closure, SgValue[] args, SourcePos callPos) {
+        var fn = closure.FunctionValue!;
+        var captured = (Env)closure.ClosureEnv!;
+        var env = new Env(captured);
+        for (int i = 0; i < fn.ParamNames.Length; i++) env.Define(fn.ParamNames[i], args[i]);
+        return ExecuteBody(fn, env, callPos);
+    }
     private SgValue EvalIs(IsExpr isExpr, Env env) {
         if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return SgValue.Bool(false);
         if (check.Static) return SgValue.Bool(check.Result);
@@ -895,6 +916,9 @@ public sealed class Interpreter {
             if (calleeValue.Kind == SgKind.Function) {
                 return CallFunction(calleeValue.FunctionValue!, EvalArgs(call.Args, env), call.Pos);
             }
+            if (calleeValue.Kind == SgKind.Closure) {
+                return CallClosure(calleeValue, EvalArgs(call.Args, env), call.Pos);
+            }
             if (calleeValue.Kind == SgKind.Nil) {
                 throw new SgRuntimeError(call.Pos, $"nil function value: '{id.Name}' is nil");
             }
@@ -929,6 +953,9 @@ public sealed class Interpreter {
         var anyCallee = Eval(call.Callee, env);
         if (anyCallee.Kind == SgKind.Function) {
             return CallFunction(anyCallee.FunctionValue!, EvalArgs(call.Args, env), call.Pos);
+        }
+        if (anyCallee.Kind == SgKind.Closure) {
+            return CallClosure(anyCallee, EvalArgs(call.Args, env), call.Pos);
         }
         if (anyCallee.Kind == SgKind.Nil) {
             throw new SgRuntimeError(call.Pos, "nil function value: cannot call a nil function");
@@ -1041,6 +1068,10 @@ public sealed class Interpreter {
             case SgKind.Function:
                 // two function values are equal when they name the same function
                 return ReferenceEquals(a.FunctionValue, b.FunctionValue);
+            case SgKind.Closure:
+                // a closure is only equal to the same closure: same literal, same captured scope
+                return ReferenceEquals(a.FunctionValue, b.FunctionValue) &&
+                       ReferenceEquals(a.ClosureEnv, b.ClosureEnv);
             case SgKind.Tuple: {
                 // tuples are values: compared element by element (like C# ValueTuple)
                 if (b.Kind != SgKind.Tuple) return false;

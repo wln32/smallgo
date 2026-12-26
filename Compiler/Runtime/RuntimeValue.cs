@@ -17,6 +17,8 @@ public enum SgKind {
     Tuple,
     /// <summary>A function value: a named function passed around as a value (C1).</summary>
     Function,
+    /// <summary>A closure: a function literal plus the environment it captured by reference.</summary>
+    Closure,
 }
 
 /// <summary>A map key: int64, string or bool. Ordered so that <c>keys</c> is deterministic.</summary>
@@ -112,9 +114,15 @@ public sealed class SgValue {
     /// <summary>The function a function value names, and its printed name.</summary>
     public readonly Knot.Semantics.FuncInfo? FunctionValue;
 
+    /// <summary>
+    /// The captured environment of a closure (an interpreter Env: kept as object so the value model
+    /// does not have to know about it). Capture is by reference - the closure shares the cells.
+    /// </summary>
+    public readonly object? ClosureEnv;
+
     private SgValue(SgKind kind, long i, double f, bool b, string? s, SgObject? o,
         List<SgValue>? list = null, Dictionary<SgMapKey, SgValue>? map = null, SgValue[]? tuple = null,
-        Knot.Semantics.FuncInfo? function = null) {
+        Knot.Semantics.FuncInfo? function = null, object? closureEnv = null) {
         Kind = kind;
         IntValue = i;
         FloatValue = f;
@@ -125,6 +133,7 @@ public sealed class SgValue {
         MapValue = map;
         TupleItems = tuple;
         FunctionValue = function;
+        ClosureEnv = closureEnv;
     }
 
     public static readonly SgValue Nil = new(SgKind.Nil, 0, 0, false, null, null);
@@ -152,6 +161,9 @@ public sealed class SgValue {
     public static SgValue Function(Knot.Semantics.FuncInfo function) =>
         new(SgKind.Function, 0, 0, false, null, null, function: function);
 
+    public static SgValue Closure(Knot.Semantics.FuncInfo function, object env) =>
+        new(SgKind.Closure, 0, 0, false, null, null, function: function, closureEnv: env);
+
     public static SgValue Zero(SgType type) {
         switch (type.Kind) {
             case TypeKind.Int: return Int(0);
@@ -171,7 +183,8 @@ public sealed class SgValue {
             case SgKind.Bool: return BoolValue ? "true" : "false";
             case SgKind.String: return StringValue ?? "";
             case SgKind.Nil: return "nil";
-            case SgKind.Function: return $"<func {FunctionValue!.Name}>";
+            case SgKind.Function:
+            case SgKind.Closure: return $"<func {FunctionValue!.Name}>";
             case SgKind.Object: {
                 var obj = ObjectValue!;
                 if (depth > 8) return obj.Class.Name + "{...}";

@@ -683,6 +683,24 @@ public sealed class Parser {
         return Finish(decl);
     }
 
+    /// <summary>
+    /// A function literal: <c>func(x int64) int64 { return x * 2 }</c>. It captures whatever it
+    /// uses from the enclosing scope (by reference) and is a value of the matching function type;
+    /// no return type written means void.
+    /// </summary>
+    private Expr ParseFuncLiteral() {
+        var start = Advance();                       // 'func'
+        var parameters = ParseParamList();
+        TypeRef? returnType = null;
+        if (Check(TokenKind.Identifier) || Check(TokenKind.Func) || Check(TokenKind.LParen)) {
+            returnType = ParseTypeRef("of a function literal result");
+        }
+        if (!Check(TokenKind.LBrace)) {
+            Fail(Current.Pos, $"expected '{{' to start the body of a function literal, found {Describe(Current)}");
+        }
+        var body = ParseBlock();
+        return Finish(new FuncLitExpr(start.Pos, parameters, returnType, body));
+    }
     private List<Param> ParseParamList() {
         var parameters = new List<Param>();
         Expect(TokenKind.LParen, "'('");
@@ -1115,6 +1133,10 @@ public sealed class Parser {
     private Expr ParsePrimary() {
         var token = Current;
         switch (token.Kind) {
+            // a function literal: func(x int64) int64 { return x * 2 }
+            case TokenKind.Func:
+                return ParseFuncLiteral();
+
             case TokenKind.Int:
                 Advance();
                 return new IntLit(token.Pos, long.Parse(token.Text, CultureInfo.InvariantCulture));

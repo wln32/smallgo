@@ -17,6 +17,13 @@ public static class CBackend {
     /// </summary>
     public static int Build(Compilation compilation, string outputPath, string? cc, string? keepDirectory,
         string? cOutputPath, TextWriter @out, TextWriter err) {
+        if (compilation.Result.HasClosures) {
+            // C2 taught the interpreter closures (a literal plus the scope it captured). A closure
+            // needs a heap cell per captured variable, which the C backend does not emit yet.
+            err.WriteLine("knot: closures are not supported by the C backend yet - run the program with 'knot run'");
+            return 1;
+        }
+
         // Where the generated C goes: --c-out names the file itself, --keep-c names a directory,
         // and with neither it lives in a temp directory that is removed once gcc is done.
         string directory;

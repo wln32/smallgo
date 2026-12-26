@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 127 个编译器用例
+.\tests\run-tests.ps1                      # 128 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 
@@ -260,7 +260,7 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 | `Map[K, V]` | `nil` | 内置泛型映射，**引用语义**；`K` 只能是 `int64` / `string` / `bool` |
 | `Nullable[T]` | `nil` | 内置可空类型（C# `Nullable<T>` 对齐）：**一个 `T` 或 nil**；`T` 只能是值类型 |
 | `Tuple[T1, T2, ...]` | — | 内置元组**值**（C# `ValueTuple` 对齐）：不可变、逐元素比较；元素名是装饰（见"多返回值与元组"） |
-| `func(P...) R` | 引用 | **函数值**（C1 一等函数）：只能来自具名自由函数，没有字面量、没有捕获；零值是 nil（见"函数值"） |
+| `func(P...) R` | 引用 | **函数值**：具名自由函数（C1）或函数字面量/闭包（C2，按引用捕获）；零值是 nil（见"函数值""闭包"） |
 
 - 没有隐式数值转换，`int64 + float64` 报错；转换必须显式：`int64(x)`、`float64(x)`（float→int 截断）。
 - `string(x)` 只在 `x` 已是 string 时可用；要把任意标量变字符串用内建 `str(x)`。
@@ -391,6 +391,39 @@ continue
 语句级表达式只能是函数/方法调用（和 Go 一致）。
 
 > ⚠️ `if` / `for` 的头部里，类字面量必须加括号：`if (Point{x:1}).x > 0 { ... }`（Go 的同款规则）。
+
+### 闭包（C2：按引用捕获）
+
+函数**字面量** `func(参数) 返回类型 { 体 }` 是个表达式，值类型就是它的签名。它**按引用**捕获
+外层作用域里用到的变量：闭包和外层函数共享同一个变量。
+
+```knot
+func makeCounter() func() int64 {
+    n := 0
+    return func() int64 { n++; return n }      // 捕获 n（和外层共享）
+}
+c := makeCounter()
+println(c())            // 1
+println(c())            // 2
+println(makeCounter()())  // 1 —— 另一个闭包，捕获的是另一份变量
+```
+
+`tests/cases/closures.knot` 覆盖的语义：
+
+- 计数器（同一个字面量两次求值 → 两个独立捕获）、`var f func(int64) int64 = func(x int64) int64 { … }`
+- 捕获**参数**（`scale(5)` 得到 `func(int64) int64`）、直接传给函数调用（`apply(func(x int64) int64 { … }, 9)`）
+- **双向共享**：外层函数看到闭包对捕获变量的修改，闭包也看到外层的修改
+- 嵌套闭包（内层字面量捕获外层函数的变量，中间隔着另一层字面量）
+- 闭包放进 `List[func(...)]`、`== nil`、重新赋值、`<func closure@12>` 打印
+
+**解释器为什么几乎免费**：`Env` 本来就是堆上的对象，闭包持有一个指向"写这个字面量时的
+`Env`"的引用，调用时新开一个 `Env(captured)` 当父作用域——读写自然穿过引用链，所以捕获就是
+共享，不需要额外的 cell 机制。
+
+**C 后端这一档不支持**（`knot build` 会直接报
+`closures are not supported by the C backend yet - run the program with 'knot run'`）：按引用捕获
+要求把被捕获的局部变量改成堆上的 cell，那是 C3 的活；`tests/cases/closures.cskip` 让 C 后端
+的用例脚本跳过它并说明原因。
 
 ### 函数值（C1 一等函数）
 
@@ -1032,10 +1065,10 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 89 个错误/诊断用例（共 127 个用例）。
+以及 89 个错误/诊断用例（共 128 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 34/34（`.mode` 的 dump 用例不适用，会跳过）。
+stdout 必须和同一个 `.out` 逐字节相等：当前 34/34（`.mode` 的 dump 用例和 `.cskip` 的闭包用例不适用，会跳过）。
 
 ---
 
