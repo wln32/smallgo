@@ -157,6 +157,8 @@ public static class AstCloner {
                     KeyPos = fr.KeyPos,
                     ValuePos = fr.ValuePos,
                 };
+            case DeferStmt d:
+                return new DeferStmt(d.Pos, (CallExpr)Expr(d.Call));
             case ReturnStmt r:
                 return new ReturnStmt(r.Pos, r.Values.Select(Expr).ToList());
             case BreakStmt br:

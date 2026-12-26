@@ -1,0 +1,1 @@
+'defer' needs a call, e.g. 'defer close(f)'

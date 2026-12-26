@@ -1825,6 +1825,18 @@ public sealed class Checker {
                 break;
             }
 
+            case DeferStmt d: {
+                if (_currentFunction == null) {
+                    Error(d.Pos, "'defer' outside of a function");
+                    break;
+                }
+                // the call is checked like any other call at this point of the body: the callee and
+                // the arguments must already be valid here, because they are evaluated here. The
+                // result is thrown away - a deferred call's value has nobody to go to.
+                CheckExpr(d.Call);
+                break;
+            }
+
             case MultiAssignStmt m: {
                 var valueType = CheckExpr(m.Value);
                 _result.Types[m] = SgType.Void;

@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 136 个编译器用例
+.\tests\run-tests.ps1                      # 138 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
@@ -200,8 +200,8 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 `0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
-再和同一个 `.out` 逐字节比。当前 **38/38 通过**（4 个 `.mode` 是 dump 用例，不适用）。
-解释器套件 136 用例、LSP 138 条断言不受影响。
+再和同一个 `.out` 逐字节比。当前 **39/39 通过**（4 个 `.mode` 是 dump 用例，不适用）。
+解释器套件 138 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -835,6 +835,42 @@ println(t.Item1)                   // 位置元素永远可用
 | `int64(x)` `float64(x)` `string(x)` `bool(x)` | 类型转换 |
 | `panic(v)` | 终止程序并报出 `file:line: panic: <v>`，**退出码 2**（见下） |
 
+### defer
+
+`defer 调用(...)`：**被调用的东西和参数在写这一行时就算好**，调用推迟到**所在函数返回**时执行，
+后写先跑（LIFO）。作用域是**函数**，不是它所在的那个块。
+
+```knot
+func work() int64 {
+    log := Log{name: "log"}
+    x := 1
+    defer println("captured x = " + str(x))   // 打印的是 1：参数此刻就算好
+    defer log.Say("receiver 也是此刻算好")
+    defer println("第二个注册，先跑")
+    x = 99
+    if x > 0 { defer println("写在 if 块里也属于函数") }
+    for i := 0; i < 3; i++ { defer println("from loop " + str(i)) }
+    return x + 1                              // 返回值算完 → 跑 defer → 真正返回
+}
+```
+
+- **参数立即求值**：`defer println(x)` 打印的是写这一行时的 `x`；`receiver`（`log.Say` 的 `log`）同理。
+- **LIFO**：最后注册的最先跑；循环里每轮注册一个，函数返回时倒序跑完。
+- **每条返回路径都跑**：包括 `return x + 1`（返回值先算，defer 再跑）和从函数尾掉下去。
+- **panic 展开时也跑**，而且在打印 panic 行和堆栈**之前**跑——解释器和 C 后端都是这个顺序。
+- 能 defer 的：自由函数、静态函数、方法、函数值、闭包（闭包的 cell 会活到它跑完）、以及内置函数
+  （`println`/`print`/`panic`/`append`/`delete` 有副作用；`len`/`str`/`has`/… 的返回值没人接收，
+  等于什么也不做）。
+- `defer` 后面必须是一个**调用**：`defer x` 报 `'defer' needs a call, e.g. 'defer close(f)'`。
+
+**两个后端怎么实现**：解释器给每个调用帧挂一个待执行列表，在 `ExecuteBody` 的 `finally` 里倒序执行
+（正常返回和异常展开走同一条路）。C 后端是运行时的一个全局 defer 栈：发射器为每个 `defer` 生成一个
+小 thunk（把装箱参数 `a[i]` 转发给真正的调用），参数此刻求值后 `kn_defer_push(callee, args, argc, …)`；
+函数序言记 `int64_t kn_df = kn_defer_mark();`，每个 `return` 前（以及函数尾）`kn_defer_run(kn_df);`；
+`kn_panic` / `kn_panic_value` / `kn_check_steps` 退出前 `kn_defer_run(0)` 排空整栈。
+函数里**没有** `defer` 就一行都不生成（`AstWalk.ContainsDefer` 判一次）。
+`tests/cases/defer.knot` 在两个后端输出逐字节相同。
+
 ### panic 与堆栈
 
 `panic(value)` 是程序**自己**喊停，不是运行期错误：它的消息词是 `panic:`，退出码是 **2**；
@@ -1265,12 +1301,12 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 94 个错误/诊断用例（共 136 个用例）。
+以及 95 个错误/诊断用例（共 138 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 38/38（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 39/39（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-加 `-Gc` 就是同一批 38 个用例在 Boehm 收集器下再跑一遍，一样 38/38。
+加 `-Gc` 就是同一批 39 个用例在 Boehm 收集器下再跑一遍，一样 39/39。
 
 `tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
 **峰值工作集要小一个数量级以上**（本机 1220.6 MiB → 5.5 MiB）。工具链上没有 bdwgc 时脚本直接

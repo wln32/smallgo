@@ -466,6 +466,19 @@ public sealed class ForRangeStmt : Stmt {
     }
 }
 
+/// <summary>
+/// <c>defer close(f)</c>: the callee and its arguments are evaluated now, the call happens when the
+/// enclosing function returns - on every return path and while a panic unwinds, last in first out
+/// (Go's defer). It is scoped to the function, not to the block it is written in.
+/// </summary>
+public sealed class DeferStmt : Stmt {
+    public CallExpr Call { get; }
+
+    public DeferStmt(SourcePos pos, CallExpr call) : base(pos) {
+        Call = call;
+    }
+}
+
 public sealed class ReturnStmt : Stmt {
     /// <summary>One expression, or several for <c>return a, b</c> (a tuple returned piecewise).</summary>
     public List<Expr> Values { get; set; }

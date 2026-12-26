@@ -340,6 +340,7 @@ public sealed class Lexer {
             case "impl": return TokenKind.Impl;
             case "is": return TokenKind.Is;
             case "static": return TokenKind.Static;
+            case "defer": return TokenKind.Defer;
             default: return TokenKind.Identifier;
         }
     }

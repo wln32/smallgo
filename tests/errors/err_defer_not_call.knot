@@ -1,0 +1,7 @@
+// 'defer' needs something to call: a bare name or a literal has nothing to postpone
+public func main() {
+    x := 1
+    defer x
+    defer
+    println("unreachable")
+}

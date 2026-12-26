@@ -178,6 +178,9 @@ public static class NodeSpans {
                     Expr(fr.Subject);
                     Block(fr.Body);
                     break;
+                case DeferStmt d:
+                    Expr(d.Call);
+                    break;
                 case ReturnStmt r:
                     foreach (var value in r.Values) Expr(value);
                     break;

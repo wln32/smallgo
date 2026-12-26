@@ -66,6 +66,7 @@ public sealed class Parser {
                 case TokenKind.If:
                 case TokenKind.For:
                 case TokenKind.Return:
+                case TokenKind.Defer:
                 case TokenKind.Break:
                 case TokenKind.Continue:
                 case TokenKind.Comptime:
@@ -824,6 +825,18 @@ public sealed class Parser {
                 }
                 Accept(TokenKind.Semi);
                 return new ReturnStmt(pos, values);
+            }
+
+            case TokenKind.Defer: {
+                var pos = Advance().Pos;
+                var call = ParseExpr();
+                if (call is not CallExpr deferCall) {
+                    Fail(pos, "'defer' needs a call, e.g. 'defer close(f)'");
+                    Accept(TokenKind.Semi);
+                    return new DeferStmt(pos, new CallExpr(pos, new ErrorExpr(pos), new List<Expr>()));
+                }
+                Accept(TokenKind.Semi);
+                return new DeferStmt(pos, deferCall);
             }
             case TokenKind.Break: {
                 var pos = Advance().Pos;

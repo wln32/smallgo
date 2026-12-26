@@ -94,6 +94,8 @@ internal sealed class Specializer {
                     f.Cond == null ? null : ExprCopy(f.Cond),
                     f.Post == null ? null : StmtCopy(f.Post),
                     Block(f.Body));
+            case DeferStmt d:
+                return new DeferStmt(d.Pos, (CallExpr)ExprCopy(d.Call));
             case ReturnStmt r:
                 return new ReturnStmt(r.Pos, r.Values.Select(ExprCopy).ToList());
             case MultiAssignStmt m:

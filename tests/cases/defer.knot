@@ -1,0 +1,83 @@
+// defer: the callee and the arguments are evaluated where the defer is written; the call runs when
+// the enclosing FUNCTION returns - on every return path, and while a panic unwinds. Last in, first
+// out. It is scoped to the function, not to the block it sits in.
+
+class Log {
+    public name string
+}
+
+func (l Log) Say(text string) {
+    println(l.name + ": " + text)
+}
+
+func work() int64 {
+    log := Log{name: "log"}
+    // arguments are captured now, not when the call runs
+    x := 1
+    defer println("captured x = " + str(x))
+    defer log.Say("a method's receiver is captured now too")
+    defer println("second registered, runs first")
+    x = 99
+
+    // a defer in a block still belongs to the function
+    if x > 0 {
+        defer println("deferred inside an if block")
+    }
+    // and one per iteration of a loop
+    for i := 0; i < 3; i++ {
+        defer println("from loop " + str(i))
+    }
+
+    println("body done, x = " + str(x))
+    return x + 1
+}
+
+func early(flag bool) int64 {
+    defer println("runs before the value goes out")
+    if flag {
+        return 10
+    }
+    return 20
+}
+
+func counter() func() int64 {
+    n := 0
+    bump := func() int64 {
+        n++
+        return n
+    }
+    // a defer over a closure keeps the closure (and its cells) alive until it runs
+    defer println("closure ran, n is now " + str(bump()))
+    return bump
+}
+
+func withClosure() {
+    f := counter()
+    println("counter: " + str(f()))
+    println("counter: " + str(f()))
+}
+
+func withDeferredFunction(callback func(string)) {
+    defer callback("from the deferred value")
+    println("withDeferredFunction body")
+}
+
+func say(text string) {
+    println("said: " + text)
+}
+
+public func main() {
+    println(work())
+    println("---")
+    println(early(true))
+    println(early(false))
+    println("---")
+    withClosure()
+    println("---")
+    withDeferredFunction(say)
+    println("---")
+    // a deferred builtin that is not print: the list is the deferred call's argument, evaluated now
+    var xs List[int64] = List[int64]{1}
+    defer println("xs captured before the append: " + str(xs))
+    xs = append(xs, 2)
+}

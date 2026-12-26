@@ -187,30 +187,32 @@ internal static class KnotRuntimeC {
         #endif
 
         static void kn_panic(const char* file, int line, const char* message) {
+            kn_defer_run(0);            /* the defers of every frame still pending, last in first out */
             fflush(stdout);
             fprintf(stderr, "%s:%d: runtime error: %s\n", file, line, message);
-            kn_defer_run(0);            /* the defers of every frame still pending, last in first out */
             kn_print_trace();
             exit(1);
         }
 
         static void kn_check_steps(const char* file, int line) {
             if (kn_steps > kn_max_steps) {
+                kn_defer_run(0);
                 fflush(stdout);
                 fprintf(stderr, "%s:%d: runtime error: execution step limit of %lld exceeded (infinite loop?)\n",
                         file, line, (long long)kn_max_steps);
-                kn_defer_run(0);
                 kn_print_trace();
                 exit(1);
             }
         }
 
         /* panic(value): the program stopping on purpose, which is not a runtime error - it has its
-           own word ("panic:") and its own exit code (2) */
+           own word ("panic:") and its own exit code (2). Whatever defers are pending run first, last
+           in first out, which is the order the interpreter has too. */
         static void kn_panic_value(kn_value v, const char* file, int line) {
-            fflush(stdout);
-            fprintf(stderr, "%s:%d: panic: %s\n", file, line, kn_display(v));
+            char* text = kn_display(v);
             kn_defer_run(0);
+            fflush(stdout);
+            fprintf(stderr, "%s:%d: panic: %s\n", file, line, text);
             kn_print_trace();
             exit(2);
         }

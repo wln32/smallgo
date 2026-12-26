@@ -11,7 +11,7 @@ public static class LanguageSurface {
     public static readonly string[] Keywords = {
         "class", "func", "if", "else", "for", "range", "return", "var", "const",
         "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where",
-        "trait", "impl", "package", "import", "is", "static",
+        "trait", "impl", "package", "import", "is", "static", "defer",
     };
 
     /// <summary>Builtin type names (the ones that are not classes or traits of the program).</summary>
@@ -60,6 +60,7 @@ public static class LanguageSurface {
         ["import"] = "imports another package of the module; members are used as name.Member",
         ["is"] = "'x is T' is true when the value is a T at run time; inside 'if x is T' the variable narrows to T",
         ["static"] = "static func in an 'impl Class' block: an associated function (a constructor, a factory) called as Class.name(...)",
+        ["defer"] = "'defer call(...)' evaluates the arguments now and runs the call when the enclosing function returns, last in first out",
     };
 
     private static readonly Dictionary<string, string> TypeDocs = new(StringComparer.Ordinal) {

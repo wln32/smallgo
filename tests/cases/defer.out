@@ -1,0 +1,23 @@
+body done, x = 99
+from loop 2
+from loop 1
+from loop 0
+deferred inside an if block
+second registered, runs first
+log: a method's receiver is captured now too
+captured x = 1
+100
+---
+runs before the value goes out
+10
+runs before the value goes out
+20
+---
+closure ran, n is now 1
+counter: 2
+counter: 3
+---
+withDeferredFunction body
+said: from the deferred value
+---
+xs captured before the append: [1]

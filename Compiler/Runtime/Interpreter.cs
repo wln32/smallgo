@@ -19,6 +19,22 @@ public sealed class Interpreter {
     /// <summary>The call position of each frame in <see cref="_frames"/>, for the panic stack trace.</summary>
     private readonly List<SourcePos> _framePositions = new();
 
+    /// <summary>
+    /// One deferred call: the callee and the arguments were evaluated where the <c>defer</c> was
+    /// written, so what is left to do is apply them. A builtin keeps its name instead of a function.
+    /// </summary>
+    private sealed class DeferredCall {
+        public FuncInfo? Method;            // a method of a class: the receiver is the first argument
+        public FuncInfo? Function;          // a free function, a static function, a closure's code
+        public SgValue Callee = SgValue.Nil; // a function value (function or closure)
+        public SgValue[] Args = Array.Empty<SgValue>();
+        public string? Builtin;
+        public SourcePos Position;
+    }
+
+    /// <summary>The pending defers of every frame that is currently running, innermost last.</summary>
+    private readonly Stack<List<DeferredCall>> _defers = new();
+
     /// <summary>Per-loop answer to "could a closure here capture the loop variable?" - see <see cref="MayCaptureLoopVariable(ForStmt)"/>.</summary>
     private readonly Dictionary<Stmt, bool> _loopMayCapture = new();
 
@@ -256,6 +272,12 @@ public sealed class Interpreter {
 
             case ReturnStmt r:
                 throw new ReturnSignal(EvalReturnValues(r, env));
+
+            case DeferStmt d: {
+                // callee and arguments are evaluated here and now; only the call is postponed
+                _defers.Peek().Add(PrepareDeferred(d, env));
+                break;
+            }
 
             case MultiAssignStmt m: {
                 var value = Eval(m.Value, env);
@@ -899,87 +921,10 @@ public sealed class Interpreter {
 
     private SgValue EvalCall(CallExpr call, Env env) {
         if (call.Callee is IdentExpr id) {
-            switch (id.Name) {
-                case "print":
-                case "println": {
-                    var sb = new StringBuilder();
-                    for (int i = 0; i < call.Args.Count; i++) {
-                        if (i > 0 && id.Name == "println") sb.Append(' ');
-                        sb.Append(Eval(call.Args[i], env).Display());
-                    }
-                    if (id.Name == "println") sb.Append('\n');
-                    _out.Write(sb.ToString());
-                    return SgValue.Nil;
-                }
-
-                case "len": {
-                    var target = Eval(call.Args[0], env);
-                    switch (target.Kind) {
-                        case SgKind.String: return SgValue.Int(target.StringValue!.Length);
-                        case SgKind.List: return SgValue.Int(target.ListValue!.Count);
-                        case SgKind.Map: return SgValue.Int(target.MapValue!.Count);
-                        case SgKind.Nil: return SgValue.Int(0);
-                        default: throw new SgRuntimeError(call.Pos, $"internal error: len on {TypeWords.Describe(target.Kind)}");
-                    }
-                }
-
-                case "str":
-                    return SgValue.String(Eval(call.Args[0], env).Display());
-
-                case "panic":
-                    // the trace is taken now: by the time the exception reaches the top, the frames
-                    // have been unwound
-                    throw new SgPanic(call.Pos, Eval(call.Args[0], env).Display(), Trace());
-
-                case "append": {
-                    var list = Eval(call.Args[0], env);
-                    var value = Eval(call.Args[1], env);
-                    if (list.Kind == SgKind.Nil) {
-                        // appending to a nil list creates one
-                        return SgValue.List(new List<SgValue> { value });
-                    }
-                    if (list.Kind != SgKind.List) {
-                        throw new SgRuntimeError(call.Pos, "internal error: append expects a List");
-                    }
-                    list.ListValue!.Add(value);
-                    return list;
-                }
-
-                case "has": {
-                    var map = Eval(call.Args[0], env);
-                    var key = SgMapKey.Of(Eval(call.Args[1], env), call.Pos);
-                    if (map.Kind == SgKind.Nil) return SgValue.False;
-                    if (map.Kind != SgKind.Map) throw new SgRuntimeError(call.Pos, "internal error: has expects a Map");
-                    return SgValue.Bool(map.MapValue!.ContainsKey(key));
-                }
-
-                case "delete": {
-                    var map = Eval(call.Args[0], env);
-                    var key = SgMapKey.Of(Eval(call.Args[1], env), call.Pos);
-                    if (map.Kind == SgKind.Nil) return SgValue.Nil;
-                    if (map.Kind != SgKind.Map) throw new SgRuntimeError(call.Pos, "internal error: delete expects a Map");
-                    map.MapValue!.Remove(key);
-                    return SgValue.Nil;
-                }
-
-                case "keys":
-                case "values": {
-                    var map = Eval(call.Args[0], env);
-                    var items = new List<SgValue>();
-                    if (map.Kind == SgKind.Map) {
-                        foreach (var key in SgValue.SortedKeys(map.MapValue!)) {
-                            items.Add(id.Name == "keys" ? key.ToValue() : map.MapValue![key]);
-                        }
-                    } else if (map.Kind != SgKind.Nil) {
-                        throw new SgRuntimeError(call.Pos, $"internal error: {id.Name} expects a Map");
-                    }
-                    return SgValue.List(items);
-                }
-            }
-
-            if (id.Name is "int64" or "float64" or "string" or "bool") {
-                // The conversion itself is performed by the type recorded on this call node.
-                return Eval(call.Args[0], env);
+            if (IsBuiltinName(id.Name)) {
+                // the arguments are evaluated here, then the builtin is applied to them - which is
+                // also what a 'defer println(x)' needs: the values are captured now, printed later
+                return ApplyBuiltin(id.Name, EvalArgs(call.Args, env), call.Pos, call);
             }
 
             var direct = LookupFunction(id.Name);
@@ -1085,17 +1030,209 @@ public sealed class Interpreter {
         _framePositions.Add(callPos);
         string savedPackage = _currentPackage;
         Enter(fn.File);
+        var frameDefers = new List<DeferredCall>();
+        _defers.Push(frameDefers);
         try {
-            ExecBlock(fn.Decl.Body, env);
-            return SgValue.Nil;
-        } catch (ReturnSignal ret) {
-            return ret.Value;
+            try {
+                ExecBlock(fn.Decl.Body, env);
+                return SgValue.Nil;
+            } catch (ReturnSignal ret) {
+                return ret.Value;
+            }
         } finally {
+            // Go's defer: runs on every return path - and while a panic or a runtime error unwinds,
+            // which is why it lives in a finally and not next to the return
+            _defers.Pop();
+            RunDefers(frameDefers);
             _frames.RemoveAt(_frames.Count - 1);
             _framePositions.RemoveAt(_framePositions.Count - 1);
             _depth--;
             _currentPackage = savedPackage;
         }
+    }
+
+    /// <summary>
+    /// Works out what a <c>defer</c> statement has left to do: the callee and the arguments are
+    /// evaluated now, so what is remembered is a callee that is already known plus values that are
+    /// already computed. That is Go's rule, and it is why <c>defer println(x)</c> prints the value
+    /// x had when the line was reached.
+    /// </summary>
+    private DeferredCall PrepareDeferred(DeferStmt d, Env env) {
+        var call = d.Call;
+        var pending = new DeferredCall { Position = call.Pos };
+
+        if (call.Callee is IdentExpr id) {
+            if (IsBuiltinName(id.Name)) {
+                pending.Builtin = id.Name;
+                pending.Args = EvalArgs(call.Args, env);
+                return pending;
+            }
+            if (_info.PackageRefs.TryGetValue(call, out var resolved) &&
+                _info.Functions.TryGetValue(resolved, out var recorded)) {
+                pending.Function = recorded;               // a static function, or one of a package
+                pending.Args = EvalArgs(call.Args, env);
+                return pending;
+            }
+            if (LookupFunction(id.Name) is { } direct) {
+                pending.Function = direct;
+                pending.Args = EvalArgs(call.Args, env);
+                return pending;
+            }
+            if (call.TypeArgs.Count > 0) {
+                string instanceName = MapName(id.Name) + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
+                if (_info.Functions.TryGetValue(instanceName, out var instance)) {
+                    pending.Function = instance;
+                    pending.Args = EvalArgs(call.Args, env);
+                    return pending;
+                }
+            }
+        } else if (call.Callee is SelectorExpr sel) {
+            if (_info.PackageRefs.TryGetValue(call, out var resolvedPackage) &&
+                _info.Functions.TryGetValue(resolvedPackage, out var packageFunction)) {
+                pending.Function = packageFunction;
+                pending.Args = EvalArgs(call.Args, env);
+                return pending;
+            }
+            var receiver = Eval(sel.Target, env);
+            if (receiver.Kind == SgKind.Nil) {
+                throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
+            }
+            if (receiver.Kind == SgKind.Object &&
+                receiver.ObjectValue!.Class.Methods.TryGetValue(sel.Name, out var method)) {
+                pending.Method = method;
+                var tail = EvalArgs(call.Args, env);
+                var withReceiver = new SgValue[tail.Length + 1];
+                withReceiver[0] = receiver;
+                Array.Copy(tail, 0, withReceiver, 1, tail.Length);
+                pending.Args = withReceiver;
+                return pending;
+            }
+        }
+
+        // anything else is a function value: evaluate it now, call it later
+        pending.Callee = Eval(call.Callee, env);
+        pending.Args = EvalArgs(call.Args, env);
+        return pending;
+    }
+
+    /// <summary>Runs the deferred calls of one frame, last written first. A defer that panics wins.</summary>
+    private void RunDefers(List<DeferredCall> frameDefers) {
+        for (int i = frameDefers.Count - 1; i >= 0; i--) {
+            var pending = frameDefers[i];
+            if (pending.Builtin != null) {
+                ApplyBuiltin(pending.Builtin, pending.Args, pending.Position);
+            } else if (pending.Function != null) {
+                CallFunction(pending.Function, pending.Args, pending.Position);
+            } else if (pending.Method != null) {
+                var receiver = pending.Args[0];
+                var rest = new SgValue[pending.Args.Length - 1];
+                Array.Copy(pending.Args, 1, rest, 0, rest.Length);
+                CallMethod(pending.Method, receiver.ObjectValue!, rest, pending.Position);
+            } else if (pending.Callee.Kind == SgKind.Closure) {
+                CallClosure(pending.Callee, pending.Args, pending.Position);
+            } else if (pending.Callee.Kind == SgKind.Function) {
+                CallFunction(pending.Callee.FunctionValue!, pending.Args, pending.Position);
+            } else {
+                throw new SgRuntimeError(pending.Position, "nil function value: the deferred call has no function");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- builtins
+
+    /// <summary>The names the interpreter handles itself, before any function of the program.</summary>
+    private static bool IsBuiltinName(string name) => name is "print" or "println" or "len" or "str" or
+        "panic" or "append" or "has" or "delete" or "keys" or "values" or
+        "int64" or "float64" or "string" or "bool";
+
+    /// <summary>
+    /// Applies a builtin to arguments that have already been evaluated. Keeping the two steps
+    /// separate is what lets <c>defer println(x)</c> evaluate <c>x</c> now and print it later.
+    /// </summary>
+    private SgValue ApplyBuiltin(string name, SgValue[] args, SourcePos pos, CallExpr? call = null) {
+        switch (name) {
+            case "print":
+            case "println": {
+                var sb = new StringBuilder();
+                for (int i = 0; i < args.Length; i++) {
+                    if (i > 0 && name == "println") sb.Append(' ');
+                    sb.Append(args[i].Display());
+                }
+                if (name == "println") sb.Append('\n');
+                _out.Write(sb.ToString());
+                return SgValue.Nil;
+            }
+
+            case "len": {
+                var target = args[0];
+                switch (target.Kind) {
+                    case SgKind.String: return SgValue.Int(target.StringValue!.Length);
+                    case SgKind.List: return SgValue.Int(target.ListValue!.Count);
+                    case SgKind.Map: return SgValue.Int(target.MapValue!.Count);
+                    case SgKind.Nil: return SgValue.Int(0);
+                    default: throw new SgRuntimeError(pos, $"internal error: len on {TypeWords.Describe(target.Kind)}");
+                }
+            }
+
+            case "str":
+                return SgValue.String(args[0].Display());
+
+            case "panic":
+                // the trace is taken now: by the time the exception reaches the top, the frames
+                // have been unwound
+                throw new SgPanic(pos, args[0].Display(), Trace());
+
+            case "append": {
+                var list = args[0];
+                var value = args[1];
+                if (list.Kind == SgKind.Nil) {
+                    // appending to a nil list creates one
+                    return SgValue.List(new List<SgValue> { value });
+                }
+                if (list.Kind != SgKind.List) {
+                    throw new SgRuntimeError(pos, "internal error: append expects a List");
+                }
+                list.ListValue!.Add(value);
+                return list;
+            }
+
+            case "has": {
+                var map = args[0];
+                var key = SgMapKey.Of(args[1], pos);
+                if (map.Kind == SgKind.Nil) return SgValue.False;
+                if (map.Kind != SgKind.Map) throw new SgRuntimeError(pos, "internal error: has expects a Map");
+                return SgValue.Bool(map.MapValue!.ContainsKey(key));
+            }
+
+            case "delete": {
+                var map = args[0];
+                var key = SgMapKey.Of(args[1], pos);
+                if (map.Kind == SgKind.Nil) return SgValue.Nil;
+                if (map.Kind != SgKind.Map) throw new SgRuntimeError(pos, "internal error: delete expects a Map");
+                map.MapValue!.Remove(key);
+                return SgValue.Nil;
+            }
+
+            case "keys":
+            case "values": {
+                var map = args[0];
+                var items = new List<SgValue>();
+                if (map.Kind == SgKind.Map) {
+                    foreach (var key in SgValue.SortedKeys(map.MapValue!)) {
+                        items.Add(name == "keys" ? key.ToValue() : map.MapValue![key]);
+                    }
+                } else if (map.Kind != SgKind.Nil) {
+                    throw new SgRuntimeError(pos, $"internal error: {name} expects a Map");
+                }
+                return SgValue.List(items);
+            }
+        }
+
+        if (name is "int64" or "float64" or "string" or "bool") {
+            // The conversion itself is performed by the type recorded on this call node.
+            return args[0];
+        }
+        throw new SgRuntimeError(pos, $"internal error: unknown builtin '{name}'");
     }
 
     // ---------------------------------------------------------------- helpers

@@ -40,6 +40,8 @@ public enum TokenKind {
     Is,
     /// <summary><c>static func</c> in an <c>impl</c> block: an associated function with no receiver.</summary>
     Static,
+    /// <summary><c>defer call()</c>: runs the call when the enclosing function returns.</summary>
+    Defer,
 
     // punctuation
     LParen,

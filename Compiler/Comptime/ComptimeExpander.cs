@@ -325,6 +325,12 @@ public sealed class ComptimeExpander {
                 for (int i = 0; i < r.Values.Count; i++) r.Values[i] = RewriteExpr(r.Values[i]);
                 return new List<Stmt> { r };
 
+            case DeferStmt d:
+                // the deferred call is expanded like any other expression in this position
+                return RewriteExpr(d.Call) is CallExpr rewritten
+                    ? new List<Stmt> { new DeferStmt(d.Pos, rewritten) }
+                    : new List<Stmt> { d };
+
             case ForRangeStmt fr:
                 fr.Subject = RewriteExpr(fr.Subject);
                 fr.Body.Stmts = ExpandStmts(fr.Body.Stmts);

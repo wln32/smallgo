@@ -149,6 +149,9 @@ public static class AstPrinter {
                 PrintBlock(sb, fr.Body, types, depth + 1);
                 break;
             }
+            case DeferStmt d:
+                sb.AppendLine($"{pad}defer {ExprText(d.Call, types)}");
+                break;
             case ReturnStmt r:
                 sb.AppendLine($"{pad}return{(r.Values.Count == 0 ? "" : " " + string.Join(", ", r.Values.Select(v => ExprText(v, types))))}");
                 break;

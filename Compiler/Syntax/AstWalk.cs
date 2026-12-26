@@ -40,6 +40,8 @@ public static class AstWalk {
                        ContainsFuncLiteral(forStmt.Post) || ContainsFuncLiteral(forStmt.Body);
             case ForRangeStmt range:
                 return ContainsFuncLiteral(range.Subject) || ContainsFuncLiteral(range.Body);
+            case DeferStmt defer:
+                return ContainsFuncLiteral(defer.Call);
             case ReturnStmt ret:
                 foreach (var value in ret.Values) {
                     if (ContainsFuncLiteral(value)) return true;
@@ -47,6 +49,33 @@ public static class AstWalk {
                 return false;
             default:
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// True when a <c>defer</c> appears anywhere in this body. A function literal starts a function
+    /// of its own, so a defer written inside one belongs to that literal and not to the body around
+    /// it - which is why this never looks inside an expression.
+    /// </summary>
+    public static bool ContainsDefer(Stmt? stmt) {
+        switch (stmt) {
+            case null:
+                return false;
+            case BlockStmt block:
+                foreach (var inner in block.Stmts) {
+                    if (ContainsDefer(inner)) return true;
+                }
+                return false;
+            case DeferStmt:
+                return true;
+            case IfStmt ifStmt:
+                return ContainsDefer(ifStmt.Then) || ContainsDefer(ifStmt.Else);
+            case ForStmt forStmt:
+                return ContainsDefer(forStmt.Init) || ContainsDefer(forStmt.Post) || ContainsDefer(forStmt.Body);
+            case ForRangeStmt range:
+                return ContainsDefer(range.Body);
+            default:
+                return false;                        // no other statement holds a statement
         }
     }
 
