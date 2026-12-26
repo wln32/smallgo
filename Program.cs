@@ -149,6 +149,7 @@ internal static class Program {
         string? output = null;
         string? cc = null;
         string? keep = null;
+        string? cOut = null;
         var paths = new List<string>();
         var opts = new CompileOptions { Run = false };
 
@@ -176,6 +177,14 @@ internal static class Program {
                         return 2;
                     }
                     keep = args[++i];
+                    continue;
+                case "--c-out":
+                case "--emit-c":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--c-out' needs a file name for the generated C, e.g. --c-out app.c");
+                        return 2;
+                    }
+                    cOut = args[++i];
                     continue;
                 case "--allow-file-read":
                     opts.AllowFileRead = true;
@@ -220,7 +229,7 @@ internal static class Program {
         compilation.Diagnostics.ReportAll(Console.Error);
 
         output ??= Path.ChangeExtension(paths[0], OperatingSystem.IsWindows() ? ".exe" : null);
-        return Knot.Backend.CBackend.Build(compilation, output, cc, keep, Console.Out, Console.Error);
+        return Knot.Backend.CBackend.Build(compilation, output, cc, keep, cOut, Console.Out, Console.Error);
     }
 
     /// <summary>Evaluates a lisp expression with the compiler's comptime library.</summary>

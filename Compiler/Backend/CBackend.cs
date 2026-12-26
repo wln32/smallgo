@@ -16,11 +16,19 @@ public static class CBackend {
     /// compiler output goes to <paramref name="err"/> (and to <paramref name="out"/> on success).
     /// </summary>
     public static int Build(Compilation compilation, string outputPath, string? cc, string? keepDirectory,
-        TextWriter @out, TextWriter err) {
-        string directory = keepDirectory ?? Path.Combine(Path.GetTempPath(), "knot-c-" + Environment.ProcessId);
+        string? cOutputPath, TextWriter @out, TextWriter err) {
+        // Where the generated C goes: --c-out names the file itself, --keep-c names a directory,
+        // and with neither it lives in a temp directory that is removed once gcc is done.
+        string directory;
+        string cFile;
+        if (cOutputPath != null) {
+            cFile = Path.GetFullPath(cOutputPath);
+            directory = Path.GetDirectoryName(cFile) ?? ".";
+        } else {
+            directory = keepDirectory ?? Path.Combine(Path.GetTempPath(), "knot-c-" + Environment.ProcessId);
+            cFile = Path.Combine(directory, Path.GetFileNameWithoutExtension(outputPath) + ".c");
+        }
         Directory.CreateDirectory(directory);
-
-        string cFile = Path.Combine(directory, Path.GetFileNameWithoutExtension(outputPath) + ".c");
         string headerFile = Path.Combine(directory, RuntimeHeaderName);
 
         File.WriteAllText(headerFile, KnotRuntimeC.Source, new UTF8Encoding(false));
@@ -38,7 +46,7 @@ public static class CBackend {
             "-lm",
         };
 
-        if (keepDirectory != null) @out.WriteLine($"knot: wrote {cFile}");
+        if (keepDirectory != null || cOutputPath != null) @out.WriteLine($"knot: wrote {cFile}");
 
         var info = new ProcessStartInfo(compiler) {
             RedirectStandardOutput = true,
@@ -74,7 +82,7 @@ public static class CBackend {
         }
         if (stderr.Length > 0) err.Write(stderr);
 
-        if (keepDirectory == null) {
+        if (keepDirectory == null && cOutputPath == null) {
             try { Directory.Delete(directory, recursive: true); } catch (Exception) { /* best effort */ }
         }
         @out.WriteLine($"knot: built {output}");

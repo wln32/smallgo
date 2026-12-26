@@ -401,7 +401,7 @@ function activate(context) {
 
         // semantic highlighting: the server sends the token stream from its symbol table, the
         // legend below is the same table in the same order (see SemanticTokensProvider)
-        const tokenTypes = ['namespace', 'class', 'method', 'property', 'function', 'variable', 'typeParameter'];
+        const tokenTypes = ['namespace', 'class', 'method', 'property', 'function', 'variable', 'typeParameter', 'keyword'];
         const tokenModifiers = ['declaration', 'definition', 'readonly'];
         const legend = new vscode.SemanticTokensLegend(tokenTypes, tokenModifiers);
 

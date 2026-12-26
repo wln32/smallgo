@@ -144,7 +144,7 @@ knot types  <files...>                打印 AST + 每个表达式的解析类�
 knot symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 knot tokens <file>                    打印 token 流
 knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
-knot build  <files...> [-o out] [--cc gcc] [--keep-c dir]
+knot build  <files...> [-o out] [--cc gcc] [--c-out file.c] [--keep-c dir]
                                       编译成 C，再交给 gcc 编出**原生 exe**（不需要 knot.exe/.NET）
 knot version | help
 
@@ -177,9 +177,14 @@ knot types examples\config.knot      # 可以看到被删除的分支已经不�
 
 ```powershell
 knot build examples\hello.knot -o hello.exe        # 找 PATH 上的 gcc（--cc 可指定）
-knot build app.knot -o app.exe --keep-c out        # 保留生成的 .c，方便看/调
+knot build app.knot -o app.exe --c-out gen\app.c   # 生成到指定路径（knot_rt.h 放它旁边）
+knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文件名自动
 .\hello.exe
 ```
+
+默认生成到临时目录、编完就删。三个开关控制它去哪：`--c-out <file.c>` 指定生成文件的**确切路径**
+（隐含保留，`knot_rt.h` 写在同一个目录里）；`--keep-c <dir>` 给一个目录、文件名按 exe 名自动取；
+两个都不给就是临时目录。`--cc <path>` 指定 C 编译器。
 
 **它只做后端**：词法、语法、comptime、类型检查、单态化一行没改，所以语言特性和解释器完全一致
 （`comptime` 和 lisp 是编译期的，压根不进 C 代码）。运行时里实现了和 `RuntimeValue` 一样的
@@ -188,7 +193,7 @@ knot build app.knot -o app.exe --keep-c out        # 保留生成的 .c，方便
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
 再和同一个 `.out` 逐字节比。当前 **32/32 通过**（4 个 `.mode` 是 dump 用例，不适用：`symbols`、
-`unexpanded`、`imports/main`、`packages/main`）。解释器套件 123 用例、LSP 121 条断言不受影响。
+`unexpanded`、`imports/main`、`packages/main`）。解释器套件 123 用例、LSP 135 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -983,7 +988,7 @@ stdout 必须和同一个 `.out` 逐字节相等：当前 32/32（`.mode` 的 du
 
 ```powershell
 .\lsp\bin\Debug\net10.0\knot-lsp.exe       # 编辑器启动它，而不是人手动跑
-.\tests\test-lsp.ps1                       # 脚本化驱动一次完整会话，121 条断言
+.\tests\test-lsp.ps1                       # 脚本化驱动一次完整会话，135 条断言
 $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\test-lsp.ps1   # 测原生版
 ```
 
@@ -992,13 +997,13 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 | 能力 | 说明 |
 |---|---|
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。**range 覆盖整个出错的构造**：`comptime (…)` 整段、`p.shapes.hidden` 整个成员访问、`secret: 2` 整个初始化器、`"not an int64"` 整个字面量——由解析树里"从诊断位置开始的最紧凑节点"决定（`NodeSpans`），声明级诊断（重复声明、`missing return` 等）只标到声明的**头一行**，声明类错误报在名字上；既没有节点也没有名字时，退回"那个位置上的标识符"长度 |
-| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown） |
+| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查 |
 | **跳转定义** | F12，可跨文件、跨包跳（`uri` + range）：`shapes.Point` 直接跳到那个包里的类声明 |
-| **补全** | `p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
+| **补全** | 内置函数（`print`/`println`/`len`/`append`/`has`/`delete`/`keys`/`values`/`str`，detail 就是签名）与 22 个关键字、8 个内置类型名；`p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
-| **语义着色** | `semanticTokens/full`：符号表直接变成 token 流——包名/类/方法/属性/函数/变量/类型参数各一种颜色，声明还带 `declaration`/`definition` 修饰，常量带 `readonly`。关键字/字符串/数字/注释仍交给 TextMate 语法（那是词法活） |
+| **语义着色** | `semanticTokens/full`：符号表直接变成 token 流——包名/类/方法/属性/函数/变量/类型参数各一种颜色，声明还带 `declaration`/`definition` 修饰，常量带 `readonly`。**关键字（token 类型 7）、内置类型名、内置函数名**也发 token（它们没有声明、不在符号表里，所以由词法器认出来），字符串/数字/注释仍交给 TextMate 语法 |
 | **快速修复** | `codeAction`（`quickfix`）三种：跨包调私有 → **Make 'X' public**（改到声明所在文件）；`undefined: colours` → **Import package "app/colours"**（按目录名找包，插在 import 之后）；未使用 import → **Remove unused import**（删整行） |
 | **包的支持** | `package` / `import` 关键字和包名有语法高亮；hover 包名（`shapes` 或 import 路径）显示包名、导入路径、文件数与 `package` 子句所在行；F12 跳到那个包的 `package` 子句；`import "` 里补全本模块的包路径 |
 | **文档大纲** | class → 属性/方法，函数/方法 → 参数/局部变量（`DocumentSymbol` 树） |

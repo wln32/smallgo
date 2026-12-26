@@ -132,6 +132,16 @@ $editedText = ($fixtureText + "`npublic func added() int64 {`n    return 7`n}`n"
 $session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"' + $fixtureVsUri + '","version":2},"contentChanges":[{"text":"' + $editedText + '"}]}}')
 $session += Frame ('{"jsonrpc":"2.0","id":41,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":21,"character":13}}}')
 
+# ---- keywords and builtin functions: no declaration, so hover/completion/tokens come from the
+# language surface. The fixture is still the active document here.
+# line 2 (0-based 1): "public class Point {" -> hover on 'class'
+$session += Frame ('{"jsonrpc":"2.0","id":60,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":1,"character":10}}}')
+# line 18 (0-based 17): "    println(total)" -> hover on 'println'
+$session += Frame ('{"jsonrpc":"2.0","id":61,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":17,"character":6}}}')
+# line 3 (0-based 2): "    public x int64" -> hover on 'int64'
+$session += Frame ('{"jsonrpc":"2.0","id":62,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":2,"character":14}}}')
+# completion at the start of a statement: builtin functions are offered next to the keywords
+$session += Frame ('{"jsonrpc":"2.0","id":63,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":17,"character":4}}}')
 # ---- a file full of duplicate declarations: the repeats are errors, the analysis goes on
 $dupDir = Join-Path $fixtureDir 'duplicates'
 $dupFile = Join-Path $dupDir 'main.knot'
@@ -450,6 +460,34 @@ for ($i = 0; $i -lt $dupTokenData.Count; $i += 5) {
 Check (@($dupTokens | Where-Object { $_.Line -eq 23 -and $_.Char -eq 8 -and $_.Type -eq 5 }).Count -eq 1) "semanticTokens colours the local of a duplicate body"
 Check ($null -ne $shutdown) "shutdown answered"
 
+# ---- keywords / builtin functions
+$keywordHover = $messages | Where-Object { $_.id -eq 60 } | Select-Object -First 1
+Check ($null -ne $keywordHover.result) "hover on a keyword answered"
+Check ($keywordHover.result.contents.value -like '*keyword*') "hover on 'class' says it is a keyword"
+Check ($keywordHover.result.contents.value -like '*auto-propert*') "hover on a keyword explains what it does"
+Check (($keywordHover.result.range.end.character - $keywordHover.result.range.start.character) -eq 'class'.Length) "the keyword range covers the word"
+
+$builtinHover = $messages | Where-Object { $_.id -eq 61 } | Select-Object -First 1
+Check ($builtinHover.result.contents.value -like '*builtin function*') "hover on 'println' says it is a builtin function"
+Check ($builtinHover.result.contents.value -like '*println(values...)*') "hover on a builtin shows its signature"
+Check (($builtinHover.result.range.end.character - $builtinHover.result.range.start.character) -eq 'println'.Length) "the builtin range covers the name"
+
+$typeHover = $messages | Where-Object { $_.id -eq 62 } | Select-Object -First 1
+Check ($typeHover.result.contents.value -like '*builtin type*') "hover on 'int64' says it is a builtin type"
+
+$surfaceCompletion = @(($messages | Where-Object { $_.id -eq 63 } | Select-Object -First 1).result.items)
+$surfaceLabels = @($surfaceCompletion | ForEach-Object { $_.label })
+Check ($surfaceLabels -contains 'println') "completion offers the builtin function 'println'"
+Check ($surfaceLabels -contains 'append') "completion offers the builtin function 'append'"
+Check ($surfaceLabels -contains 'package') "completion offers the 'package' keyword"
+$printlnItem = $surfaceCompletion | Where-Object { $_.label -eq 'println' } | Select-Object -First 1
+Check ($printlnItem.kind -eq 3) "a builtin function is completed as a Function"
+Check ($printlnItem.detail -like '*println(values...)*int64*' -or $printlnItem.detail -like '*println(values...)*void*') "the completion detail carries the signature"
+$intItem = $surfaceCompletion | Where-Object { $_.label -eq 'int64' } | Select-Object -First 1
+Check ($intItem.detail -like '*64-bit signed integer*') "a builtin type completes with what it is"
+
+# semantic tokens: the legend grew a 'keyword' entry at index 7
+Check (@($initialize.result.capabilities.semanticTokensProvider.legend.tokenTypes)[7] -eq 'keyword') "the legend has 'keyword' as token type 7"
 Write-Host ""
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red

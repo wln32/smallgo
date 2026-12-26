@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Knot.Diagnostics;
 using Knot.Semantics;
+using Knot.Syntax;
 
 namespace Knot.Lsp;
 
@@ -21,13 +22,14 @@ public static class SemanticTokensProvider {
     private const int TypeFunction = 4;
     private const int TypeVariable = 5;
     private const int TypeTypeParameter = 6;
+    private const int TypeKeyword = 7;
 
     private const int ModDeclaration = 1 << 0;
     private const int ModDefinition = 1 << 1;
     private const int ModReadonly = 1 << 2;
 
     public static readonly string[] TokenTypes = {
-        "namespace", "class", "method", "property", "function", "variable", "typeParameter",
+        "namespace", "class", "method", "property", "function", "variable", "typeParameter", "keyword",
     };
 
     public static readonly string[] TokenModifiers = { "declaration", "definition", "readonly" };
@@ -67,6 +69,12 @@ public static class SemanticTokensProvider {
             Add(package.Position, package.Length, TypeNamespace, package.DeclaredAt.Line > 0 ? ModDefinition : 0);
         }
 
+        // ---- the language surface: keywords, builtin types and builtin functions have no
+        // declaration, so they never show up as an occurrence. The lexer knows what the words are.
+        foreach (var token in KeywordTokens(path, source)) {
+            Add(token.Position, token.Length, token.Type, 0);
+        }
+
         // ---- encode: the protocol wants (deltaLine, deltaStart, length, type, modifiers) sorted
         tokens.Sort((a, b) => a.Line != b.Line ? a.Line.CompareTo(b.Line) : a.Character.CompareTo(b.Character));
         var data = new JsonArray();
@@ -102,6 +110,33 @@ public static class SemanticTokensProvider {
             if (!seen.Add((position.Line, position.Column))) return;   // monomorphized copies repeat positions
             tokens.Add((position.Line, position.Column, length, type, modifiers));
         }
+    }
+
+    /// <summary>
+    /// Keyword tokens, builtin type names and builtin function names, straight from the lexer: no
+    /// declaration exists for any of them, so the symbol table has nothing to say about them.
+    /// A word that already got a token from an occurrence (a same-named local, say) is skipped by
+    /// the caller's position set.
+    /// </summary>
+    private static IEnumerable<(SourcePos Position, int Length, int Type)> KeywordTokens(string path, string source) {
+        var tokens = new List<(SourcePos, int, int)>();
+        if (source.Length == 0) return tokens;
+
+        var lexer = new Lexer(path, source, new DiagnosticBag());
+        foreach (var token in lexer.Tokenize()) {
+            if (token.Kind is TokenKind.Identifier) {
+                if (LanguageSurface.IsBuiltinType(token.Text)) {
+                    tokens.Add((token.Pos, token.Text.Length, TypeClass));
+                } else if (LanguageSurface.IsBuiltinFunction(token.Text)) {
+                    tokens.Add((token.Pos, token.Text.Length, TypeFunction));
+                }
+                continue;
+            }
+            if (token.Kind is >= TokenKind.Class and <= TokenKind.Impl) {
+                tokens.Add((token.Pos, token.Text.Length, TypeKeyword));
+            }
+        }
+        return tokens;
     }
 
     private static int TokenTypeOf(Symbol symbol) {

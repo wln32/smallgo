@@ -14,14 +14,11 @@ namespace Knot.Lsp;
 /// </list>
 /// </summary>
 public static class CompletionProvider {
-    private static readonly string[] Keywords = {
-        "class", "func", "if", "else", "for", "range", "return", "var", "const",
-        "break", "continue", "nil", "true", "false", "public", "private", "comptime", "where", "trait", "impl",
-    };
+    // keywords, builtin types and builtin functions all come from LanguageSurface: the same list
+    // hover and semantic highlighting describe
+    private static string[] Keywords => LanguageSurface.Keywords;
 
-    private static readonly string[] BuiltinTypes = {
-        "int64", "float64", "bool", "string", "List", "Map", "Nullable", "Tuple",
-    };
+    private static string[] BuiltinTypes => LanguageSurface.BuiltinTypes;
 
     // CompletionItemKind values from the LSP spec
     private const int KindMethod = 2;
@@ -365,7 +362,11 @@ public static class CompletionProvider {
         }
 
         foreach (var typeName in BuiltinTypes) {
-            items.Add(Item(typeName, KindTypeParameter, "builtin type"));
+            items.Add(Item(typeName, KindTypeParameter, LanguageSurface.DescribeBuiltinType(typeName) ?? "builtin type"));
+        }
+        // builtin functions: print, len, append, ... with the signature they accept
+        foreach (var builtin in LanguageSurface.Builtins) {
+            items.Add(Item(builtin.Name, KindFunction, builtin.Signature));
         }
         foreach (var keyword in Keywords) {
             items.Add(Item(keyword, KindKeyword, "keyword"));

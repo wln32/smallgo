@@ -484,7 +484,7 @@ public sealed class LspServer {
     }
 
     private void HandleHover(JsonNode? id, JsonNode? parameters) {
-        var (_, pos) = ResolvePosition(parameters);
+        var (path, pos) = ResolvePosition(parameters);
         var occurrence = _compilation?.Result.OccurrenceAt(pos);
         var symbol = occurrence?.Symbol;
         if (occurrence == null || symbol == null) {
@@ -494,6 +494,15 @@ public sealed class LspServer {
                 _connection.Respond(id, new JsonObject {
                     ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = PackageHover(package) },
                     ["range"] = PositionRange(package.Position, package.Length),
+                });
+                return;
+            }
+            // a keyword, a builtin function or a builtin type: they have no declaration in the
+            // source, so there is no symbol to describe - the language surface describes them
+            if (BuiltinHover(path, pos) is { } builtin) {
+                _connection.Respond(id, new JsonObject {
+                    ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = builtin.Value },
+                    ["range"] = PositionRange(builtin.Start, builtin.Length),
                 });
                 return;
             }
@@ -512,6 +521,59 @@ public sealed class LspServer {
         });
     }
 
+    /// <summary>
+    /// Hover for a name that has no declaration: a keyword, a builtin function or a builtin type.
+    /// The word under the cursor is taken from the source, since there is no symbol to ask.
+    /// </summary>
+    private (string Value, SourcePos Start, int Length)? BuiltinHover(string? path, SourcePos pos) {
+        if (path == null || pos.Line <= 0) return null;
+        if (!_sources.TryGetValue(pos.File, out var source)) return null;
+
+        int offset = OffsetOf(source, pos);
+        if (offset < 0 || offset > source.Length) return null;
+        int start = offset < source.Length ? offset : offset - 1;
+        while (start > 0 && IsWordChar(source[start - 1])) start--;
+        int end = start;
+        while (end < source.Length && IsWordChar(source[end])) end++;
+        if (start >= end) return null;
+
+        string word = source.Substring(start, end - start);
+        string? value = null;
+        if (LanguageSurface.DescribeKeyword(word) is { } keyword) {
+            value = $"```knot\n{word}\n```\nkeyword — {keyword}";
+        } else if (LanguageSurface.FindBuiltin(word) is { } builtin) {
+            value = $"```knot\n{builtin.Signature}\n```\nbuiltin function — {builtin.Doc}";
+        } else if (LanguageSurface.DescribeBuiltinType(word) is { } type) {
+            value = $"```knot\n{word}\n```\nbuiltin type — {type}";
+        }
+        if (value == null) return null;
+
+        var startPos = PositionAt(source, start);
+        return (value, startPos, end - start);
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>The source offset a 1-based line/column points at.</summary>
+    private static int OffsetOf(string source, SourcePos pos) {
+        int line = 1;
+        int at = 0;
+        while (line < pos.Line && at < source.Length) {
+            if (source[at] == '\n') line++;
+            at++;
+        }
+        return Math.Min(source.Length, at + Math.Max(0, pos.Column - 1));
+    }
+
+    /// <summary>The 1-based position of a source offset.</summary>
+    private static SourcePos PositionAt(string source, int offset) {
+        int line = 1;
+        int column = 1;
+        for (int i = 0; i < offset && i < source.Length; i++) {
+            if (source[i] == '\n') { line++; column = 1; } else { column++; }
+        }
+        return new SourcePos("", line, column, offset);
+    }
     private static string PackageHover(PackageReference package) {
         string where = package.DeclaredAt.Line > 0
             ? $"declared at line {package.DeclaredAt.Line}"
