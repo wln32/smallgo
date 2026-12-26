@@ -132,7 +132,9 @@ public static class SemanticTokensProvider {
                 }
                 continue;
             }
-            if (token.Kind is >= TokenKind.Class and <= TokenKind.Is) {
+            // every keyword - the newest ones (static, defer, extern) sit after 'is' in the token
+            // enum, so the range has to reach the last of them
+            if (token.Kind is >= TokenKind.Class and <= TokenKind.Extern) {
                 tokens.Add((token.Pos, token.Text.Length, TypeKeyword));
             }
         }

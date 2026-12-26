@@ -123,6 +123,7 @@ $session += Frame ('{"jsonrpc":"2.0","id":31,"method":"textDocument/codeAction",
 # line 2 of unused.knot: the import is never used, so "Remove unused import colours" is offered
 $session += Frame ('{"jsonrpc":"2.0","id":32,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"' + $unusedUri + '"},"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":8}},"context":{"diagnostics":[]}}}')
 
+
 # switching tabs sends nothing: a request on a file that is open but no longer the active one
 # must still be answered (the server moves the program to it)
 $session += Frame ('{"jsonrpc":"2.0","id":40,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $fixtureVsUri + '"},"position":{"line":15,"character":4}}}')
@@ -162,6 +163,20 @@ $session += Frame ('{"jsonrpc":"2.0","id":52,"method":"textDocument/definition",
 $session += Frame ('{"jsonrpc":"2.0","id":53,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $dupUri + '"},"position":{"line":23,"character":18}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":54,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $dupUri + '"}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":55,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"' + $dupUri + '"}}}')
+
+
+# ---- extern func: a declaration C provides (its own tiny module, so nothing else is affected)
+$externDir = Join-Path $fixtureDir 'extern'
+$externFile = Join-Path $externDir 'main.knot'
+$externUri = 'file:///' + ((Resolve-Path $externFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $externFile).Path.Substring(2).Replace('\', '/'))
+$externText = ([System.IO.File]::ReadAllText($externFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $externUri + '","languageId":"knot","version":1,"text":"' + $externText + '"}}}')
+# line 8 (0-based 7): println(sqrt(16.0)) - hover says it is an extern, definition lands on the declaration
+$session += Frame ('{"jsonrpc":"2.0","id":70,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $externUri + '"},"position":{"line":7,"character":13}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":71,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $externUri + '"},"position":{"line":7,"character":13}}}')
+# line 9 (0-based 8): println(absolute(-3)) - the C symbol differs from the Knot name, so hover names it
+$session += Frame ('{"jsonrpc":"2.0","id":72,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $externUri + '"},"position":{"line":8,"character":13}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":73,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $externUri + '"}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -495,6 +510,19 @@ Check ($surfaceLabels -contains 'is') "completion offers the 'is' keyword"
 # semantic tokens: the legend grew a 'keyword' entry at index 7
 Check (@($initialize.result.capabilities.semanticTokensProvider.legend.tokenTypes)[7] -eq 'keyword') "the legend has 'keyword' as token type 7"
 Write-Host ""
+# ---- extern func: hover, definition and the outline
+$externHover = $messages | Where-Object { $_.id -eq 70 } | Select-Object -First 1
+Check ($null -ne $externHover -and $externHover.result.contents.value -like '*sqrt : float64*') "extern: hover shows the signature"
+Check ($externHover.result.contents.value -like '*extern: C provides it*') "extern: hover says C provides it"
+$externDefinition = $messages | Where-Object { $_.id -eq 71 } | Select-Object -First 1
+Check ($null -ne $externDefinition.result -and $externDefinition.result.range.start.line -eq 3) "extern: definition lands on the declaration"
+$externAliasHover = $messages | Where-Object { $_.id -eq 72 } | Select-Object -First 1
+Check ($externAliasHover.result.contents.value -like '*extern: C symbol*kn_abs64*') "extern: hover names the C symbol an 'as' gave it"
+$externOutline = $messages | Where-Object { $_.id -eq 73 } | Select-Object -First 1
+$externOutlineNames = @($externOutline.result | ForEach-Object { $_.name })
+Check ($externOutlineNames -contains 'sqrt') "extern: the outline lists the extern function"
+Check ($externOutlineNames -contains 'absolute') "extern: the outline lists it under its Knot name"
+
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
     Write-Host "--- server stderr ---"

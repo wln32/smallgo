@@ -512,8 +512,19 @@ public sealed class LspServer {
 
         string kind = symbol.Kind.ToString().ToLowerInvariant();
         string owner = symbol.Owner != null ? $" in {symbol.Owner.Name}" : "";
+        // an 'extern func' is provided by C: say so, and name the C symbol it calls
+        string externNote = "";
+        var externFunction = symbol.Kind == SymbolKind.Function
+            ? _compilation?.Result.Functions.Values.FirstOrDefault(f => f.IsExtern && ReferenceEquals(f.Symbol, symbol))
+            : null;
+        if (externFunction != null) {
+            string cName = externFunction.ExternName ?? externFunction.Name;
+            externNote = cName == externFunction.Name
+                ? ", extern: C provides it"
+                : $", extern: C symbol '{cName}'";
+        }
         string value = $"```knot\n{symbol.Name} : {symbol.Type.Display}\n```\n" +
-                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}";
+                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}{externNote}";
 
         _connection.Respond(id, new JsonObject {
             ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = value },

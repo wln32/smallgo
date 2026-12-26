@@ -1,0 +1,10 @@
+// LSP fixture: extern declarations (C provides them). Hover has to say so and name the C symbol,
+// definition has to land on the declaration, the outline has to list both, and 'extern' has to be
+// coloured as a keyword.
+extern func sqrt(x float64) float64
+extern func absolute(x int64) int64 as "kn_abs64"
+
+public func main() {
+    println(sqrt(16.0))
+    println(absolute(-3))
+}
