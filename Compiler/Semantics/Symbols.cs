@@ -237,26 +237,6 @@ public sealed class FuncInfo {
         Decl = decl;
     }
 
-    /// <summary>
-    /// How many frame slots this function needs: one for each parameter and each local the checker
-    /// declared inside it (an inline function literal is a function of its own and counts its
-    /// own). Filled in once the body has been checked.
-    /// </summary>
-    public int SlotCount { get; set; }
-
-    /// <summary>The slot of each declared parameter, in the order of <see cref="ParamNames"/>.</summary>
-    public int[] ParamSlots { get; set; } = Array.Empty<int>();
-
-    /// <summary>The slot of the receiver, or -1 for a function that has none.</summary>
-    public int ReceiverSlot { get; set; } = -1;
-
-    /// <summary>
-    /// One entry per slot: true where the variable is captured by a nested function literal and so
-    /// has to live in a cell both can share. Null when nothing is captured, which is the common
-    /// case - the interpreter then keeps every local in the frame array itself.
-    /// </summary>
-    public bool[]? CellSlots { get; set; }
-
     public bool IsMethod => Owner != null;
 
     /// <summary>

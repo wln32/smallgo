@@ -198,14 +198,6 @@ public sealed class Param : Node {
     public SourcePos NamePos { get; set; }
     public TypeRef Type { get; }
 
-    /// <summary>
-    /// Which slot of the frame this parameter is. Filled by the checker, while it binds the
-    /// parameters of the function this belongs to - the parser leaves it at -1, and the
-    /// interpreter reads it afterwards. One slot per variable, so reading a local is an array
-    /// index instead of a name lookup.
-    /// </summary>
-    public int Slot { get; set; } = -1;
-
     public Param(SourcePos pos, string name, TypeRef type) : base(pos) {
         Name = name;
         Type = type;
@@ -401,12 +393,6 @@ public sealed class LocalVarDecl : Stmt {
     public Expr? Init { get; set; }
     public bool IsConst { get; }
 
-    /// <summary>
-    /// The frame slot this declaration owns. Filled by the checker when it declares the variable,
-    /// which is the only place that knows; the interpreter writes the value there. -1 until then.
-    /// </summary>
-    public int Slot { get; set; } = -1;
-
     public LocalVarDecl(SourcePos pos, string name, TypeRef? type, Expr? init, bool isConst) : base(pos) {
         Name = name;
         Type = type;
@@ -425,15 +411,6 @@ public sealed class MultiAssignStmt : Stmt {
     public bool IsDefine { get; }
     public Expr Value { get; set; }
 
-    /// <summary>
-    /// One frame slot per name, in order; -1 where the name is not a frame slot. Filled by the
-    /// checker when the statement declares its names ('q, r := f()'), and read by the interpreter.
-    /// </summary>
-    public List<int> Slots { get; } = new();
-
-    /// <summary>How many frames out each slot is, parallel to <see cref="Slots"/>.</summary>
-    public List<int> SlotHops { get; } = new();
-
     public MultiAssignStmt(SourcePos pos, List<string> names, bool isDefine, Expr value) : base(pos) {
         Names = names;
         IsDefine = isDefine;
@@ -445,12 +422,6 @@ public sealed class ShortDeclStmt : Stmt {
     public string Name { get; }
     public SourcePos NamePos { get; set; }
     public Expr Init { get; set; }
-
-    /// <summary>
-    /// The frame slot this declaration owns. Filled by the checker when it declares the variable;
-    /// -1 until then.
-    /// </summary>
-    public int Slot { get; set; } = -1;
 
     public ShortDeclStmt(SourcePos pos, string name, Expr init) : base(pos) {
         Name = name;
@@ -528,13 +499,6 @@ public sealed class ForRangeStmt : Stmt {
     public SourcePos ValuePos { get; set; }
     public Expr Subject { get; set; }
     public BlockStmt Body { get; }
-
-    /// <summary>
-    /// Frame slots of the two loop variables, or -1 where there is no such name. Filled by the
-    /// checker when it binds the loop's names, read by the interpreter on every iteration.
-    /// </summary>
-    public int KeySlot { get; set; } = -1;
-    public int ValueSlot { get; set; } = -1;
 
     public ForRangeStmt(SourcePos pos, string? keyName, string? valueName, Expr subject, BlockStmt body) : base(pos) {
         KeyName = keyName;
@@ -668,21 +632,6 @@ public sealed class IdentExpr : Expr {
     /// Worked out once, so that reading a variable does not build a string every time.
     /// </summary>
     public string? ResolvedName { get; set; }
-
-    /// <summary>
-    /// The frame slot this name resolves to, or -1 when it is not a local of the running frame (a
-    /// global, a function, a builtin). Filled by the checker when it resolves the name - this is
-    /// per *use*, not per variable: the same variable read from inside a closure is a different
-    /// pair. Together with <see cref="Hops"/> it is what makes reading a local an array index.
-    /// </summary>
-    public int Slot { get; set; } = -1;
-
-    /// <summary>
-    /// How many frames out the slot lives: 0 for a local of the function being executed, 1 for one
-    /// the closure captured from the function that made it, and so on. Filled by the checker
-    /// together with <see cref="Slot"/>.
-    /// </summary>
-    public int Hops { get; set; }
 
     public IdentExpr(SourcePos pos, string name) : base(pos) {
         Name = name;
