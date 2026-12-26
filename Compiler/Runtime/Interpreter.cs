@@ -1231,6 +1231,9 @@ public sealed class Interpreter {
     }
 
     private KnValue CallFunction(FuncInfo fn, KnValue[] args, SourcePos callPos) {
+        // an extern is answered in C# when the interpreter knows it (the standard library's two
+        // clock calls); one it does not know never gets this far, because the driver says so first
+        if (fn.IsExtern) return ExternBridge.Invoke(fn.ExternName ?? fn.Name, args, callPos);
         var env = new Env(_root);
         for (int i = 0; i < fn.ParamNames.Length; i++) env.Define(fn.ParamNames[i], args[i]);
         return ExecuteBody(fn, env, callPos);

@@ -181,9 +181,11 @@ public static class Driver {
         }
         compilation.Diagnostics.ReportAll(opts.Err);
 
-        // an 'extern func' is C code: the interpreter cannot call it, so a program that declares one
-        // can only be run as a native build
-        var externFunction = compilation.Result.Functions.Values.FirstOrDefault(f => f.IsExtern);
+        // an 'extern func' is C code: the interpreter can answer the few the standard library needs
+        // (the clock) but not one of the program's own, so a program that declares one of those can
+        // only be run as a native build
+        var externFunction = compilation.Result.Functions.Values.FirstOrDefault(
+            f => f.IsExtern && !ExternBridge.IsBridged(f.ExternName ?? f.Name));
         if (externFunction != null) {
             opts.Err.WriteLine($"knot: '{externFunction.DisplayName}' is an extern function: the interpreter cannot call C - build it with 'knot build'");
             return 1;

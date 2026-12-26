@@ -12,7 +12,10 @@
 #ifndef KNOT_RT_HPP
 #define KNOT_RT_HPP
 
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +42,25 @@ using kn_int64 = int64_t;
 using kn_int32 = int32_t;   /* also what a rune literal ('a') is */
 using kn_float64 = double;
 using kn_bool = bool;
+
+/* ======================================================================== time */
+
+/* The two calls the standard library's std/time is built on: the wall clock and sleeping.
+   <chrono> and <thread> are the standard library, so neither needs a platform header or a
+   library to link - on Windows they are the same code the interpreter's C# answers.
+
+   They are the only functions in this header with C linkage: an 'extern func' in Knot becomes an
+   extern "C" declaration in the generated file, and the definition has to be the same symbol.
+   std/time is what declares them, so a program that does not import it emits neither. */
+extern "C" kn_int64 kn_time_now_ms() {
+    using namespace std::chrono;
+    return (kn_int64)duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+extern "C" void kn_time_sleep_ms(kn_int64 ms) {
+    if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds((long long)ms));
+}
+
 
 /* ========================================================== stopping a program */
 

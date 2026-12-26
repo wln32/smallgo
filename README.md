@@ -1283,6 +1283,43 @@ character boundary: offset 2 of a 7-byte string`），两个后端逐字一致�
 都是 false），最后一次"文本 → 最近 float64"用原语（C++ `strtod` / .NET `double.Parse`，两边都是
 正确舍入，因此值相同）：`str(f)` 写出来的，`ParseFloat` 读回来是同一个 `float64`。
 
+### `std/time`：时钟与日历（UTC）
+
+一个时刻就是 `int64`——Unix 纪元以来的**毫秒**——所以时间运算是语言本来就有的算术。
+
+```go
+import "std/time"
+
+now := time.Now()
+time.Sleep(30)
+println(time.Since(now) >= 20)              // 睡过了吗
+println(time.Iso(now))                      // 2024-05-03T13:54:36.789Z
+println(time.Year(now), time.Month(now), time.Day(now))
+println(time.WeekdayName(now), time.DurationString(3723000))   // Friday 1h2m3s
+```
+
+| API | 说明 |
+|---|---|
+| `Now()` `Since(start)` `Sleep(ms)` | 时钟（**原生**，见下） |
+| `Year` `Month` `Day` `Hour` `Minute` `Second` `Millis` | 拆 UTC 日历字段 |
+| `Weekday`(0=周日) `WeekdayName` `DayOfYear` `MonthName` | |
+| `Make(y, mo, d, h, mi, s)` | 反向拼成时刻，字段越界按日历进位（月 13 = 次年 1 月，日 0 = 上月末） |
+| `IsLeapYear` `DaysInMonth` | |
+| `Date`(2024-05-03) `Clock`(12:34:56) `Iso`(…Z) | 格式化 |
+| `ParseIso(s) (int64, bool)` | `Iso` 的逆；只认 `Iso` 这一种写法 |
+| `DurationString(ms)` | `150ms` / `1s` / `1h2m3s`（负数带 `-`） |
+
+日历算法（Hinnant 的 `days_from_civil` 及其逆）是纯算术，所以**两个后端算出来完全一样**；只有读时钟和
+睡觉是 C。
+
+**原生部分怎么接的**：`std/time` 里两行 `extern func`（`kn_time_now_ms`、`kn_time_sleep_ms`，都是包私有），
+C++ 运行时用 `<chrono>` / `<thread>` 各给它一个 `extern "C"` 定义（标准库，不需要平台头文件，也不需要
+额外的 `--link`），解释器则在 `ExternBridge` 里用 C# 回答同名符号（`DateTimeOffset.UtcNow` / `Thread.Sleep`）。
+所以 `knot run` 和 `knot build` 都能跑带 `std/time` 的程序——而**程序自己**声明的 `extern func` 仍然只有
+`knot build` 能跑（解释器没有 C），`Driver` 只放行桥接表里的那些。
+
+目前**只做 UTC**：本地时区要有 tz 数据，得再加一个原生调用。
+
 ### `std/list` 与 `std/map`：内建容器上的方法
 
 两个包用 `impl List[T] { … }` / `impl Map[K, V] { … }` 声明方法。`impl` 块里的方法会被改写成
