@@ -18,6 +18,9 @@ if (-not (Test-Path $exe)) {
     exit 1
 }
 
+# every case runs under the process limits (wall clock, CPU time, working set): see limits.ps1
+. (Join-Path $PSScriptRoot 'limits.ps1')
+
 $stdoutFile = $null
 $stderrFile = $null
 
@@ -53,22 +56,16 @@ function Get-CaseMode([string]$caseFile) {
 }
 
 function Invoke-Knot([string[]]$runArgs, [string]$mode = 'run') {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $exe
-    $psi.Arguments = $mode + ' ' + (($runArgs | ForEach-Object { '"' + $_ + '"' }) -join ' ')
-    $psi.UseShellExecute = $false
-    $psi.WorkingDirectory = $repo
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $outText = $proc.StandardOutput.ReadToEnd()
-    $errText = $proc.StandardError.ReadToEnd()
-    $proc.WaitForExit()
-    $script:lastExitCode = $proc.ExitCode
-    $script:lastStdout = Normalize $outText
-    $script:lastStderr = Normalize $errText
-    $proc.Dispose()
+    # every case runs under the limits: a program that hangs or eats memory is killed and the case
+    # fails with the reason, instead of holding the machine
+    $parts = @($mode.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
+    $result = Invoke-WithLimits -Exe $exe -Arguments ($parts + $runArgs) -WorkingDirectory $repo
+    if ($result.Killed) {
+        Write-Host ("KILLED by the limits: {0} ({1})" -f $result.Reason, ($runArgs -join ' ')) -ForegroundColor Red
+    }
+    $script:lastExitCode = $result.ExitCode
+    $script:lastStdout = Normalize $result.StdOut
+    $script:lastStderr = Normalize $result.StdErr
 }
 
 function Get-Cases([string]$kind) {

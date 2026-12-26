@@ -21,6 +21,7 @@ if (-not (Test-Path $exe)) {
 }
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) 'knot-c-cases'
+. (Join-Path $PSScriptRoot 'limits.ps1')
 if (Test-Path $work) { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
@@ -70,16 +71,25 @@ foreach ($case in $cases) {
     $buildArgs = @('build') + $inputs + @('-o', $target)
     if ($Keep) { $buildArgs += @('--keep-c', $keepDir) }
     if ($Gc) { $buildArgs += @('--gc') }
-    $buildOutput = & $exe @buildArgs 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $target)) {
+    $build = Invoke-WithLimits -Exe $exe -Arguments $buildArgs -WorkingDirectory $repo
+    if ($build.Killed -or $build.ExitCode -ne 0 -or -not (Test-Path $target)) {
         Write-Host ("FAIL {0}: knot build failed" -f $case.Name) -ForegroundColor Red
-        Write-Host ($buildOutput.Trim() -split "`n" | Select-Object -First 6 | Out-String).Trim()
+        if ($build.Killed) { Write-Host ("  killed: {0}" -f $build.Reason) -ForegroundColor DarkYellow }
+        $buildLog = ($build.StdOut + $build.StdErr)
+        Write-Host ($buildLog.Trim() -split "`n" | Select-Object -First 6 | Out-String).Trim()
         $fail++
         continue
     }
 
-    $stdout = & $target 2>$null | Out-String
-    $stderr = & $target 2>&1 3>$null | Out-String
+    # the built program runs under the same limits as everything else
+    $run = Invoke-WithLimits -Exe $target
+    if ($run.Killed) {
+        Write-Host ("FAIL {0}: killed by the limits - {1}" -f $case.Name, $run.Reason) -ForegroundColor Red
+        $fail++
+        continue
+    }
+    $stdout = $run.StdOut
+    $stderr = $run.StdErr
     $expected = (Get-Content -Raw $outFile) -replace "`r`n", "`n"
     $actual = ($stdout -replace "`r`n", "`n")
     if ($actual.TrimEnd() -ne $expected.TrimEnd()) {
