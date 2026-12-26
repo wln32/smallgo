@@ -1,0 +1,2177 @@
+using System.Globalization;
+using System.Text;
+using Knot.Diagnostics;
+using Knot.Semantics;
+using Knot.Syntax;
+
+namespace Knot.Backend;
+
+/// <summary>
+/// Emits one C++ file for a checked Knot program.
+///
+/// The front end has already done the hard parts - comptime ran, generics are monomorphized,
+/// every expression has a type - so the emitter only has to be faithful. What makes it unlike a
+/// bytecode writer is that the types are all known, so nothing is boxed: an int64 is an
+/// <c>kn_int64</c>, a <c>List[int64]</c> is a <c>KnList&lt;kn_int64&gt;*</c>, a class is a struct
+/// with methods, a trait is an abstract base class. There is no tagged union anywhere.
+///
+/// Two rules keep the emitted code honest:
+///   - every expression that is not a literal or a name lands in a fresh temporary, because C++
+///     leaves the evaluation order of operands unspecified and Knot's is left to right;
+///   - break and continue are explicit gotos, so a loop whose body contains another loop or a
+///     return still behaves the way the interpreter's does.
+/// </summary>
+public sealed class CppEmitter {
+    private readonly CheckResult _info;
+
+    /// <summary>
+    /// Reserved for the two things the generated source does not carry yet: '#line' directives
+    /// per statement, and the Knot call stack a --debug build prints under a panic. Both are
+    /// wired to the compiler's own --debug switch (see <see cref="DebugTrace"/>), so turning them
+    /// on is a change here and nowhere else.
+    /// </summary>
+    private readonly bool _debug;
+
+    public static string Emit(Compilation compilation, bool debug) =>
+        new CppEmitter(compilation.Result, debug).Run();
+
+    private CppEmitter(CheckResult info, bool debug) {
+        _info = info;
+        _debug = debug;
+    }
+
+    // ---------------------------------------------------------------- buffers
+
+    // Everything is emitted into its own buffer and assembled in Run(): a string literal, a tuple
+    // struct or a function thunk can be discovered in the middle of a function body but has to be
+    // declared before it.
+    private readonly StringBuilder _lits = new();
+    private readonly StringBuilder _shapes = new();
+    private readonly StringBuilder _types = new();
+    private readonly StringBuilder _thunks = new();
+    private readonly StringBuilder _protos = new();
+    private readonly StringBuilder _bodies = new();
+
+    // ------------------------------------------------------------ name tables
+
+    private readonly Dictionary<string, string> _classId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _traitId = new(StringComparer.Ordinal);
+    private readonly Dictionary<FuncInfo, string> _funcId = new();
+    private readonly Dictionary<string, string> _globalId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _literalId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _tupleId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _fnTypeId = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _emittedShapes = new(StringComparer.Ordinal);
+    private readonly Dictionary<FuncInfo, string> _thunkId = new();
+    private readonly Dictionary<FuncInfo, string> _envName = new();
+    private readonly Dictionary<FuncInfo, List<(string Name, SgType Type)>> _literalCaptures = new();
+    private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
+    private readonly HashSet<FuncInfo> _literals = new();
+
+    // ------------------------------------------------------- per function state
+
+    /// <summary>
+    /// What a Knot name means in the generated code. A captured variable lives in a cell - one
+    /// slot in the collected heap that the function and every closure over it point at - which is
+    /// what makes capture by reference work: both sides read and write through the same cell.
+    /// </summary>
+    private readonly record struct Binding(string Cpp, bool IsCell, SgType Type) {
+        /// <summary>The binding as an expression: the value itself, or the cell's contents.</summary>
+        public string Read => IsCell ? Cpp + "->value" : Cpp;
+    }
+
+    private StringBuilder _fn = new();
+    private int _indent;
+    private int _temp;
+    private int _label;
+    private FuncInfo? _current;
+    private readonly Stack<Dictionary<string, Binding>> _scopes = new();
+    /// <summary>
+    /// One entry per loop being emitted. A loop the emitter could spell as a real C++ <c>for</c>
+    /// takes <c>break</c>/<c>continue</c> keywords; the ones that needed labels keep the two
+    /// names. Either way the innermost loop is the one a break or continue belongs to, which is
+    /// exactly what C++ does with a keyword.
+    /// </summary>
+    private readonly Stack<(bool Keyword, string Break, string Continue)> _loops = new();
+
+    /// <summary>The locals of the function being emitted that some closure below it captures.</summary>
+    private HashSet<string> _captured = new(StringComparer.Ordinal);
+
+    // ================================================================== driver
+
+    private string Run() {
+        NameEntities();
+        EmitTraitBases();
+        EmitClassDecls();
+        EmitGlobals();
+        EmitFunctions();
+
+        var sb = new StringBuilder();
+        sb.Append("/* generated by the Knot C++ backend - do not edit */\n");
+        sb.Append("#include \"knot_rt.hpp\"\n\n");
+        sb.Append(_types);
+        sb.Append(_shapes);
+        sb.Append(_lits);
+        sb.Append(_protos);
+        sb.Append(_thunks);
+        sb.Append(_bodies);
+        sb.Append(MainFunction());
+        return sb.ToString();
+    }
+
+    private void NameEntities() {
+        // the runtime's own names are off limits for anything the program declares
+        foreach (string reserved in new[] {
+            "KnObj", "KnString", "KnList", "KnMap", "KnOpt", "KnBuf", "KnEntry", "KnKey",
+            "KnDeferScope", "KnDeferEntry", "KnPanic", "KnRuntimeError", "KnAllocator", "KnIsAtomic",
+        }) _taken.Add(reserved);
+
+        foreach (var cls in _info.ClassOrder) {
+            _classId[cls.Name] = Unique("Kn" + TypeName(cls.Name));
+        }
+        foreach (var trait in _info.Traits.Values) {
+            if (!_traitId.ContainsKey(trait.Name)) _traitId[trait.Name] = Unique("Kn" + TypeName(trait.Name));
+        }
+        foreach (var (key, fn) in _info.Functions) {
+            if (!_funcId.ContainsKey(fn)) _funcId[fn] = Unique("knf_" + Mangle(key));
+        }
+        foreach (var global in _info.GlobalOrder) {
+            _globalId[global.Name] = Unique("kng_" + Mangle(global.Name));
+        }
+        foreach (var literal in _info.Literals.Values) _literals.Add(literal);
+    }
+
+    private string Unique(string name) {
+        string candidate = name;
+        int n = 2;
+        while (!_taken.Add(candidate)) candidate = name + "_" + n++;
+        return candidate;
+    }
+
+    /// <summary>A class or trait name as a C++ type: <c>shapes.Point</c> becomes <c>KnShapes_Point</c>.</summary>
+    private static string TypeName(string name) {
+        var sb = new StringBuilder();
+        foreach (string part in name.Split('.')) {
+            if (sb.Length > 0) sb.Append('_');
+            sb.Append(Mangle(part));
+        }
+        return sb.ToString();
+    }
+
+    private static string Mangle(string name) {
+        var sb = new StringBuilder(name.Length);
+        foreach (char c in name) {
+            sb.Append(char.IsLetterOrDigit(c) && c < 128 ? c : '_');
+        }
+        while (sb.Length > 0 && sb[^1] == '_') sb.Length--;
+        if (sb.Length == 0 || char.IsDigit(sb[0])) sb.Insert(0, '_');
+        string text = sb.ToString();
+        return CppKeywords.Contains(text) ? text + "_" : text;
+    }
+
+    private static readonly HashSet<string> CppKeywords = new(StringComparer.Ordinal) {
+        "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break",
+        "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept",
+        "const", "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await",
+        "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast",
+        "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
+        "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
+        "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register",
+        "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
+        "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
+        "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
+        "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
+    };
+
+    // ================================================================ type mapping
+
+    /// <summary>The C++ type a Knot type is represented by.</summary>
+    private string Cpp(SgType t) {
+        switch (t.Kind) {
+            case TypeKind.Int: case TypeKind.UntypedInt: return "kn_int64";
+            case TypeKind.Float: case TypeKind.UntypedFloat: return "kn_float64";
+            case TypeKind.Bool: return "kn_bool";
+            case TypeKind.String: return "KnString*";
+            case TypeKind.Void: return "void";
+            // a value of type 'nil' has no value at all - that is what nullptr is
+            case TypeKind.Nil: return "std::nullptr_t";
+            case TypeKind.Class: return ClassName(t.ClassName!) + "*";
+            case TypeKind.Trait: return TraitName(t.TraitName!) + "*";
+            case TypeKind.List: return "KnList<" + Cpp(t.ElemType!) + ">*";
+            case TypeKind.Map: return "KnMap<" + Cpp(t.KeyType!) + ", " + Cpp(t.ElemType!) + ">*";
+            case TypeKind.Nullable: return "KnOpt<" + Cpp(t.Underlying!) + ">";
+            case TypeKind.Tuple: return TupleCpp(t);
+            case TypeKind.Function: return FunctionValueCpp(t);
+            default: return "kn_int64";
+        }
+    }
+
+    private string ClassName(string name) =>
+        _classId.TryGetValue(name, out string? id) ? id : "KnUnknown";
+
+    private string TraitName(string name) =>
+        _traitId.TryGetValue(name, out string? id) ? id : "KnUnknown";
+
+    /// <summary>A short unique tag for a type, used to name the structs that stand for it.</summary>
+    private string Tag(SgType t) {
+        switch (t.Kind) {
+            case TypeKind.Int: case TypeKind.UntypedInt: return "i64";
+            case TypeKind.Float: case TypeKind.UntypedFloat: return "f64";
+            case TypeKind.Bool: return "bool";
+            case TypeKind.String: return "str";
+            case TypeKind.Void: return "void";
+            case TypeKind.Class: return ClassName(t.ClassName!);
+            case TypeKind.Trait: return TraitName(t.TraitName!);
+            case TypeKind.List: return "List_" + Tag(t.ElemType!);
+            case TypeKind.Map: return "Map_" + Tag(t.KeyType!) + "_" + Tag(t.ElemType!);
+            case TypeKind.Nullable: return "Opt_" + Tag(t.Underlying!);
+            case TypeKind.Tuple: return TupleCpp(t);
+            case TypeKind.Function: return FunctionValueCpp(t);
+            default: return "x";
+        }
+    }
+
+    private string TupleCpp(SgType t) {
+        string key = t.Display;
+        if (_tupleId.TryGetValue(key, out string? existing)) return existing;
+        var elements = t.Elements!;
+        var sb = new StringBuilder("KnTuple");
+        sb.Append(elements.Count);
+        foreach (var element in elements) sb.Append('_').Append(Tag(element));
+        string name = Unique(sb.ToString());
+        _tupleId[key] = name;
+        EmitTupleShape(name, elements);
+        return name;
+    }
+
+    private string FunctionValueCpp(SgType t) {
+        string key = t.Display;
+        if (_fnTypeId.TryGetValue(key, out string? existing)) return existing;
+        var parameters = t.FunctionParams!;
+        var sb = new StringBuilder("KnFn");
+        sb.Append(parameters.Count);
+        foreach (var parameter in parameters) sb.Append('_').Append(Tag(parameter));
+        sb.Append("_R_").Append(Tag(t.FunctionReturn ?? SgType.Void));
+        string name = Unique(sb.ToString());
+        _fnTypeId[key] = name;
+        EmitFunctionValueShape(name, t);
+        return name;
+    }
+
+    /// <summary>
+    /// The zero value of a type: what a variable declared without one starts as, and what a map
+    /// hands back for a key it does not have. Scalars are written with their type so that a
+    /// template argument can be deduced from them.
+    /// </summary>
+    private string Zero(SgType t) {
+        switch (t.Kind) {
+            case TypeKind.Int: case TypeKind.UntypedInt: return "((kn_int64)0)";
+            case TypeKind.Float: case TypeKind.UntypedFloat: return "((kn_float64)0)";
+            case TypeKind.Bool: return "false";
+            case TypeKind.String: return "kn_str_empty()";
+            case TypeKind.Nullable: return Cpp(t) + "()";
+            case TypeKind.Tuple: return TupleCpp(t) + "()";
+            case TypeKind.Function: return FunctionValueCpp(t) + "()";
+            case TypeKind.Nil: return "nullptr";
+            default: return "nullptr";
+        }
+    }
+
+    // ============================================================= shape: tuples
+
+    private void EmitTupleShape(string name, IReadOnlyList<SgType> elements) {
+        if (!_emittedShapes.Add(name)) return;
+        var sb = new StringBuilder();
+        sb.Append($"/* {string.Join(", ", elements.Select(e => e.Display))} - a value, like C#'s ValueTuple */\n");
+        sb.Append($"struct {name} {{\n");
+        for (int i = 0; i < elements.Count; i++) {
+            string init = elements[i].Kind == TypeKind.String ? " = kn_str_empty()" : "";
+            sb.Append($"    {Cpp(elements[i])} f{i}{init};\n");
+        }
+        sb.Append("};\n\n");
+        _shapes.Append(sb);
+
+        // it prints as (a, b) - and (...) once the depth runs out, like the interpreter
+        var print = new StringBuilder();
+        print.Append($"static void kn_print_into(KnBuf& b, const {name}& t, int depth) {{\n");
+        print.Append("    if (depth > 8) { b.add(\"(...)\"); return; }\n");
+        print.Append("    b.add(\"(\");\n");
+        for (int i = 0; i < elements.Count; i++) {
+            if (i > 0) print.Append("    b.add(\", \");\n");
+            print.Append($"    kn_print_into(b, t.f{i}, depth + 1);\n");
+        }
+        print.Append("    b.add(\")\");\n}\n\n");
+        _shapes.Append(print);
+
+        // and it compares element by element: a tuple is a value
+        var eq = new StringBuilder();
+        eq.Append($"static kn_bool kn_eq(const {name}& x, const {name}& y) {{\n");
+        for (int i = 0; i < elements.Count; i++) {
+            eq.Append($"    if (!kn_eq(x.f{i}, y.f{i})) return false;\n");
+        }
+        eq.Append("    return true;\n}\n\n");
+        _shapes.Append(eq);
+    }
+
+    // ===================================================== shape: function values
+
+    private void EmitFunctionValueShape(string name, SgType type) {
+        if (!_emittedShapes.Add(name)) return;
+        var parameters = type.FunctionParams!;
+        var sb = new StringBuilder();
+        sb.Append($"/* {type.Display} */\n");
+        sb.Append($"struct {name} {{\n");
+        sb.Append($"    {Cpp(type.FunctionReturn ?? SgType.Void)} (*thunk)(void* env");
+        foreach (var parameter in parameters) sb.Append(", ").Append(Cpp(parameter));
+        sb.Append(");\n");
+        sb.Append("    void* env;\n");
+        sb.Append("    const char* name;\n");
+        sb.Append("};\n\n");
+        sb.Append($"static void kn_print_into(KnBuf& b, const {name}& f, int depth) {{\n");
+        sb.Append("    b.add(\"<func \");\n");
+        sb.Append("    b.add(f.name ? f.name : \"?\");\n");
+        sb.Append("    b.add(\">\");\n}\n\n");
+        sb.Append($"static kn_bool kn_eq(const {name}& x, const {name}& y) {{\n");
+        sb.Append("    return x.thunk == y.thunk && x.env == y.env;\n}\n\n");
+        _shapes.Append(sb);
+    }
+
+    // ======================================================== traits and classes
+
+    private void EmitTraitBases() {
+        var sb = new StringBuilder();
+        foreach (var trait in _info.Traits.Values) {
+            if (!_traitId.TryGetValue(trait.Name, out string? id)) continue;
+            sb.Append($"/* trait {trait.Name}: an abstract base class, so a trait-typed value is a normal\n");
+            sb.Append($"   C++ pointer and calling through it is a virtual call. KnObj is a virtual base so\n");
+            sb.Append($"   that a value seen through a trait is still the object it really is */\n");
+            sb.Append($"struct {id} : virtual KnObj {{\n");
+            foreach (var method in trait.Methods) {
+                sb.Append($"    virtual {Cpp(method.ReturnType)} {Mangle(method.Name)}(");
+                for (int i = 0; i < method.ParamTypes.Length; i++) {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append($"{Cpp(method.ParamTypes[i])} a{i}");
+                }
+                sb.Append(") = 0;\n");
+            }
+            sb.Append("};\n\n");
+        }
+        _types.Append(sb);
+    }
+
+    private void EmitClassDecls() {
+        // classes name each other in fields and signatures, so every one is declared first
+        var forward = new StringBuilder();
+        foreach (var cls in _info.ClassOrder) forward.Append($"struct {ClassName(cls.Name)};\n");
+        _types.Append(forward).Append('\n');
+
+        var sb = new StringBuilder();
+        foreach (var cls in _info.ClassOrder) {
+            string name = ClassName(cls.Name);
+            sb.Append($"/* class {cls.Name} */\n");
+            sb.Append($"struct {name} : virtual KnObj");
+            foreach (var impl in cls.Impls) {
+                if (_traitId.TryGetValue(impl.Trait.Name, out string? traitId)) sb.Append(", ").Append(traitId);
+            }
+            sb.Append(" {\n");
+
+            foreach (var field in cls.Fields) {
+                // a string starts as the empty string, not as a null pointer: the zero value of
+                // the type is "", and 'x == ""' has to be true on a fresh instance
+                string init = field.Type.Kind == TypeKind.String ? " = kn_str_empty()" : "";
+                sb.Append($"    {Cpp(field.Type)} {Mangle(field.Name)}{init};\n");
+            }
+            if (cls.Fields.Count > 0) sb.Append('\n');
+
+            // the printer KnObj asks for: the class name, then its backing fields by name.
+            // Fields are reached through 'this' so that a field called 'b' cannot shadow the buffer.
+            sb.Append("    void kn_print(KnBuf& __buf, int depth) const override {\n");
+            if (cls.Fields.Count == 0) {
+                sb.Append($"        __buf.add(\"{Escape(cls.Name)}{{}}\");\n");
+            } else {
+                sb.Append($"        if (depth > 8) {{ __buf.add(\"{Escape(cls.Name)}{{...}}\"); return; }}\n");
+                sb.Append($"        __buf.add(\"{Escape(cls.Name)}{{\");\n");
+                for (int i = 0; i < cls.Fields.Count; i++) {
+                    var field = cls.Fields[i];
+                    if (i > 0) sb.Append("        __buf.add(\", \");\n");
+                    sb.Append($"        __buf.add(\"{Escape(field.Name)}: \");\n");
+                    sb.Append($"        kn_print_into(__buf, this->{Mangle(field.Name)}, depth + 1);\n");
+                }
+                sb.Append("        __buf.add(\"}\");\n");
+            }
+            sb.Append("    }\n");
+
+            // the methods are declared here and defined once every class is complete
+            foreach (var method in cls.MethodOrder) {
+                sb.Append("    ").Append(MethodSignature(cls, method)).Append(";\n");
+            }
+            sb.Append("};\n\n");
+        }
+        _types.Append(sb);
+    }
+
+    /// <summary>The declaration of one method inside its class body.</summary>
+    private string MethodSignature(ClassInfo cls, FuncInfo method) {
+        var sb = new StringBuilder();
+        if (method.IsStatic) sb.Append("static ");
+        sb.Append(Cpp(method.ReturnType)).Append(' ').Append(Mangle(method.Name)).Append('(');
+        var captured = CapturedNames(method.Decl.Body);
+        for (int i = 0; i < method.ParamTypes.Length; i++) {
+            if (i > 0) sb.Append(", ");
+            sb.Append(Cpp(method.ParamTypes[i])).Append(' ').Append(ParamSignature(method, i, captured));
+        }
+        sb.Append(')');
+        if (!method.IsStatic && OverridesTrait(cls, method)) sb.Append(" override");
+        return sb.ToString();
+    }
+
+    private static bool OverridesTrait(ClassInfo cls, FuncInfo method) {
+        foreach (var impl in cls.Impls) {
+            foreach (var traitMethod in impl.Trait.Methods) {
+                if (traitMethod.Name == method.Name) return true;
+            }
+        }
+        return false;
+    }
+
+    // ================================================================== globals
+
+    private void EmitGlobals() {
+        if (_info.GlobalOrder.Count == 0) return;
+        var sb = new StringBuilder();
+        sb.Append("/* top-level variables */\n");
+        foreach (var global in _info.GlobalOrder) {
+            sb.Append($"static {Cpp(global.Type)} {_globalId[global.Name]} = {Zero(global.Type)};\n");
+        }
+        sb.Append('\n');
+        _types.Append(sb);
+    }
+
+    // ================================================================ functions
+
+    private void EmitFunctions() {
+        foreach (var fn in _info.Functions.Values) EmitPrototype(fn);
+        // the anonymous function behind every function literal is a function like any other here
+        foreach (var fn in _info.Literals.Values) EmitPrototype(fn);
+        EmitGlobalInit();
+
+        foreach (var fn in _info.Functions.Values) {
+            if (fn.IsExtern) continue;          // C provides the body
+            EmitFunctionBody(fn);
+        }
+        foreach (var cls in _info.ClassOrder) {
+            foreach (var method in cls.MethodOrder) EmitMethodBody(cls, method);
+        }
+        foreach (var fn in _info.Literals.Values) EmitLiteralBody(fn);
+    }
+
+    /// <summary>
+    /// A function literal's body. It takes the environment as a leading argument - which is the
+    /// whole difference from a named function - and binds each captured variable to the cell the
+    /// environment points at, so reading and writing it goes through the same slot the enclosing
+    /// function uses.
+    /// </summary>
+    private void EmitLiteralBody(FuncInfo fn) {
+        BeginFunction(fn.File);
+        _current = fn;
+        _captured = CapturedNames(fn.Decl.Body);
+        _literalCaptures.TryGetValue(fn, out var captures);
+        var sb = new StringBuilder();
+        sb.Append($"static {Cpp(fn.ReturnType)} {FuncName(fn)}(void* __env");
+        for (int i = 0; i < fn.ParamTypes.Length; i++) {
+            sb.Append($", {Cpp(fn.ParamTypes[i])} {ParamSignature(fn, i)}");
+        }
+        sb.Append(") {\n");
+        if (captures == null || captures.Count == 0) {
+            Line("(void)__env;");
+        } else {
+            string env = EnvType(fn);
+            Line($"{env}* kn_env = ({env}*)__env;");
+            for (int i = 0; i < captures.Count; i++) {
+                Bind(captures[i].Name, $"kn_env->c{i}", isCell: true, captures[i].Type);
+            }
+        }
+        BindParameters(fn);
+        EmitDeferScope(fn.Decl.Body);
+        sb.Append(_fn).Append("}\n\n");
+        _bodies.Append(sb);
+    }
+
+    /// <summary>The environment struct of a literal: one cell pointer per captured variable.</summary>
+    private void EmitEnvStruct(string name, List<(string Name, SgType Type)> captures) {
+        if (!_emittedShapes.Add(name)) return;
+        var sb = new StringBuilder();
+        sb.Append($"/* the cells this closure captured */\nstruct {name} {{\n");
+        for (int i = 0; i < captures.Count; i++) {
+            sb.Append($"    KnCell<{Cpp(captures[i].Type)}>* c{i};\n");
+        }
+        sb.Append("};\n\n");
+        _shapes.Append(sb);
+    }
+
+    private string EnvType(FuncInfo literal) {
+        if (_envName.TryGetValue(literal, out string? existing)) return existing;
+        string name = $"KnEnv_{_envName.Count + 1}";
+        _envName[literal] = name;
+        return name;
+    }
+
+    private void EmitPrototype(FuncInfo fn) {
+        var sb = new StringBuilder();
+        if (fn.IsExtern) {
+            // the C side of the boundary: int64, float64, bool and string map to C's own types
+            sb.Append($"extern \"C\" {CExtern(fn.ReturnType)} {fn.ExternName}(");
+            for (int i = 0; i < fn.ParamTypes.Length; i++) {
+                if (i > 0) sb.Append(", ");
+                sb.Append($"{CExtern(fn.ParamTypes[i])} a{i}");
+            }
+            sb.Append(");\n");
+            _protos.Append(sb);
+            return;
+        }
+        sb.Append($"static {Cpp(fn.ReturnType)} {FuncName(fn)}(");
+        // a function literal takes its environment as a leading argument; a named function does not
+        bool literal = _literals.Contains(fn);
+        if (literal) sb.Append("void* __env");
+        var captured = CapturedNames(fn.Decl.Body);
+        for (int i = 0; i < fn.ParamTypes.Length; i++) {
+            if (literal || i > 0) sb.Append(", ");
+            sb.Append($"{Cpp(fn.ParamTypes[i])} {ParamSignature(fn, i, captured)}");
+        }
+        sb.Append(");\n");
+        _protos.Append(sb);
+    }
+
+    /// <summary>What a type is on the far side of an <c>extern func</c>: C's own types.</summary>
+    private static string CExtern(SgType t) => t.Kind switch {
+        TypeKind.Int => "int64_t",
+        TypeKind.Float => "double",
+        TypeKind.Bool => "int",
+        TypeKind.String => "const char*",
+        TypeKind.Void => "void",
+        _ => "int64_t",
+    };
+
+    private void EmitGlobalInit() {
+        var sb = new StringBuilder();
+        sb.Append("static void kn_globals_init() {\n");
+        _fn = new StringBuilder();
+        _indent = 1;
+        _temp = 0;
+        _label = 0;
+        _current = null;
+        _scopes.Clear();
+        _loops.Clear();
+        PushScope();
+        foreach (var global in _info.GlobalOrder) {
+            if (global.Init == null) continue;
+            string value = ExprInto(global.Init, global.Type);
+            Line($"{_globalId[global.Name]} = {value};");
+        }
+        sb.Append(_fn);
+        sb.Append("}\n\n");
+        _bodies.Append(sb);
+    }
+
+    private string FuncName(FuncInfo fn) {
+        if (_funcId.TryGetValue(fn, out string? id)) return id;
+        id = Unique("knf_" + Mangle(fn.Name));
+        _funcId[fn] = id;
+        return id;
+    }
+
+    private void BeginFunction(string file) {
+        _fn = new StringBuilder();
+        _indent = 1;
+        _temp = 0;
+        _label = 0;
+        _scopes.Clear();
+        _loops.Clear();
+        PushScope();
+        _ = file;
+    }
+
+    private void EmitFunctionBody(FuncInfo fn) {
+        BeginFunction(fn.File);
+        _current = fn;
+        _captured = CapturedNames(fn.Decl.Body);
+        var sb = new StringBuilder();
+        sb.Append($"static {Cpp(fn.ReturnType)} {FuncName(fn)}(");
+        for (int i = 0; i < fn.ParamTypes.Length; i++) {
+            if (i > 0) sb.Append(", ");
+            sb.Append($"{Cpp(fn.ParamTypes[i])} {ParamSignature(fn, i)}");
+        }
+        sb.Append(") {\n");
+        BindParameters(fn);
+        EmitDeferScope(fn.Decl.Body);
+        sb.Append(_fn).Append("}\n\n");
+        _bodies.Append(sb);
+    }
+
+    /// <summary>
+    /// The name a parameter has in the generated signature. It is the Knot name itself, so the
+    /// body reads <c>p.x</c> rather than <c>p.x</c> copied out of <c>a0</c>. The one exception is
+    /// a parameter a closure captures: it needs an argument name and a cell name, because the
+    /// body has to read and write the cell.
+    /// </summary>
+    private string ParamSignature(FuncInfo fn, int i, HashSet<string>? captured = null) {
+        captured ??= _captured;
+        string name = i < fn.ParamNames.Length ? fn.ParamNames[i] : "p" + i;
+        string local = SafeLocal(Mangle(name));
+        return captured.Contains(name) ? local + "_arg" : local;
+    }
+
+    /// <summary>Binds the parameters the body reads: the parameter itself, or the cell around it.</summary>
+    private void BindParameters(FuncInfo fn) {
+        for (int i = 0; i < fn.ParamTypes.Length; i++) {
+            string name = i < fn.ParamNames.Length ? fn.ParamNames[i] : "p" + i;
+            string local = SafeLocal(Mangle(name));
+            if (_captured.Contains(name)) {
+                Line($"KnCell<{Cpp(fn.ParamTypes[i])}>* {local} = kn_cell<{Cpp(fn.ParamTypes[i])}>({local}_arg);");
+                Bind(name, local, isCell: true, fn.ParamTypes[i]);
+            } else {
+                Bind(name, local, type: fn.ParamTypes[i]);
+            }
+        }
+    }
+
+    private void EmitMethodBody(ClassInfo cls, FuncInfo method) {
+        BeginFunction(method.File);
+        _current = method;
+        _captured = CapturedNames(method.Decl.Body);
+        var sb = new StringBuilder();
+        sb.Append($"{Cpp(method.ReturnType)} {ClassName(cls.Name)}::{Mangle(method.Name)}(");
+        for (int i = 0; i < method.ParamTypes.Length; i++) {
+            if (i > 0) sb.Append(", ");
+            sb.Append($"{Cpp(method.ParamTypes[i])} {ParamSignature(method, i)}");
+        }
+        sb.Append(") {\n");
+        if (!method.IsStatic && method.ReceiverName != null) {
+            // the receiver is the object itself: 'p.x' in the body is a member access on this
+            Bind(method.ReceiverName, "this");
+        }
+        Bind("this", "this");
+        BindParameters(method);
+        EmitDeferScope(method.Decl.Body);
+        sb.Append(_fn).Append("}\n\n");
+        _bodies.Append(sb);
+    }
+
+    /// <summary>
+    /// A function that defers anything holds one defer scope, and its body sits inside a try
+    /// block: the scope's destructor is the one place reached both on a normal return and while
+    /// the stack unwinds, which is exactly Go's rule for when a deferred call runs. A function
+    /// that defers nothing gets neither - its body is a plain block, and an exception thrown
+    /// through it simply keeps going.
+    /// </summary>
+    private void EmitDeferScope(BlockStmt body) {
+        if (!AstWalk.ContainsDefer(body)) {
+            EmitBlock(body);
+            return;
+        }
+        Line("KnDeferScope kn_df;");
+        Line("(void)kn_df;");
+        Line("try {");
+        _indent++;
+        EmitBlock(body);
+        _indent--;
+        Line("} catch (...) {");
+        Line("    throw;   /* kn_df's destructor has already run this frame's defers */");
+        Line("}");
+    }
+
+    // =============================================================== statements
+
+    private void EmitBlock(BlockStmt block) {
+        PushScope();
+        foreach (var stmt in block.Stmts) EmitStmt(stmt);
+        PopScope();
+    }
+
+    private void EmitStmt(Stmt stmt) {
+        switch (stmt) {
+            case BlockStmt block:
+                Line("{");
+                _indent++;
+                EmitBlock(block);
+                _indent--;
+                Line("}");
+                break;
+            case LocalVarDecl decl: {
+                var type = TypeOfNode(decl);
+                string value = decl.Init != null ? ExprInto(decl.Init, type) : Zero(type);
+                DeclareLocalValue(decl.Name, type, value);
+                break;
+            }
+            case ShortDeclStmt shortDecl: {
+                var type = TypeOfNode(shortDecl);
+                string value = ExprInto(shortDecl.Init, type);
+                DeclareLocalValue(shortDecl.Name, type, value);
+                break;
+            }
+            case MultiAssignStmt multi: EmitMultiAssign(multi); break;
+            case AssignStmt assign: EmitAssign(assign); break;
+            case IncDecStmt incDec: EmitIncDec(incDec); break;
+            case ExprStmt exprStmt: Expr(exprStmt.Value); break;
+            case IfStmt ifStmt: EmitIf(ifStmt); break;
+            case ForStmt forStmt: EmitFor(forStmt); break;
+            case ForRangeStmt range: EmitForRange(range); break;
+            case DeferStmt deferStmt: EmitDefer(deferStmt); break;
+            case ReturnStmt returnStmt: EmitReturn(returnStmt); break;
+            case BreakStmt:
+                if (_loops.Count > 0) {
+                    var loop = _loops.Peek();
+                    Line(loop.Keyword ? "break;" : $"goto {loop.Break};");
+                }
+                break;
+            case ContinueStmt:
+                if (_loops.Count > 0) {
+                    var loop = _loops.Peek();
+                    Line(loop.Keyword ? "continue;" : $"goto {loop.Continue};");
+                }
+                break;
+            case ErrorStmt: break;
+        }
+    }
+
+    private void EmitIf(IfStmt ifStmt) {
+        // 'if s is Dog { s.bark() }': the branch sees a Dog, so it gets a Dog* under the same name
+        (string Name, SgType Type)? narrowed = null;
+        bool narrowsThen = false;
+        if (ifStmt.Cond is IsExpr test && test.Target is IdentExpr target && DynamicIs(test, out var tested)) {
+            narrowed = (target.Name, tested);
+            narrowsThen = true;
+        } else if (ifStmt.Cond is UnaryExpr { Op: "!" } unary && unary.Operand is IsExpr inner
+                   && inner.Target is IdentExpr innerTarget && DynamicIs(inner, out var innerTested)) {
+            narrowed = (innerTarget.Name, innerTested);
+            narrowsThen = false;
+        }
+
+        string cond = Expr(ifStmt.Cond);
+        Line($"if ({cond}) {{");
+        _indent++;
+        if (narrowed is { } thenOnly && narrowsThen) EmitNarrowedBranch(ifStmt.Then, thenOnly);
+        else EmitBlock(ifStmt.Then);
+        _indent--;
+        Line("}");
+        if (ifStmt.Else != null) {
+            Line("else {");
+            _indent++;
+            if (narrowed is { } elseOnly && !narrowsThen) {
+                if (ifStmt.Else is BlockStmt elseBlock) EmitNarrowedBranch(elseBlock, elseOnly);
+                else if (ifStmt.Else is IfStmt elseIf) EmitNested(elseIf);
+            } else if (ifStmt.Else is BlockStmt block) {
+                EmitBlock(block);
+            } else if (ifStmt.Else is IfStmt nested) {
+                EmitNested(nested);
+            }
+            _indent--;
+            Line("}");
+        }
+    }
+
+    private void EmitNarrowedBranch(BlockStmt body, (string Name, SgType Type) narrowed) {
+        // the test already ran, so the downcast is known to succeed; the name keeps its meaning
+        string source = Lookup(narrowed.Name)?.Read ?? SafeLocal(Mangle(narrowed.Name));
+        string bound = $"__narrow{_temp++}";
+        Line($"{Cpp(narrowed.Type)} {bound} = dynamic_cast<{Cpp(narrowed.Type)}>({source});");
+        PushScope();
+        Bind(narrowed.Name, bound);
+        foreach (var stmt in body.Stmts) EmitStmt(stmt);
+        PopScope();
+    }
+
+    private void EmitNested(IfStmt ifStmt) {
+        string cond = Expr(ifStmt.Cond);
+        Line($"if ({cond}) {{");
+        _indent++;
+        EmitBlock(ifStmt.Then);
+        _indent--;
+        Line("}");
+        if (ifStmt.Else != null) {
+            Line("else {");
+            _indent++;
+            if (ifStmt.Else is BlockStmt block) EmitBlock(block);
+            else if (ifStmt.Else is IfStmt nested) EmitNested(nested);
+            _indent--;
+            Line("}");
+        }
+    }
+
+    /// <summary>
+    /// <c>for b := 0; b &lt; 3; b++</c> becomes the C++ loop it already looks like. Three things
+    /// have to hold for the head of a C++ <c>for</c> to carry the pieces of a Knot one: each piece
+    /// has to be a single expression (so nothing that needs a temporary of its own), the post has
+    /// to be an assignment or an increment, and <c>continue</c> has to reach the post - which is
+    /// what a C++ <c>for</c> does too. When a piece does need temporaries the loop is emitted with
+    /// labels instead, which can hold any number of statements in the same order.
+    /// </summary>
+    private void EmitFor(ForStmt forStmt) {
+        string breakLabel = $"L_break_{_label}";
+        string continueLabel = $"L_continue_{_label}";
+        _label++;
+        Line("{");
+        _indent++;
+        PushScope();
+
+        string initText = forStmt.Init == null ? "" : Scratch(() => EmitStmt(forStmt.Init));
+        // Go 1.22: every iteration gets its own loop variable, so a closure made in the body sees
+        // the value that iteration had. With a cell that means a fresh cell per iteration, seeded
+        // from the one before.
+        var loopVars = new List<string>();
+        switch (forStmt.Init) {
+            case ShortDeclStmt shortDecl: loopVars.Add(shortDecl.Name); break;
+            case LocalVarDecl decl: loopVars.Add(decl.Name); break;
+        }
+        var swaps = new List<string>();
+        foreach (string name in loopVars) {
+            if (!_captured.Contains(name)) continue;
+            if (Lookup(name) is not { IsCell: true } cell) continue;
+            swaps.Add($"{cell.Cpp} = kn_cell<{Cpp(cell.Type)}>({cell.Cpp}->value)");
+        }
+
+        string condText = "";
+        string condStmts = "";
+        if (forStmt.Cond != null) {
+            string expression = "";
+            condStmts = Scratch(() => { expression = Expr(forStmt.Cond); });
+            condText = expression;
+        }
+        string postStmts = "";
+        if (forStmt.Post is AssignStmt or IncDecStmt) postStmts = Scratch(() => EmitStmt(forStmt.Post));
+
+        bool natural = CountStatements(initText) <= 1 && CountStatements(condStmts) == 0
+            && (forStmt.Post == null || CountStatements(postStmts) == 1);
+
+        if (natural) {
+            string init = initText.Trim().TrimEnd(';');
+            string post = postStmts.Trim().TrimEnd(';');
+            if (swaps.Count > 0) {
+                post = post.Length > 0 ? "(" + string.Join(", ", swaps) + ", " + post + ")" : string.Join(", ", swaps);
+            }
+            _loops.Push((true, "", ""));
+            Line($"for ({init}; {condText}; {post}) {{");
+            _indent++;
+            EmitBlock(forStmt.Body);
+            _indent--;
+            Line("}");
+            _loops.Pop();
+        } else {
+            Paste(initText);
+            _loops.Push((false, breakLabel, continueLabel));
+            Line("for (;;) {");
+            _indent++;
+            Paste(condStmts);
+            if (forStmt.Cond != null) Line($"if (!({condText})) goto {breakLabel};");
+            EmitBlock(forStmt.Body);
+            Line($"{continueLabel}: ;");
+            // the next iteration gets its own copy of the loop variable, so the post statement
+            // works on the new one and this iteration's closures keep the cell they were given
+            foreach (string swap in swaps) Line(swap + ";");
+            Paste(postStmts);
+            _indent--;
+            Line("}");
+            _loops.Pop();
+            Line($"{breakLabel}: ;");
+        }
+        _indent--;
+        PopScope();
+        Line("}");
+    }
+
+    /// <summary>Runs part of the emitter against a scratch buffer instead of the function body.</summary>
+    private string Scratch(Action emit) {
+        var saved = _fn;
+        int savedIndent = _indent;
+        var buffer = new StringBuilder();
+        _fn = buffer;
+        _indent = 0;
+        try {
+            emit();
+        } finally {
+            _fn = saved;
+            _indent = savedIndent;
+        }
+        return buffer.ToString();
+    }
+
+    private static int CountStatements(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+
+    /// <summary>Writes statements that were emitted into a scratch buffer back into the body.</summary>
+    private void Paste(string text) {
+        foreach (string line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries)) {
+            Line(line.Trim());
+        }
+    }
+
+    private void EmitForRange(ForRangeStmt range) {
+        var subjectType = TypeOfNode(range.Subject);
+        string breakLabel = $"L_break_{_label}";
+        string continueLabel = $"L_continue_{_label}";
+        _label++;
+        string index = $"__i{_label}";
+
+        Line("{");
+        _indent++;
+        PushScope();
+        _loops.Push((false, breakLabel, continueLabel));
+
+        if (subjectType.Kind == TypeKind.Map) {
+            var keyType = subjectType.KeyType!;
+            var valueType = subjectType.ElemType!;
+            string map = Temp(Cpp(subjectType), "nullptr");
+            Line($"{map} = {Expr(range.Subject)};");
+            string keys = Temp($"KnList<{Cpp(keyType)}>*", $"kn_map_keys({map})");
+            // the count is taken once, at the top of the loop: the body may append to the list
+            string count = Temp("kn_int64", $"kn_len({keys})");
+            Line($"kn_int64 {index} = 0;");
+            Line("for (;;) {");
+            _indent++;
+            Line($"if ({index} >= {count}) goto {breakLabel};");
+            string key = "";
+            if (range.KeyName != null && range.KeyName != "_") {
+                key = DeclareLocalValue(range.KeyName, keyType,
+                    $"kn_list_get({keys}, {index}, {Here(range)})");
+            }
+            if (range.ValueName != null && range.ValueName != "_") {
+                string lookup = key.Length > 0 ? IdentName(range.KeyName!)
+                    : Temp(Cpp(keyType), $"kn_list_get({keys}, {index}, {Here(range)})");
+                DeclareLocalValue(range.ValueName, valueType,
+                    $"kn_map_get({map}, {lookup}, {Zero(valueType)})");
+            }
+            EmitBlock(range.Body);
+            Line($"{continueLabel}: ;");
+            Line($"{index}++;");
+            _indent--;
+            Line("}");
+        } else {
+            var elementType = subjectType.ElemType ?? SgType.Int;
+            string list = Temp(Cpp(subjectType), "nullptr");
+            Line($"{list} = {Expr(range.Subject)};");
+            string count = Temp("kn_int64", $"kn_len({list})");
+            Line($"kn_int64 {index} = 0;");
+            Line("for (;;) {");
+            _indent++;
+            Line($"if ({index} >= {count}) goto {breakLabel};");
+            if (range.KeyName != null && range.KeyName != "_") {
+                DeclareLocalValue(range.KeyName, SgType.Int, index);
+            }
+            if (range.ValueName != null && range.ValueName != "_") {
+                DeclareLocalValue(range.ValueName, elementType,
+                    $"kn_list_get({list}, {index}, {Here(range)})");
+            }
+            EmitBlock(range.Body);
+            Line($"{continueLabel}: ;");
+            Line($"{index}++;");
+            _indent--;
+            Line("}");
+        }
+
+        _loops.Pop();
+        _indent--;
+        Line($"{breakLabel}: ;");
+        PopScope();
+        Line("}");
+    }
+
+    /// <summary>
+    /// 'defer call(...)': the callee and its arguments are evaluated here - CallText lands them in
+    /// temporaries in this body - and the call itself becomes a closure the frame's defer scope
+    /// runs on the way out. The closure is allocated in the collected heap, so whatever it
+    /// captured stays reachable until it has run.
+    /// </summary>
+    private void EmitDefer(DeferStmt deferStmt) {
+        string call = CallText(deferStmt.Call);
+        Line($"kn_defer(kn_df, [=]() {{ (void)({call}); }});");
+    }
+
+    private void EmitReturn(ReturnStmt returnStmt) {
+        var returnType = _current?.ReturnType ?? SgType.Void;
+        if (returnStmt.Values.Count == 0 || returnType.Kind == TypeKind.Void) {
+            foreach (var value in returnStmt.Values) Expr(value);
+            Line("return;");
+            return;
+        }
+        if (returnStmt.Values.Count == 1) {
+            string value = ExprInto(returnStmt.Values[0], returnType);
+            Line($"return {value};");
+            return;
+        }
+        // 'return a, b': several values make the tuple the signature promised
+        var parts = new List<string>();
+        foreach (var value in returnStmt.Values) parts.Add(Expr(value));
+        string tuple = TupleCpp(returnType);
+        string temp = Temp(tuple, $"{tuple}()");
+        for (int i = 0; i < parts.Count; i++) Line($"{temp}.f{i} = {parts[i]};");
+        Line($"return {temp};");
+    }
+
+    private void EmitMultiAssign(MultiAssignStmt multi) {
+        var type = TypeOfNode(multi.Value);
+        string value = Expr(multi.Value);
+        string tmp = Temp(Cpp(type), value);
+        var elements = type.Elements ?? Array.Empty<SgType>();
+        for (int i = 0; i < multi.Names.Count; i++) {
+            if (multi.Names[i] == "_") continue;
+            var elementType = i < elements.Count ? elements[i] : SgType.Int;
+            if (multi.IsDefine) {
+                DeclareLocalValue(multi.Names[i], elementType, $"{tmp}.f{i}");
+            } else {
+                Line($"{IdentName(multi.Names[i])} = {tmp}.f{i};");
+            }
+        }
+    }
+
+    private void EmitAssign(AssignStmt assign) {
+        var targetType = TypeOfNode(assign.Target);
+        string value;
+        if (assign.Op == "=") {
+            value = ExprInto(assign.Value, targetType);
+        } else {
+            string left = Expr(assign.Target);
+            string right = ExprInto(assign.Value, targetType);
+            value = BinaryText(assign.Op.Substring(0, assign.Op.Length - 1), left, right, targetType, assign);
+        }
+        AssignTo(assign.Target, value);
+    }
+
+    /// <summary>Stores a value into whatever the target names.</summary>
+    private void AssignTo(Expr target, string value) {
+        switch (target) {
+            case IdentExpr ident:
+                Line($"{IdentName(ident.Name)} = {value};");
+                break;
+            case SelectorExpr selector:
+                // a computed property has no slot: assigning to it calls its setter
+                if (ComputedProperty(selector) is { Setter: { } setter }) {
+                    string receiver = Expr(selector.Target);
+                    Line($"kn_receiver({receiver}, {Here(selector)}, \"cannot write property '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\");");
+                    Line($"{receiver}->{Mangle(setter.Name)}({value});");
+                } else {
+                    Line($"{FieldAccess(selector, "write")} = {value};");
+                }
+                break;
+            case IndexExpr index:
+                EmitIndexAssign(index, value);
+                break;
+        }
+    }
+
+    /// <summary>The property a selector names, when it has hand-written accessors.</summary>
+    private PropertyInfo? ComputedProperty(SelectorExpr selector) {
+        var targetType = TypeOfNode(selector.Target);
+        if (targetType.Kind != TypeKind.Class || targetType.ClassName == null) return null;
+        if (!_info.Classes.TryGetValue(targetType.ClassName, out var cls)) return null;
+        return cls.PropertyByName.TryGetValue(selector.Name, out var property) && !property.IsAuto ? property : null;
+    }
+
+    private void EmitIncDec(IncDecStmt incDec) {
+        var targetType = TypeOfNode(incDec.Target);
+        string one = targetType.Kind == TypeKind.Float ? "1.0" : "((kn_int64)1)";
+        string op = incDec.IsIncrement ? "+" : "-";
+        string read = incDec.Target switch {
+            IdentExpr ident => IdentName(ident.Name),
+            _ => Expr(incDec.Target),
+        };
+        AssignTo(incDec.Target, BinaryText(op, read, one, targetType, incDec));
+    }
+
+    private void EmitIndexAssign(IndexExpr index, string value) {
+        var targetType = TypeOfNode(index.Target);
+        string target = Expr(index.Target);
+        var indices = new List<string>();
+        foreach (var i in index.Indices) indices.Add(Expr(i));
+        switch (targetType.Kind) {
+            case TypeKind.List:
+                Line($"kn_list_set({target}, {indices[0]}, {value}, {Here(index)});");
+                break;
+            case TypeKind.Map:
+                Line($"kn_map_set({target}, {indices[0]}, {value}, {Here(index)});");
+                break;
+            default:
+                if (IndexerOf(targetType) is { Setter: { } setter }) {
+                    Line($"kn_receiver({target}, {Here(index)}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\");");
+                    Line($"{target}->{Mangle(setter.Name)}({string.Join(", ", indices)}, {value});");
+                }
+                break;
+        }
+    }
+
+    private IndexerInfo? IndexerOf(SgType type) =>
+        type.Kind == TypeKind.Class && type.ClassName != null
+        && _info.Classes.TryGetValue(type.ClassName, out var cls) ? cls.Indexer : null;
+
+    // ============================================================== expressions
+
+    private string Expr(Expr expr) {
+        switch (expr) {
+            case IntLit intLit:
+                // the checker may have given an integer literal a float type ('1 == 1.0')
+                return TypeOfNode(intLit).Kind == TypeKind.Float
+                    ? FloatLiteral(intLit.Value)
+                    : IntLiteral(intLit.Value);
+            case FloatLit floatLit: return FloatLiteral(floatLit.Value);
+            case StringLit stringLit: return "&" + StringLiteralName(stringLit.Value);
+            case BoolLit boolLit: return boolLit.Value ? "true" : "false";
+            case NilLit: return "nullptr";
+            case IdentExpr ident: return Ident(ident);
+            case UnaryExpr unary: return Unary(unary);
+            case BinaryExpr binary: return Binary(binary);
+            case CallExpr call: return Call(call);
+            case SelectorExpr selector: return Selector(selector);
+            case IndexExpr index: return IndexRead(index);
+            case ListLitExpr listLit: return ListLiteral(listLit);
+            case MapLitExpr mapLit: return MapLiteral(mapLit);
+            case TupleLitExpr tupleLit: return TupleLiteral(tupleLit);
+            case ClassLitExpr classLit: return ClassLiteral(classLit);
+            case IsExpr isExpr: return IsTest(isExpr);
+            case FuncLitExpr funcLit: return FunctionLiteral(funcLit);
+            default: return "0";
+        }
+    }
+
+    /// <summary>
+    /// Emits an expression that must produce a value of a known type: this is where an untyped
+    /// literal is given its concrete C++ type and where 'nil' becomes the zero value.
+    /// </summary>
+    private string ExprInto(Expr expr, SgType want) {
+        if (expr is NilLit) return Zero(want);
+        var actual = TypeOfNode(expr);
+        if (want.Kind == TypeKind.Nullable && actual.Kind != TypeKind.Nullable) {
+            string inner = ExprInto(expr, want.Underlying!);
+            string opt = Temp(Cpp(want), Cpp(want) + "()");
+            Line($"{opt}.has = true;");
+            Line($"{opt}.value = {inner};");
+            return opt;
+        }
+        if (want.Kind == TypeKind.Float && actual.Kind == TypeKind.Int) {
+            return "((kn_float64)" + Expr(expr) + ")";
+        }
+        // a class instance used where its trait is wanted: the upcast is implicit in C++, but a
+        // template argument is not deduced through it, so the conversion is spelled out
+        if (want.Kind == TypeKind.Trait && actual.Kind == TypeKind.Class) {
+            return $"(({Cpp(want)}){Expr(expr)})";
+        }
+        return Expr(expr);
+    }
+
+    private static string IntLiteral(long value) {
+        // the most negative int64 has no positive literal in C++: write it as -9223372036854775807 - 1
+        if (value == long.MinValue) return "(-9223372036854775807LL - 1)";
+        return value.ToString(CultureInfo.InvariantCulture) + "LL";
+    }
+
+    private static string FloatLiteral(double value) {
+        if (double.IsNaN(value)) return "(0.0 / 0.0)";
+        if (double.IsPositiveInfinity(value)) return "(1.0 / 0.0)";
+        if (double.IsNegativeInfinity(value)) return "(-1.0 / 0.0)";
+        string text = value.ToString("R", CultureInfo.InvariantCulture);
+        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e')) text += ".0";
+        return text;
+    }
+
+    private string StringLiteralName(string value) {
+        if (_literalId.TryGetValue(value, out string? existing)) return existing;
+        string name = Unique("kn_lit_" + (_literalId.Count + 1));
+        _literalId[value] = name;
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        var sb = new StringBuilder();
+        sb.Append($"static KnString {name} = {{ {bytes.Length}, \"");
+        foreach (byte b in bytes) {
+            if (b == (byte)'"') sb.Append("\\\"");
+            else if (b == (byte)'\\') sb.Append("\\\\");
+            else if (b >= 32 && b < 127) sb.Append((char)b);
+            else sb.Append('\\').Append(Convert.ToString(b, 8).PadLeft(3, '0'));
+        }
+        sb.Append("\" };\n");
+        _lits.Append(sb);
+        return name;
+    }
+
+    private static string Escape(string text) {
+        var sb = new StringBuilder(text.Length);
+        foreach (char c in text) {
+            if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+            else if (c >= 32 && c < 127) sb.Append(c);
+            else sb.Append('_');
+        }
+        return sb.ToString();
+    }
+
+    // -------------------------------------------------------------------- names
+
+    private string Ident(IdentExpr ident) {
+        Binding? local = Lookup(ident.Name);
+        if (local != null) return local.Value.Read;
+
+        string mapped = LocalRef(ident.Name, ident.Pos.File);
+        if (_info.Globals.TryGetValue(mapped, out var global) && _globalId.TryGetValue(global.Name, out string? globalId)) {
+            return globalId;
+        }
+        if (_info.Functions.TryGetValue(mapped, out var fn)) return FunctionValue(fn);
+        return "0";
+    }
+
+    private string IdentName(string name) => Ident(new IdentExpr(default, name));
+
+    private Binding? Lookup(string name) {
+        foreach (var scope in _scopes) {
+            if (scope.TryGetValue(name, out Binding binding)) return binding;
+        }
+        return null;
+    }
+
+    private string LocalRef(string name, string file) {
+        string package = PackageOf(file);
+        return package.Length == 0 || package == _info.EntryPackage ? name : package + "." + name;
+    }
+
+    private string PackageOf(string? file) =>
+        file != null && _info.PackageOfFile.TryGetValue(file, out string? package) ? package : "";
+
+    // ------------------------------------------------------------ unary and binary
+
+    private string Unary(UnaryExpr unary) {
+        string operand = Expr(unary.Operand);
+        if (unary.Op == "!") return "(!(" + operand + "))";
+        var type = TypeOfNode(unary);
+        // a lifted negation: an absent operand stays absent
+        if (TypeOfNode(unary.Operand).Kind == TypeKind.Nullable) {
+            string result = Temp(Cpp(type), Zero(type));
+            Line($"if ({operand}.has) {{");
+            _indent++;
+            Line($"{result}.has = true;");
+            Line($"{result}.value = {BinaryText("-", "0", operand + ".value", type.Underlying!, unary)};");
+            _indent--;
+            Line("}");
+            return result;
+        }
+        if (type.Kind == TypeKind.Float) return "(-(" + operand + "))";
+        return "kn_neg(" + operand + ")";
+    }
+
+    private string Binary(BinaryExpr binary) {
+        var leftType = TypeOfNode(binary.Left);
+        var rightType = TypeOfNode(binary.Right);
+        var resultType = TypeOfNode(binary);
+
+        // 'L ?? R': R is evaluated only when L has no value
+        if (binary.Op == "??") return Coalesce(binary, leftType, resultType);
+        // '&&' / '||' short-circuit: the right side is only reached when it is needed
+        if (binary.Op is "&&" or "||") return ShortCircuit(binary, binary.Op == "&&");
+        // 'x == nil' asks whether there is a value at all, not whether it equals something
+        if (binary.Op is "==" or "!=" && (binary.Left is NilLit || binary.Right is NilLit)) {
+            var other = binary.Left is NilLit ? binary.Right : binary.Left;
+            string value = Expr(other);
+            string test = TypeOfNode(other).Kind switch {
+                TypeKind.Nullable => $"(!({value}).has)",
+                // a function value is a pair, not a pointer: no thunk means no function
+                TypeKind.Function => $"(({value}).thunk == nullptr)",
+                _ => $"(nullptr == {value})",
+            };
+            return binary.Op == "==" ? test : "(!(" + test + "))";
+        }
+        if (leftType.Kind == TypeKind.Nullable || rightType.Kind == TypeKind.Nullable) {
+            return Lifted(binary, leftType, rightType, resultType);
+        }
+
+        string left = Expr(binary.Left);
+        string right = Expr(binary.Right);
+        // Knot compares int64 with float64 numerically; C++ would not pick an overload for it
+        if (leftType.Kind == TypeKind.Int && rightType.Kind == TypeKind.Float) {
+            left = "((kn_float64)" + left + ")";
+        } else if (leftType.Kind == TypeKind.Float && rightType.Kind == TypeKind.Int) {
+            right = "((kn_float64)" + right + ")";
+        }
+        return BinaryText(binary.Op, left, right, leftType, binary);
+    }
+
+    /// <summary>
+    /// <c>L ?? R</c>: R is evaluated only when L has no value - which is why the two sides are
+    /// emitted as branches rather than as one expression.
+    /// </summary>
+    private string Coalesce(BinaryExpr binary, SgType leftType, SgType resultType) {
+        string left = Expr(binary.Left);
+        string result = Temp(Cpp(resultType), Zero(resultType));
+        bool nullable = leftType.Kind == TypeKind.Nullable;
+        string test = nullable ? $"{left}.has" : $"({left} != nullptr)";
+        string unwrapped = nullable ? $"{left}.value" : left;
+        Line($"if ({test}) {{");
+        _indent++;
+        Line($"{result} = {unwrapped};");
+        _indent--;
+        Line("} else {");
+        _indent++;
+        Line($"{result} = {ExprInto(binary.Right, resultType)};");
+        _indent--;
+        Line("}");
+        return result;
+    }
+
+    /// <summary>'a &amp;&amp; b' / 'a || b': the right side is only reached when it is needed.</summary>
+    private string ShortCircuit(BinaryExpr binary, bool isAnd) {
+        string left = Expr(binary.Left);
+        string result = Temp("kn_bool", isAnd ? "false" : "true");
+        Line(isAnd ? $"if ({left}) {{" : $"if (!({left})) {{");
+        _indent++;
+        Line($"{result} = {Expr(binary.Right)};");
+        _indent--;
+        Line("}");
+        return result;
+    }
+
+    /// <summary>
+    /// The lifted operators, with C#'s rules: an operand without a value makes arithmetic yield
+    /// an absent Nullable and a relational comparison yield false.
+    /// </summary>
+    private string Lifted(BinaryExpr binary, SgType leftType, SgType rightType, SgType resultType) {
+        var valueType = resultType.Kind == TypeKind.Nullable
+            ? resultType.Underlying!
+            : leftType.Kind == TypeKind.Nullable ? leftType.Underlying! : rightType.Underlying!;
+        string left = OptOf(binary.Left, leftType, valueType);
+        string right = OptOf(binary.Right, rightType, valueType);
+
+        // equality compares the two optionals: both absent counts as equal, like nil == nil
+        if (binary.Op is "==" or "!=") {
+            string equal = $"kn_eq({left}, {right})";
+            return Temp("kn_bool", binary.Op == "==" ? equal : $"(!{equal})");
+        }
+
+        bool arithmetic = resultType.Kind == TypeKind.Nullable;
+        string result = arithmetic
+            ? Temp(Cpp(resultType), Cpp(resultType) + "()")
+            : Temp("kn_bool", "false");
+        Line($"if ({left}.has && {right}.has) {{");
+        _indent++;
+        string value = BinaryText(binary.Op, $"{left}.value", $"{right}.value", valueType, binary);
+        if (arithmetic) {
+            Line($"{result}.has = true;");
+            Line($"{result}.value = {value};");
+        } else {
+            Line($"{result} = {value};");
+        }
+        _indent--;
+        Line("}");
+        return result;
+    }
+
+    /// <summary>An operand of a lifted operator as a Nullable: '<c>kn_some(x)</c>' when it is not one.</summary>
+    private string OptOf(Expr expr, SgType actual, SgType valueType) {
+        if (actual.Kind == TypeKind.Nullable) {
+            string opt = Expr(expr);
+            if (actual.Underlying!.Kind == valueType.Kind && actual.Underlying.Display == valueType.Display) {
+                return opt;
+            }
+            return Temp($"KnOpt<{Cpp(valueType)}>", $"kn_opt_as<{Cpp(valueType)}>({opt})");
+        }
+        string value = ExprInto(expr, valueType);
+        return Temp($"KnOpt<{Cpp(valueType)}>", $"kn_some({value})");
+    }
+
+    private string BinaryText(string op, string left, string right, SgType type, Node at) {
+        bool isFloat = type.Kind == TypeKind.Float;
+        switch (op) {
+            case "+":
+                if (type.Kind == TypeKind.String) return $"kn_str_concat({left}, {right})";
+                return isFloat ? $"({left} + {right})" : $"kn_add({left}, {right})";
+            case "-":
+                return isFloat ? $"({left} - {right})" : $"kn_sub({left}, {right})";
+            case "*":
+                return isFloat ? $"({left} * {right})" : $"kn_mul({left}, {right})";
+            case "/":
+                return isFloat ? $"({left} / {right})" : $"kn_idiv({left}, {right}, {Here(at)})";
+            case "%":
+                return $"kn_imod({left}, {right}, {Here(at)})";
+            case "==": return $"kn_eq({left}, {right})";
+            case "!=": return $"(!kn_eq({left}, {right}))";
+            case "<": return $"kn_lt({left}, {right})";
+            case "<=": return $"kn_le({left}, {right})";
+            case ">": return $"kn_gt({left}, {right})";
+            case ">=": return $"kn_ge({left}, {right})";
+            case "&&": return $"({left} && {right})";
+            case "||": return $"({left} || {right})";
+            default: return left;
+        }
+    }
+
+    // ------------------------------------------------------------------ literals
+
+    private string ListLiteral(ListLitExpr lit) {
+        var type = TypeOfNode(lit);
+        var elementType = type.ElemType ?? SgType.Int;
+        var items = new List<string>();
+        foreach (var item in lit.Items) items.Add(ExprInto(item, elementType));
+        string temp = Temp(Cpp(type), $"kn_list_new<{Cpp(elementType)}>()");
+        foreach (string item in items) Line($"kn_list_push({temp}, {item});");
+        return temp;
+    }
+
+    private string MapLiteral(MapLitExpr lit) {
+        var type = TypeOfNode(lit);
+        var keyType = type.KeyType ?? SgType.String;
+        var valueType = type.ElemType ?? SgType.Int;
+        var keys = new List<string>();
+        var values = new List<string>();
+        foreach (var entry in lit.Entries) {
+            keys.Add(ExprInto(entry.Key, keyType));
+            values.Add(ExprInto(entry.Value, valueType));
+        }
+        string temp = Temp(Cpp(type), $"kn_new<KnMap<{Cpp(keyType)}, {Cpp(valueType)}>>()");
+        for (int i = 0; i < keys.Count; i++) {
+            Line($"kn_map_set({temp}, {keys[i]}, {values[i]}, {Here(lit)});");
+        }
+        return temp;
+    }
+
+    private string TupleLiteral(TupleLitExpr lit) {
+        var type = TypeOfNode(lit);
+        var elements = type.Elements ?? Array.Empty<SgType>();
+        string name = TupleCpp(type);
+        string temp = Temp(name, $"{name}()");
+        for (int i = 0; i < lit.Items.Count; i++) {
+            var elementType = i < elements.Count ? elements[i] : SgType.Int;
+            Line($"{temp}.f{i} = {ExprInto(lit.Items[i].Value, elementType)};");
+        }
+        return temp;
+    }
+
+    private string ClassLiteral(ClassLitExpr lit) {
+        var type = TypeOfNode(lit);
+        string cls = ClassName(type.ClassName!);
+        _info.Classes.TryGetValue(type.ClassName ?? "", out var info);
+        var assignments = new List<(string Name, bool IsSetter, string Value)>();
+        int positional = 0;
+        foreach (var init in lit.Inits) {
+            // a positional initializer names a backing slot by its index; a named one names a
+            // property, which may be a computed one - and those are written through their setter
+            string name = init.Name ?? (info != null && positional < info.Fields.Count
+                ? info.Fields[positional].Name : "f" + positional);
+            if (init.Name == null) positional++;
+            PropertyInfo? property = null;
+            if (info != null) info.PropertyByName.TryGetValue(name, out property);
+            var fieldType = property?.Type
+                ?? (info != null && info.FieldByName.TryGetValue(name, out var field)
+                    ? field.Type : TypeOfNode(init.Value));
+            bool setter = property != null && !property.IsAuto && property.Setter != null;
+            string member = setter ? Mangle(property!.Setter!.Name) : Mangle(name);
+            assignments.Add((member, setter, ExprInto(init.Value, fieldType)));
+        }
+        string temp = Temp(Cpp(type), $"kn_new<{cls}>()");
+        foreach (var (name, setter, value) in assignments) {
+            Line(setter ? $"{temp}->{name}({value});" : $"{temp}->{name} = {value};");
+        }
+        return temp;
+    }
+
+    /// <summary>
+    /// A function literal. What it captures is decided here, where the enclosing scope is known:
+    /// a free name that is a local becomes a cell pointer in the environment, and everything else
+    /// (a global, a named function) needs no capture at all - which is why a literal that captures
+    /// nothing allocates no environment.
+    /// </summary>
+    private string FunctionLiteral(FuncLitExpr lit) {
+        if (!_info.Literals.TryGetValue(lit, out var info)) return "0";
+        var type = TypeOfNode(lit);
+        string fnType = FunctionValueCpp(type);
+
+        var captures = new List<(string Name, SgType Type)>();
+        foreach (string name in FreeNames(lit).OrderBy(n => n, StringComparer.Ordinal)) {
+            var binding = Lookup(name);
+            if (binding == null) continue;                    // a global or a function: no capture
+            if (!binding.Value.IsCell) continue;              // not a local of the enclosing function
+            captures.Add((name, binding.Value.Type));
+        }
+        _literalCaptures[info] = captures;
+
+        string env = "nullptr";
+        if (captures.Count > 0) {
+            string envName = EnvType(info);
+            EmitEnvStruct(envName, captures);
+            env = Temp($"{envName}*", $"kn_new<{envName}>()");
+            for (int i = 0; i < captures.Count; i++) {
+                string cell = Lookup(captures[i].Name)!.Value.Cpp;
+                Line($"{env}->c{i} = {cell};");
+            }
+        }
+
+        string temp = Temp(fnType, "{}");
+        Line($"{temp}.thunk = &{FuncName(info)};");
+        Line($"{temp}.env = {env};");
+        Line($"{temp}.name = \"{Escape(info.Name)}\";");
+        return temp;
+    }
+
+    /// <summary>
+    /// A named function (or a function literal) as a value: the program calls the function
+    /// directly, and only a value needs the uniform <c>(void* env, args...)</c> shape.
+    /// </summary>
+    private string FunctionValue(FuncInfo fn) {
+        var type = SgType.FunctionOf(fn.ParamTypes.ToList(), fn.ReturnType);
+        string fnType = FunctionValueCpp(type);
+        string thunk = ThunkFor(fn);
+        string temp = Temp(fnType, "{}");
+        Line($"{temp}.thunk = &{thunk};");
+        Line($"{temp}.env = nullptr;");
+        Line($"{temp}.name = \"{Escape(fn.Name)}\";");
+        return temp;
+    }
+
+    private string ThunkFor(FuncInfo fn) {
+        if (_thunkId.TryGetValue(fn, out string? existing)) return existing;
+        string name = Unique("knft_" + Mangle(fn.Name));
+        _thunkId[fn] = name;
+        var sb = new StringBuilder();
+        sb.Append($"static {Cpp(fn.ReturnType)} {name}(void* env");
+        for (int i = 0; i < fn.ParamTypes.Length; i++) sb.Append($", {Cpp(fn.ParamTypes[i])} a{i}");
+        sb.Append(") {\n    (void)env;\n");
+        string args = string.Join(", ", Enumerable.Range(0, fn.ParamTypes.Length).Select(i => $"a{i}"));
+        // an extern function is C's: its thunk has to call what the declaration named
+        string target = fn.IsExtern ? fn.ExternName! : FuncName(fn);
+        if (fn.ReturnType.Kind == TypeKind.Void) sb.Append($"    {target}({args});\n}}\n\n");
+        else sb.Append($"    return {target}({args});\n}}\n\n");
+        _thunks.Append(sb);
+        return name;
+    }
+
+    // ----------------------------------------------------------------- selectors
+
+    private string Selector(SelectorExpr selector) {
+        // a package-qualified name is one entity, not a member access
+        if (_info.PackageRefs.TryGetValue(selector, out string? resolved)) return ResolvedName(resolved);
+        var targetType = TypeOfNode(selector.Target);
+        var resultType = TypeOfNode(selector);
+
+        // Nullable[T].Value and .HasValue
+        if (targetType.Kind == TypeKind.Nullable) {
+            string opt = Expr(selector.Target);
+            if (selector.Name == "HasValue") return Temp("kn_bool", $"{opt}.has");
+            return Temp(Cpp(resultType), $"{opt}.value");
+        }
+        if (targetType.Kind == TypeKind.Tuple) {
+            int index = _info.TupleIndices.TryGetValue(selector, out int i) ? i : 0;
+            string tuple = Expr(selector.Target);
+            return Temp(Cpp(resultType), $"{tuple}.f{index}");
+        }
+        if (targetType.Kind == TypeKind.Class) {
+            // inside a '?.' chain a nil target is not an error: the chain yields nil
+            if (MayBeNil(selector)) {
+                string target = Expr(selector.Target);
+                return Guarded(target, resultType, () => PropertyRead(selector, target));
+            }
+            return Temp(Cpp(resultType), FieldAccess(selector, "read"));
+        }
+        return "0";
+    }
+
+    /// <summary>True for a node that sits in a '?.' chain and may therefore hold no value.</summary>
+    private bool MayBeNil(Node node) =>
+        _info.Nullable.Contains(node) || (node is SelectorExpr selector && selector.IsNullSafe);
+
+    /// <summary>
+    /// 'a?.b': when the chain's target turns out to be nil the node yields the zero value - nil
+    /// for a reference, an absent Nullable for a value type - and the access is skipped.
+    /// </summary>
+    private string Guarded(string target, SgType resultType, Func<string> access) {
+        if (resultType.Kind == TypeKind.Void) {
+            Line($"if ({target} != nullptr) {{");
+            _indent++;
+            Line(access() + ";");
+            _indent--;
+            Line("}");
+            return "0";
+        }
+        string result = Temp(Cpp(resultType), Zero(resultType));
+        Line($"if ({target} != nullptr) {{");
+        _indent++;
+        string value = access();
+        if (resultType.Kind == TypeKind.Nullable) {
+            Line($"{result}.has = true;");
+            Line($"{result}.value = {value};");
+        } else {
+            Line($"{result} = {value};");
+        }
+        _indent--;
+        Line("}");
+        return result;
+    }
+
+    /// <summary>The property as an expression: the backing field, or the getter of a computed one.</summary>
+    private string PropertyRead(SelectorExpr selector, string target) {
+        _info.Classes.TryGetValue(TypeOfNode(selector.Target).ClassName ?? "", out var cls);
+        if (cls != null && cls.PropertyByName.TryGetValue(selector.Name, out var property) && !property.IsAuto) {
+            return $"{target}->{Mangle(property.Getter?.Name ?? selector.Name + "__get")}()";
+        }
+        return $"{target}->{Mangle(selector.Name)}";
+    }
+
+    /// <summary>
+    /// The C++ lvalue for a property, with the check that turns a nil receiver into the runtime
+    /// error Knot promises instead of a crash.
+    /// </summary>
+    private string FieldAccess(SelectorExpr selector, string what) {
+        string target = Expr(selector.Target);
+        string verb = what == "write" ? "write property" : "read property";
+        Line($"kn_receiver({target}, {Here(selector)}, \"cannot {verb} '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\");");
+        return PropertyRead(selector, target);
+    }
+
+    private string IndexRead(IndexExpr index) {
+        var targetType = TypeOfNode(index.Target);
+        string target = Expr(index.Target);
+        var indices = new List<string>();
+        foreach (var i in index.Indices) indices.Add(Expr(i));
+        switch (targetType.Kind) {
+            case TypeKind.List:
+                return Temp(Cpp(TypeOfNode(index)), $"kn_list_get({target}, {indices[0]}, {Here(index)})");
+            case TypeKind.Map: {
+                var valueType = targetType.ElemType ?? SgType.Int;
+                return Temp(Cpp(valueType), $"kn_map_get({target}, {indices[0]}, {Zero(valueType)})");
+            }
+            default:
+                if (IndexerOf(targetType) is { Getter: { } getter }) {
+                    Line($"kn_receiver({target}, {Here(index)}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\");");
+                    return Temp(Cpp(TypeOfNode(index)), $"{target}->{Mangle(getter.Name)}({string.Join(", ", indices)})");
+                }
+                return "0";
+        }
+    }
+
+    // --------------------------------------------------------------------- calls
+
+    private string Call(CallExpr call) {
+        string text = CallText(call);
+        var type = TypeOfNode(call);
+        // a void call is a statement, not something to store
+        if (type.Kind == TypeKind.Void || text == "0") {
+            if (text != "0") Line(text + ";");
+            return "0";
+        }
+        return Temp(Cpp(type), text);
+    }
+
+    /// <summary>The call itself; the arguments have already landed in temporaries by the time it returns.</summary>
+    private string CallText(CallExpr call) {
+        if (call.Callee is IdentExpr ident) {
+            var local = Lookup(ident.Name);
+            if (local != null) return InvokeValue(local.Value.Read, call);
+            if (LanguageSurface.IsBuiltinFunction(ident.Name)) return Builtin(ident.Name, call);
+            if (ident.Name is "int64" or "float64" or "bool" or "string") return Conversion(ident.Name, call);
+            string mapped = LocalRef(ident.Name, ident.Pos.File);
+            var fn = FindFunction(mapped, call);
+            if (fn != null) return CallFunction(fn, call);
+            // inside a static function, a sibling static is called without the class name
+            if (_current is { IsStatic: true, Owner: { } owner }) {
+                string sibling = LocalRef(owner.Name + "." + ident.Name, ident.Pos.File);
+                if (_info.Functions.TryGetValue(sibling, out var siblingFn)) return CallFunction(siblingFn, call);
+            }
+            if (_info.Globals.TryGetValue(mapped, out var global)) return InvokeValue(_globalId[global.Name], call);
+            return "0";
+        }
+        if (call.Callee is SelectorExpr selector) {
+            if (_info.PackageRefs.TryGetValue(selector, out string? resolved)) {
+                var fn = FindFunction(resolved, call);
+                return fn != null ? CallFunction(fn, call) : "0";
+            }
+            // A qualified callee whose qualifier is not a value: 'Point.new(3, 4)' is a static
+            // function and 'box.Wrap[string]("hi")' is another package's - both are stored as a
+            // program function under their qualified name, with no receiver to pass.
+            if (selector.Target is IdentExpr qualifier && Lookup(qualifier.Name) == null) {
+                string raw = qualifier.Name + "." + selector.Name;
+                var qualified = FindFunction(raw, call)
+                    ?? FindFunction(LocalRef(raw, qualifier.Pos.File), call);
+                if (qualified != null) return CallFunction(qualified, call);
+            }
+            var targetType = TypeOfNode(selector.Target);
+            if (targetType.Kind == TypeKind.Trait) return CallTraitMethod(selector, call);
+            if (targetType.Kind == TypeKind.Class) {
+                _info.Classes.TryGetValue(targetType.ClassName ?? "", out var cls);
+                if (cls != null && cls.Methods.TryGetValue(selector.Name, out var method)) {
+                    // a static function is called through the class name and has no receiver
+                    if (method.IsStatic) return CallFunction(method, call);
+                    // inside a '?.' chain a nil receiver skips the call entirely - arguments and all
+                    if (selector.IsNullSafe || _info.Nullable.Contains(call)) {
+                        string target = Expr(selector.Target);
+                        return Guarded(target, TypeOfNode(call),
+                            () => $"{target}->{Mangle(method.Name)}({ArgumentList(call, method.ParamTypes)})");
+                    }
+                    return CallMethod(selector, method, call);
+                }
+                if (cls != null && cls.PropertyByName.TryGetValue(selector.Name, out var property)) {
+                    string getter = FieldAccess(selector, "read");
+                    return InvokeValue(getter, call);
+                }
+                if (cls != null && cls.FieldByName.ContainsKey(selector.Name)) {
+                    string field = FieldAccess(selector, "read");
+                    return InvokeValue(field, call);
+                }
+                return "0";
+            }
+            return InvokeValue(Expr(call.Callee), call);
+        }
+        return InvokeValue(Expr(call.Callee), call);
+    }
+
+    /// <summary>The argument list of a call, each argument converted to the parameter's type.</summary>
+    private string ArgumentList(CallExpr call, SgType[] parameters, bool externCall = false) {
+        var args = new List<string>();
+        for (int i = 0; i < call.Args.Count; i++) {
+            var want = i < parameters.Length ? parameters[i] : TypeOfNode(call.Args[i]);
+            if (externCall) args.Add(ExternArg(call.Args[i], want));
+            else args.Add(ExprInto(call.Args[i], want));
+        }
+        return string.Join(", ", args);
+    }
+
+    private string CallFunction(FuncInfo fn, CallExpr call) {
+        string name = fn.IsExtern ? fn.ExternName! : FuncName(fn);
+        string text = $"{name}({ArgumentList(call, fn.ParamTypes, fn.IsExtern)})";
+        if (fn.IsExtern && fn.ReturnType.Kind == TypeKind.String) return $"kn_str_from_c({text})";
+        return text;
+    }
+
+    private string ExternArg(Expr arg, SgType want) {
+        if (want.Kind == TypeKind.String) {
+            string value = Expr(arg);
+            return $"kn_c_str({value})";
+        }
+        if (want.Kind == TypeKind.Bool) return $"((int){Expr(arg)})";
+        return ExprInto(arg, want);
+    }
+
+    private string CallMethod(SelectorExpr selector, FuncInfo method, CallExpr call) {
+        string target = Expr(selector.Target);
+        Line($"kn_receiver({target}, {Here(selector)}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\");");
+        return $"{target}->{Mangle(method.Name)}({ArgumentList(call, method.ParamTypes)})";
+    }
+
+    private string CallTraitMethod(SelectorExpr selector, CallExpr call) {
+        var targetType = TypeOfNode(selector.Target);
+        SgType[] parameters = Array.Empty<SgType>();
+        if (targetType.TraitName != null && _info.Traits.TryGetValue(targetType.TraitName, out var trait)
+            && trait.MethodByName.TryGetValue(selector.Name, out var declared)) {
+            parameters = declared.ParamTypes;
+        }
+        // inside a '?.' chain a nil receiver skips the call entirely, arguments and all
+        if (selector.IsNullSafe || _info.Nullable.Contains(call)) {
+            string receiver = Expr(selector.Target);
+            return Guarded(receiver, TypeOfNode(call),
+                () => $"{receiver}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})");
+        }
+        string target = Expr(selector.Target);
+        Line($"kn_receiver({target}, {Here(selector)}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\");");
+        return $"{target}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})";
+    }
+
+    private string InvokeValue(string callee, CallExpr call) {
+        var type = TypeOfNode(call.Callee);
+        var args = new List<string>();
+        for (int i = 0; i < call.Args.Count; i++) {
+            var want = type.FunctionParams != null && i < type.FunctionParams.Count
+                ? type.FunctionParams[i] : TypeOfNode(call.Args[i]);
+            args.Add(ExprInto(call.Args[i], want));
+        }
+        string list = args.Count > 0 ? ", " + string.Join(", ", args) : "";
+        return $"{callee}.thunk({callee}.env{list})";
+    }
+
+    private FuncInfo? FindFunction(string mapped, CallExpr call) {
+        // a generic function is instantiated per call site: the checker stored the instance under
+        // its name with the type arguments written after it
+        if (call.TypeArgs.Count > 0) {
+            string instance = mapped + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
+            if (_info.Functions.TryGetValue(instance, out var generic)) return generic;
+        }
+        return _info.Functions.TryGetValue(mapped, out var fn) ? fn : null;
+    }
+
+    // ------------------------------------------------------------------ builtins
+
+    private string Builtin(string name, CallExpr call) {
+        switch (name) {
+            case "print":
+            case "println": {
+                var args = new List<string>();
+                foreach (var arg in call.Args) args.Add(Expr(arg));
+                return $"kn_{name}({string.Join(", ", args)})";
+            }
+            case "len":
+                return $"kn_len({Expr(call.Args[0])})";
+            case "append": {
+                var listType = TypeOfNode(call.Args[0]);
+                string list = Expr(call.Args[0]);
+                string value = ExprInto(call.Args[1], listType.ElemType ?? SgType.Int);
+                return $"kn_list_push({list}, {value})";
+            }
+            case "has": {
+                var mapType = TypeOfNode(call.Args[0]);
+                string map = Expr(call.Args[0]);
+                string key = ExprInto(call.Args[1], mapType.KeyType ?? SgType.String);
+                return $"kn_map_has({map}, {key})";
+            }
+            case "delete": {
+                var mapType = TypeOfNode(call.Args[0]);
+                string map = Expr(call.Args[0]);
+                string key = ExprInto(call.Args[1], mapType.KeyType ?? SgType.String);
+                Line($"kn_map_delete({map}, {key});");
+                return "0";
+            }
+            case "keys": return $"kn_map_keys({Expr(call.Args[0])})";
+            case "values": return $"kn_map_values({Expr(call.Args[0])})";
+            case "str": return $"kn_str_of({Expr(call.Args[0])})";
+            case "panic": {
+                string value = Expr(call.Args[0]);
+                Line($"kn_panic_value({value}, {Here(call)});");
+                return "0";
+            }
+        }
+        return "0";
+    }
+
+    private string Conversion(string name, CallExpr call) {
+        var source = TypeOfNode(call.Args[0]);
+        switch (name) {
+            case "int64":
+                if (source.Kind == TypeKind.String) return $"kn_str_to_int({Expr(call.Args[0])}, {Here(call)})";
+                return source.Kind == TypeKind.Float ? $"((kn_int64)({Expr(call.Args[0])}))" : Expr(call.Args[0]);
+            case "float64":
+                if (source.Kind == TypeKind.String) return $"kn_str_to_float({Expr(call.Args[0])}, {Here(call)})";
+                return $"((kn_float64)({Expr(call.Args[0])}))";
+            case "bool":
+                return $"((kn_bool)({Expr(call.Args[0])}))";
+            case "string":
+                return $"kn_str_of({Expr(call.Args[0])})";
+        }
+        return Expr(call.Args[0]);
+    }
+
+    // ----------------------------------------------------------------- type tests
+
+    private bool DynamicIs(IsExpr isExpr, out SgType tested) {
+        tested = SgType.Bool;
+        if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return false;
+        tested = check.Type;
+        return !check.Static;
+    }
+
+    private string IsTest(IsExpr isExpr) {
+        if (_info.IsChecks.TryGetValue(isExpr, out var check) && check.Static) {
+            return check.Result ? "true" : "false";
+        }
+        string target = Expr(isExpr.Target);
+        var wanted = _info.IsChecks.TryGetValue(isExpr, out var dynamic) ? dynamic.Type : SgType.Bool;
+        if (wanted.Kind is TypeKind.Class or TypeKind.Trait) {
+            return $"(dynamic_cast<{Cpp(wanted)}>({target}) != nullptr)";
+        }
+        return "false";
+    }
+
+    // ------------------------------------------------------------------- helpers
+
+    /// <summary>Declares a fresh temporary: <c>type name = init;</c></summary>
+    private string Temp(string type, string init) {
+        string name = $"t{_temp++}";
+        Line($"{type} {name} = {init};");
+        return name;
+    }
+
+    private string DeclareLocal(string knotName) {
+        string name = SafeLocal(Mangle(knotName));
+        Bind(knotName, name);
+        return name;
+    }
+
+    /// <summary>
+    /// Declares a local that holds <paramref name="value"/>. A variable a closure captures goes
+    /// into a cell instead, so that the closure and this function share one slot.
+    /// </summary>
+    private string DeclareLocalValue(string knotName, SgType type, string value) {
+        string name = SafeLocal(Mangle(knotName));
+        if (_captured.Contains(knotName)) {
+            Line($"KnCell<{Cpp(type)}>* {name} = kn_cell<{Cpp(type)}>({value});");
+            Bind(knotName, name, isCell: true, type);
+        } else {
+            Line($"{Cpp(type)} {name} = {value};");
+            Bind(knotName, name, type: type);
+        }
+        return name;
+    }
+
+    /// <summary>
+    /// A local name that cannot collide with the names this emitter makes up: temporaries are
+    /// <c>t0</c>, <c>t1</c>, ..., loop counters <c>__i3</c>, narrowed bindings <c>__narrow4</c>,
+    /// labels <c>L_break_0</c>, the defer scope <c>kn_df</c>, the closure environment <c>__env</c>
+    /// and parameters <c>a0</c>. A Knot program is free to use those names itself, so the clash is
+    /// settled here instead of hoped away.
+    /// </summary>
+    private static string SafeLocal(string mangled) {
+        if (mangled.Length >= 2 && (mangled[0] == 't' || mangled[0] == 'a') && char.IsDigit(mangled[1])) {
+            return "v_" + mangled;
+        }
+        if (mangled.StartsWith("__", StringComparison.Ordinal)) return "v" + mangled;
+        if (mangled.StartsWith("L_", StringComparison.Ordinal)) return "v_" + mangled;
+        if (mangled == "kn_df") return "v_kn_df";
+        if (mangled == "kn_env") return "v_kn_env";
+        return mangled;
+    }
+
+    // ------------------------------------------------------------ capture analysis
+
+    /// <summary>
+    /// The names a closure body uses but does not declare itself - its free variables. Whether
+    /// one of them is actually a local of the surrounding function is decided by the caller, the
+    /// only place that knows what is in scope where the literal is written; the rest are globals
+    /// and functions, which need no capture at all.
+    /// </summary>
+    private static HashSet<string> FreeNames(FuncLitExpr literal) {
+        var bound = new HashSet<string>(StringComparer.Ordinal) { "this" };
+        var free = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var parameter in literal.Params) bound.Add(parameter.Name);
+        ScanStmt(literal.Body, bound, free);
+        return free;
+    }
+
+    /// <summary>
+    /// Every local of this function that a closure written inside it refers to. Those are the
+    /// variables that have to live in a cell rather than on the stack.
+    /// </summary>
+    private static HashSet<string> CapturedNames(BlockStmt body) {
+        var captured = new HashSet<string>(StringComparer.Ordinal);
+        var literals = new List<FuncLitExpr>();
+        CollectLiterals(body, literals);
+        foreach (var literal in literals) {
+            foreach (string name in FreeNames(literal)) captured.Add(name);
+        }
+        return captured;
+    }
+
+    private static void CollectLiterals(Stmt? stmt, List<FuncLitExpr> into) {
+        switch (stmt) {
+            case null: return;
+            case BlockStmt block:
+                foreach (var inner in block.Stmts) CollectLiterals(inner, into);
+                return;
+            case LocalVarDecl decl: CollectLiterals(decl.Init, into); return;
+            case ShortDeclStmt shortDecl: CollectLiterals(shortDecl.Init, into); return;
+            case MultiAssignStmt multi: CollectLiterals(multi.Value, into); return;
+            case AssignStmt assign:
+                CollectLiterals(assign.Target, into);
+                CollectLiterals(assign.Value, into);
+                return;
+            case IncDecStmt incDec: CollectLiterals(incDec.Target, into); return;
+            case ExprStmt exprStmt: CollectLiterals(exprStmt.Value, into); return;
+            case IfStmt ifStmt:
+                CollectLiterals(ifStmt.Cond, into);
+                CollectLiterals(ifStmt.Then, into);
+                CollectLiterals(ifStmt.Else, into);
+                return;
+            case ForStmt forStmt:
+                CollectLiterals(forStmt.Init, into);
+                CollectLiterals(forStmt.Cond, into);
+                CollectLiterals(forStmt.Post, into);
+                CollectLiterals(forStmt.Body, into);
+                return;
+            case ForRangeStmt range:
+                CollectLiterals(range.Subject, into);
+                CollectLiterals(range.Body, into);
+                return;
+            case DeferStmt defer: CollectLiterals(defer.Call, into); return;
+            case ReturnStmt ret:
+                foreach (var value in ret.Values) CollectLiterals(value, into);
+                return;
+        }
+    }
+
+    private static void CollectLiterals(Expr? expr, List<FuncLitExpr> into) {
+        switch (expr) {
+            case null: return;
+            case FuncLitExpr literal:
+                into.Add(literal);
+                CollectLiterals(literal.Body, into);
+                return;
+            case UnaryExpr unary: CollectLiterals(unary.Operand, into); return;
+            case BinaryExpr binary:
+                CollectLiterals(binary.Left, into);
+                CollectLiterals(binary.Right, into);
+                return;
+            case CallExpr call:
+                CollectLiterals(call.Callee, into);
+                foreach (var arg in call.Args) CollectLiterals(arg, into);
+                return;
+            case SelectorExpr selector: CollectLiterals(selector.Target, into); return;
+            case IsExpr isExpr: CollectLiterals(isExpr.Target, into); return;
+            case IndexExpr index:
+                CollectLiterals(index.Target, into);
+                foreach (var part in index.Indices) CollectLiterals(part, into);
+                return;
+            case ListLitExpr listLit:
+                foreach (var item in listLit.Items) CollectLiterals(item, into);
+                return;
+            case MapLitExpr mapLit:
+                foreach (var entry in mapLit.Entries) {
+                    CollectLiterals(entry.Key, into);
+                    CollectLiterals(entry.Value, into);
+                }
+                return;
+            case TupleLitExpr tupleLit:
+                foreach (var item in tupleLit.Items) CollectLiterals(item.Value, into);
+                return;
+            case ClassLitExpr classLit:
+                foreach (var init in classLit.Inits) CollectLiterals(init.Value, into);
+                return;
+        }
+    }
+
+    /// <summary>Walks a statement collecting free names, adding what it declares to `bound`.</summary>
+    private static void ScanStmt(Stmt? stmt, HashSet<string> bound, HashSet<string> free) {
+        switch (stmt) {
+            case null: return;
+            case BlockStmt block: {
+                var inner = new HashSet<string>(bound, StringComparer.Ordinal);
+                foreach (var child in block.Stmts) ScanStmt(child, inner, free);
+                return;
+            }
+            case LocalVarDecl decl:
+                ScanExpr(decl.Init, bound, free);
+                bound.Add(decl.Name);
+                return;
+            case ShortDeclStmt shortDecl:
+                ScanExpr(shortDecl.Init, bound, free);
+                bound.Add(shortDecl.Name);
+                return;
+            case MultiAssignStmt multi:
+                ScanExpr(multi.Value, bound, free);
+                if (multi.IsDefine) foreach (string name in multi.Names) bound.Add(name);
+                return;
+            case AssignStmt assign:
+                ScanExpr(assign.Target, bound, free);
+                ScanExpr(assign.Value, bound, free);
+                return;
+            case IncDecStmt incDec: ScanExpr(incDec.Target, bound, free); return;
+            case ExprStmt exprStmt: ScanExpr(exprStmt.Value, bound, free); return;
+            case IfStmt ifStmt:
+                ScanExpr(ifStmt.Cond, bound, free);
+                ScanStmt(ifStmt.Then, bound, free);
+                ScanStmt(ifStmt.Else, bound, free);
+                return;
+            case ForStmt forStmt: {
+                var inner = new HashSet<string>(bound, StringComparer.Ordinal);
+                ScanStmt(forStmt.Init, inner, free);
+                ScanExpr(forStmt.Cond, inner, free);
+                ScanStmt(forStmt.Post, inner, free);
+                ScanStmt(forStmt.Body, inner, free);
+                return;
+            }
+            case ForRangeStmt range:
+                ScanExpr(range.Subject, bound, free);
+                ScanStmt(range.Body, bound, free);
+                return;
+            case DeferStmt defer: ScanExpr(defer.Call, bound, free); return;
+            case ReturnStmt ret:
+                foreach (var value in ret.Values) ScanExpr(value, bound, free);
+                return;
+        }
+    }
+
+    private static void ScanExpr(Expr? expr, HashSet<string> bound, HashSet<string> free) {
+        switch (expr) {
+            case null: return;
+            case IdentExpr ident:
+                if (!bound.Contains(ident.Name)) free.Add(ident.Name);
+                return;
+            case FuncLitExpr literal: {
+                // a literal inside this one captures from the same outer scope, so its free names
+                // are free here too, but what it declares is its own
+                var inner = new HashSet<string>(bound, StringComparer.Ordinal) { "this" };
+                foreach (var parameter in literal.Params) inner.Add(parameter.Name);
+                ScanStmt(literal.Body, inner, free);
+                return;
+            }
+            case UnaryExpr unary: ScanExpr(unary.Operand, bound, free); return;
+            case BinaryExpr binary:
+                ScanExpr(binary.Left, bound, free);
+                ScanExpr(binary.Right, bound, free);
+                return;
+            case CallExpr call:
+                ScanExpr(call.Callee, bound, free);
+                foreach (var arg in call.Args) ScanExpr(arg, bound, free);
+                return;
+            case SelectorExpr selector: ScanExpr(selector.Target, bound, free); return;
+            case IsExpr isExpr: ScanExpr(isExpr.Target, bound, free); return;
+            case IndexExpr index:
+                ScanExpr(index.Target, bound, free);
+                foreach (var part in index.Indices) ScanExpr(part, bound, free);
+                return;
+            case ListLitExpr listLit:
+                foreach (var item in listLit.Items) ScanExpr(item, bound, free);
+                return;
+            case MapLitExpr mapLit:
+                foreach (var entry in mapLit.Entries) {
+                    ScanExpr(entry.Key, bound, free);
+                    ScanExpr(entry.Value, bound, free);
+                }
+                return;
+            case TupleLitExpr tupleLit:
+                foreach (var item in tupleLit.Items) ScanExpr(item.Value, bound, free);
+                return;
+            case ClassLitExpr classLit:
+                foreach (var init in classLit.Inits) ScanExpr(init.Value, bound, free);
+                return;
+        }
+    }
+
+    private void Bind(string knotName, string cppName, bool isCell = false, SgType? type = null) =>
+        _scopes.Peek()[knotName] = new Binding(cppName, isCell, type ?? SgType.Error);
+
+    private void PushScope() => _scopes.Push(new Dictionary<string, Binding>(StringComparer.Ordinal));
+    private void PopScope() => _scopes.Pop();
+
+    private static string Here(Node node) =>
+        $"\"{Escape(Path.GetFileName(node.Pos.File))}\", {node.Pos.Line}, {node.Pos.Column}";
+
+    private void Line(string text) => _fn.Append(' ', _indent * 4).Append(text).Append('\n');
+
+    private SgType TypeOfNode(Node node) =>
+        _info.Types.TryGetValue(node, out var type) ? Normalize(type) : SgType.Error;
+
+    private static SgType Normalize(SgType type) => type.Kind switch {
+        TypeKind.UntypedInt => SgType.Int,
+        TypeKind.UntypedFloat => SgType.Float,
+        _ => type,
+    };
+
+    private string TypeNameOf(Expr expr) {
+        var type = TypeOfNode(expr);
+        return type.Kind == TypeKind.Error ? "value" : type.Display;
+    }
+
+    private string ResolvedName(string resolved) {
+        if (_info.Functions.TryGetValue(resolved, out var fn)) return FunctionValue(fn);
+        if (_info.Globals.TryGetValue(resolved, out var global) && _globalId.TryGetValue(global.Name, out string? id)) return id;
+        return "0";
+    }
+
+    // ---------------------------------------------------------------------- main
+
+    private string MainFunction() {
+        var entry = _info.Functions.TryGetValue("main", out var direct)
+            ? direct
+            : _info.Functions.Values.FirstOrDefault(f => f.Name == "main");
+        var sb = new StringBuilder();
+        sb.Append("int main() {\n");
+        sb.Append("#ifdef KNOT_GC\n");
+        sb.Append("    GC_INIT();   /* where the stack and the data segment start, before anything allocates */\n");
+        sb.Append("#endif\n");
+        sb.Append("    try {\n");
+        sb.Append("        kn_globals_init();\n");
+        if (entry != null) sb.Append($"        {FuncName(entry)}();\n");
+        sb.Append("    } catch (const KnPanic& e) {\n");
+        sb.Append("        kn_report_panic(e);\n");
+        sb.Append("    } catch (const KnRuntimeError& e) {\n");
+        sb.Append("        kn_report_fail(e);\n");
+        sb.Append("    }\n");
+        sb.Append("    return 0;\n");
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+}

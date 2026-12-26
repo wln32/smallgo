@@ -90,7 +90,7 @@ public func main() { println(abs(-1)) }
 '@
 $clashBuild = Invoke-WithLimits -Exe $exe -Arguments @('build', $clash, '-o', (Join-Path $work 'clash.exe')) -WorkingDirectory $repo
 Check ($clashBuild.ExitCode -ne 0) "an extern that clashes with a header fails to build"
-Check ($clashBuild.StdErr -like '*conflicting types*') "the C compiler says what clashed"
+Check ($clashBuild.StdErr -like '*conflicting*') "the C compiler says what clashed"
 Check ($clashBuild.StdErr -like '*--link-arg shim.c*') "and knot says how to provide your own function"
 
 Write-Host $run.StdOut.TrimEnd()

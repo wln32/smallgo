@@ -374,7 +374,7 @@ internal static class Program {
               knot symbols <files...>            print the symbol table and name occurrences
               knot tokens <file>                 print the token stream
               knot build  <files...> [-o out] [--gc]
-                                                 compile to C (needs gcc) and build a native exe
+                                                 compile to C++ (needs g++) and build a native exe
               knot lisp   <expr> [--program <files...>]   evaluate a lisp expression
               knot version | help
 
@@ -395,10 +395,10 @@ internal static class Program {
                                       garbage is reclaimed while the program runs
               --gc-include <dir>      where to find gc.h (implies --gc)
               --gc-lib <dir>          where to find libgc.a (implies --gc)
-              --debug / --release     debug keeps the call stack (panic prints a trace); release is
-                                      the default and prints the message alone
+              --debug / --release     debug builds unoptimised and keeps the source positions; release
+                                      is the default and prints the panic message alone
               --link <lib>            link a C library for the declarations 'extern func' makes (-l<lib>)
-              --link-arg <arg>        hand one raw argument to the C compiler (a shim .c, -I, -L)
+              --link-arg <arg>        hand one raw argument to the C++ compiler (a shim .c, -I, -L)
 
             language (v1):
               types     int64, float64, bool, string, class (reference semantics, zero value nil)

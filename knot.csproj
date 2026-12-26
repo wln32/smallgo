@@ -14,4 +14,13 @@
     <Compile Remove="lsp\**\*.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!--
+      The C++ runtime the generated program includes. It lives on disk as a real header
+      (readable, diffable, syntax highlighted like the code it is) and is embedded here so that
+      'knot build' can write it next to the generated source with nothing else installed.
+    -->
+    <EmbeddedResource Include="Compiler\Backend\knot_rt.hpp" LogicalName="Knot.Backend.knot_rt.hpp" />
+  </ItemGroup>
+
 </Project>

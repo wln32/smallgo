@@ -35,7 +35,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
 .\tests\run-tests.ps1                      # 138 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
-.\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
+.\tests\test-c-backend.ps1                 # C++ 后端：knot build -> g++ -> 原生 exe，逐字节比 .out（需要 g++）
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
 .\tests\test-panic.ps1                     # panic：退出码 2，release 不打堆栈 / --debug 打堆栈
 .\tests\test-extern.ps1                    # extern func：C shim 走 --link-arg，类型跨界，解释器拒绝
@@ -148,8 +148,8 @@ knot types  <files...>                打印 AST + 每个表达式的解析类�
 knot symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 knot tokens <file>                    打印 token 流
 knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
-knot build  <files...> [-o out] [--cc gcc] [--c-out file.c] [--keep-c dir] [--gc]
-                                      编译成 C，再交给 gcc 编出**原生 exe**（不需要 knot.exe/.NET）
+knot build  <files...> [-o out] [--cc g++] [--c-out file.cpp] [--keep-c dir] [--gc]
+                                      编译成 C++，再交给 g++ 编出**原生 exe**（不需要 knot.exe/.NET）
                                       --gc：改用 Boehm 收集器回收内存（-DKNOT_GC -lgc）
 knot version | help
 
@@ -178,152 +178,144 @@ knot lisp --program examples\comptime.knot "(fields \"Config\")" # ("name" "leve
 knot types examples\config.knot      # 可以看到被删除的分支已经不在 AST 里
 ```
 
-### C 后端：`knot build` → 原生 exe
+### C++ 后端：`knot build` → 原生 exe
 
-`knot build app.knot -o app.exe` 把程序编译成 C（一个 `.c` + 一个固定的 `knot_rt.h`），交给
-`gcc -O2 -std=c99` 编成原生可执行文件。**产物不需要 knot.exe、不需要 .NET、不需要任何库**——
-这是这个后端存在的理由：前面那些 NativeAOT 优化解决的是"编译器自己的分发"，这个解决的是
-"Knot 程序的分发"。
+`knot build app.knot -o app.exe` 把程序编译成 C++（一个 `.cpp` + 一个固定的 `knot_rt.hpp`），
+交给 `g++ -O2 -std=c++17` 编成原生可执行文件。**产物不需要 knot.exe、不需要 .NET**——这是这个
+后端存在的理由：前面那些 NativeAOT 优化解决的是"编译器自己的分发"，这个解决的是"Knot 程序的分发"。
 
 ```powershell
-knot build examples\hello.knot -o hello.exe        # 找 PATH 上的 gcc（--cc 可指定）
-knot build app.knot -o app.exe --c-out gen\app.c   # 生成到指定路径（knot_rt.h 放它旁边）
+knot build examples\hello.knot -o hello.exe        # 找 PATH 上的 g++（--cc 可指定）
+knot build app.knot -o app.exe --c-out gen\app.cpp # 生成到指定路径（knot_rt.hpp 放它旁边）
 knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文件名自动
-.\hello.exe
 ```
 
-默认生成到临时目录、编完就删。三个开关控制它去哪：`--c-out <file.c>` 指定生成文件的**确切路径**
-（隐含保留，`knot_rt.h` 写在同一个目录里）；`--keep-c <dir>` 给一个目录、文件名按 exe 名自动取；
-两个都不给就是临时目录。`--cc <path>` 指定 C 编译器。
+默认生成到临时目录、编完就删，`--c-out` / `--keep-c` / `--cc` 三个开关和以前一样。
 
 **它只做后端**：词法、语法、comptime、类型检查、单态化一行没改，所以语言特性和解释器完全一致
-（`comptime` 和 lisp 是编译期的，压根不进 C 代码）。运行时里实现了和 `RuntimeValue` 一样的
-9 种值、同样的算术/提升语义、同样的打印格式——包括**浮点最短往返**（.NET `"R"` 的
-`0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
+（`comptime` 和 lisp 是编译期的，压根不进生成的代码）。
 
-**验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
-再和同一个 `.out` 逐字节比。当前 **40/40 通过**（4 个 `.mode` 是 dump 用例，不适用）。
-解释器套件 138 用例、LSP 138 条断言不受影响。
+`knot_rt.hpp` 是仓库里的**真文件**（`Compiler/Backend/knot_rt.hpp`，可读可 diff 可高亮），构建时用
+`EmbeddedResource` 嵌进 knot.exe——这样 `knot build` 在什么都没装的机器上也能把它写到生成文件旁边。
 
-**速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
+#### 为什么是 C++，不是 C99
 
-| | 解释器（`knot run`） | C 后端 exe | 快 |
-|---|---|---|---|
-| `fib(27)`（39 万次调用） | 1745 ms | **21 ms** | **84×** |
-| 20 万次循环 + List 追加 | 259 ms | **20 ms**（其中约 18 ms 是进程启动） | 13× |
+三件事 C 做不了，或者做起来会出错：
 
-两个优化把它从"273 ms（6.7×）"推到"21 ms（84×）"：
+1. **panic 与 defer**：`panic` 要穿过整条调用栈、`defer` 要在展开时按后进先出跑。C 只有
+   `longjmp`——它跳过局部变量清理，在 `-O2` 下不可靠。C++ 的 `throw` 加上"每个函数一个
+   `KnDeferScope`"，析构函数是唯一"正常返回和异常展开都会到达"的地方，正好就是 Go 的语义。
+2. **trait 动态分派**：trait 变成抽象基类，调用就是一次虚调用，`x is T` 就是一次 `dynamic_cast`。
+   C 里这些得自己造 vtable、描述符和名字表。
+3. **容器**：`std::vector` 顶掉了手写动态数组——但它有个必须写对的地方，见下面第 1 条。
 
-1. **类型化局部变量 + 原生 int64 算术**：检查器已经知道每个表达式的类型，所以 `int64` 的局部变量
-   和参数就是 C 的 `int64_t`，两个 int64 的 `+ - * / % < <= > >= == !=` 直接是一条 C 运算符，
-   结果在边界处只装箱一次。字面量、`int64` 局部/参数、一元负号、以及它们的组合走
-   `EmitInt64`，其余一律退回"装箱再拆箱"——所以正确性不依赖这个快路径覆盖全语言。
-   顺带：`/` 和 `%` 用 `kn_idiv`/`kn_imod` 保住"除零 panic"的语义，`+ - *` 用 uint64 包裹
-   以匹配解释器的 unchecked 溢出（`arith.knot` 里就有 `-9223372036854775808`）。
-2. **自由函数带类型化签名**：Knot 还没有函数值，所以自由函数只会被静态调用，签名可以写成
-   `static int64_t fn_fib(int64_t p0)`——参数和返回值都不再装箱。方法保持
-   `(kn_object*, kn_value*)` 统一约定，因为类的方法表（trait 动态分派）要通过指针调用它们。
+代价：产物依赖 libstdc++（MinGW 下多一两百 KB），`-fno-rtti`/`-fno-exceptions` 都不能开。
 
-`if`/`for` 的条件也直接发成 C 表达式（`if (v2_i >= 200000LL) goto L_break_0;`）而不是
-`if (!kn_truthy(kn_bool(...)))`，gcc 反正会折叠，但生成的 C 可读多了。
+#### 类型怎么落下去：没有 tag union
 
-几个 emitter 上的决定：
+检查器已经给了每个表达式一个类型，所以**没有任何值需要装箱**，运行时里没有 tag union：
 
-- **每个表达式结果都落到一个新临时变量**（`kn_value t7 = …;`），C 的求值顺序不确定，这样
-  Knot 的顺序语义永不被编译器重排。
-- **break/continue 用 `goto` 标签**：`for` 循环的 post 语句在 Knot 里 `continue` 之后仍要执行，
-  用 C 的 `for` 头装不下"多行临时变量"，所以显式标签最稳。
-- **`#line` 指令**：生成代码里每条语句前都有 `#line <行> "<knot 文件>"`，于是 gcc 的编译错误、
-  以及运行期 `kn_check_steps(__FILE__, __LINE__)` 的步数超限消息，都直接指向 Knot 源码位置。
-- **内存默认不回收**：Knot 程序跑完就退出，arena 式"故意泄漏"比引用计数简单且不会出错。
-  需要回收就加 `--gc`（见下）。Map 用线性查找（`keys()`/`for range` 按排序键），List 是动态数组。
-- 未支持的东西会**显式 panic**（例如字符串下标），不会静默出错。
+| Knot | 生成代码 | 说明 |
+|---|---|---|
+| `int64` `float64` `bool` | `kn_int64` `kn_float64` `kn_bool` | 就是 `int64_t` / `double` / `bool` 的 typedef |
+| `string` | `KnString*` | 不可变原生 UTF-8：`{kn_int64 len; const char* data}`，头和字节**一次分配**、走 `GC_MALLOC_ATOMIC`（块里没有指针，收集器不扫它）；不做 hash 缓存 |
+| `List[T]` | `KnList<T>*` | `std::vector<T, KnAllocator<T>>`，**元素不装箱**：`List[int64]` 就是 `vector<kn_int64>` |
+| `Map[K,V]` | `KnMap<K,V>*` | 扁平 `vector<KnEntry<K,V>>` + 线性查找；键只有 `int64`/`bool`/`string`，所以 `KnKey<K>` 三个特化就是全部，不需要 variant 键 |
+| `class C` | `struct KnC` | 字段即数据成员、方法即成员函数、`static func` 即 static 成员函数 |
+| `Tuple[A,B]` | `KnTuple2_A_B` | 值类型 struct，逐字段打印、逐字段比较 |
+| `Nullable[T]` | `KnOpt<T>` | `{kn_bool has; T value}`，`has` 就是全部标签 |
+| `trait T` | `KnT` 抽象基类 | 虚方法；`KnObj` 是虚基类，所以 trait 指针本身就是对象指针 |
+| `func(P...) R` | `KnFn1_P_R` | `{thunk, env, name}`；**不捕获任何东西时 `env == nullptr`** |
 
-顺带这个后端还查出一个**检查器 bug 并修好了**：`CheckSingleIndex` 在"只有一个下标"时直接返回，
-**从来没对下标表达式调用 `CheckExpr`**——所以 `xs[不存在的名字]` 以前能编译通过（运行期才炸），
-下标里的符号也没有类型/跳转。现在 `tests/errors/err_index_expr.knot` 钉住了它。
+`class C : virtual KnObj, <它实现的 trait...>`，而 `KnObj` 只要求一个 `kn_print`——这就是
+"一个静态类型是 trait 的值也能打印成它真正的那个类"的全部机制。`x == y`、`println(x)` 因此在
+trait 值上不需要任何额外分支。
 
-#### 闭包（C3）：把被捕获的变量搬到堆上
+#### 三个必须写对的细节
 
-C 里没有 `Env` 这种对象，所以按引用捕获要**造**出来：被捕获的变量不再是一个栈上的
-`kn_value`，而是一个堆上的 `kn_value*` **cell**，外层函数和闭包都指着同一个 cell，
-所有读写都经过它。于是"闭包改了捕获变量，外层也看见"和"同一份变量被两个闭包共享"都自然成立。
+1. **容器的 buffer 必须走 `KnAllocator<T>`**（在收集器堆上），不能用默认 allocator：默认
+   allocator 的 buffer 在 `malloc` 堆上，收集器看不见它 → 装在里面的对象会被回收，容器还指着它。
+   这是"保守 GC + STL"唯一的致命错误，`deallocate` 在 GC 下是空实现（不跑析构、不真 free）。
+2. **字符串的零值是 `""` 而不是 `nullptr`**：类的字符串字段默认初始化成 `kn_str_empty()`，
+   因为 Knot 里 `Holder{}.s == ""` 必须为真。
+3. **每次方法调用 / 属性读写前插一次空指针检查**（`kn_receiver`）：虚调用经过空指针是 UB，而
+   Knot 要求它是一条运行时错误、消息还得逐字节对得上
+   （`nil pointer dereference: cannot call method 'show' on a nil Show`）。
 
-```c
-kn_value* v1_i = kn_cell(kn_int(0LL));            /* i 被捕获：改成 cell */
-kn_value* env4[1] = { v1_i };
-kn_value t5 = kn_closure_value(cl_1, "closure@13", 1, env4);   /* 闭包记住 cell 的地址 */
-...
-v1_i = kn_cell(*v1_i);                            /* 每轮迭代换一个新 cell（Go 1.22） */
+#### panic、defer、运行时错误
+
+- `panic(x)` → `throw KnPanic{...}`，退出码 **2**；运行时错误（越界、nil 解引用、除零）→
+  `throw KnRuntimeError{...}`，退出码 **1**。两者都是异常，所以都会展开栈、都会跑沿途的 defer。
+- 每个函数第一行是 `KnDeferScope kn_df;`，函数体包在 `try { ... } catch (...) { throw; }` 里；
+  `defer call(...)` 编成 `kn_defer(kn_df, [=]{ ... })`——**参数在 defer 处求值**（lambda 捕获的
+  是已经算好的临时变量），调用本身在析构函数里跑。旧实现那个 1024 条上限的全局 defer 栈没了：
+  现在 defer 列表跟着帧走，递归多深都行。
+- 异常对象里的消息是 `malloc` 出来的：抛出的对象活在 C++ 运行时自己的堆上、收集器不扫它，
+  所以它**绝不能指向被收集的对象**。
+- **没有 `#line`，也没有堆栈跟踪**：文件/行/列作为参数传给 `kn_panic` / `kn_fail`（`--debug` 下
+  有用），两个调试钩子（`#line` 指令、`--debug` 的影子调用栈）都留在 `CppEmitter` 里、由
+  `--debug` 开关控制，**暂不生成**。所以 `tests/test-panic.ps1` 现在是 7/11：panic 消息、退出码、
+  "release 不打堆栈"都过，四条堆栈断言等这两个钩子打开。
+
+#### 闭包：cell + env
+
+按引用捕获要造出来：被捕获的变量不再是栈上的局部变量，而是堆上的 `KnCell<T>`，外层函数和闭包
+指着同一个 cell，两边都通过它读写。
+
+```cpp
+KnCell<kn_int64>* n = kn_cell<kn_int64>(0LL);      // n 被捕获 → 改成一个 cell
+KnEnv_1* t0 = kn_new<KnEnv_1>(); t0->c0 = n;       // env 里只装 cell 指针
+KnFn0_R_i64 t1 = {}; t1.thunk = &knf_closure_10; t1.env = t0; t1.name = "closure@10";
 ```
 
-**发射前先扫一遍（`AnalyzeClosures`）**：模拟发射器自己的作用域（声明顺序、一个块一帧），
-对每个函数体和每个字面量体记下两件事——
-
-- 每个**字面量**需要哪些外层名字（按出现顺序）→ 它们是这个闭包的 `env` 槽位；
-- 每个**函数/字面量体**里有哪些自己声明的变量被某个字面量捕获 → 它们要变成 cell。
-
-嵌套字面量会把同一个外层名字沿着捕获链一路传下去（`env` 的槽位就是"父作用域指针"），
-和解释器的 `Env` 父链一一对应。所以一个闭包嵌套两层还能改到外层函数的变量。
-
-**闭包本身**：`static kn_value cl_3(kn_value** env, kn_value* args)`——返回值统一是装箱的
-`kn_value`（因为它只能通过 `kn_call_value` 被调用），捕获的变量在函数头从 `env` 里取出来当 cell
-用，其余部分和普通函数体一模一样。同一段代码生成的 C，`makeCounter()` 的计数器就是一个
-`kn_cell`；`kn_equal` 比较两个函数值是比较"同一段代码 + 同一批 cell"，所以同一个作用域里
-两次求值同一个字面量相等，两个不同字面量不相等——和解释器逐条对齐。
-
-**循环变量**：`for i := 0; …` 的变量如果被捕获，cell 在循环头建一次，然后在 `cont:` 标签
-（`continue` 落点）之后、post 语句之前换成**新 cell**：`v1_i = kn_cell(*v1_i);`。
-闭包记的是 cell 的地址，所以上一轮的闭包留在旧的 cell 上——这就是 Go 1.22 的每轮迭代新变量。
-`for … range` 的键/值本来就在循环体内声明，天生每轮一个新 cell，不用额外处理。
-没被捕获的循环变量还是普通的 `int64_t`/`kn_value`，一次分配都不会多。
-
-**内存**：cell 用 `kn_alloc` 分配，所以默认跟其他东西一样不回收（程序跑完就退出），
-加 `--gc` 就跟着 Boehm 收集器走。
+- 捕获分析是**发射前的一次扫描**（`FreeNames` / `CapturedNames`）：每个字面量的自由变量里，在外层
+  作用域能查到的那些就是要捕获的；它们在外层因此都变成 cell。字面量**不捕获任何东西时一个 env
+  都不分配**，非捕获字面量和具名函数一样是直译出来的 C 函数。
+- 字面量编成 `static R knf_closure_N(void* __env, 参数...)`，函数头把 `__env` 拆成一个个 cell
+  再绑名字；具名函数没有这个参数。
+- **循环变量每轮一个新 cell**（Go 1.22）：`for i := 0; …` 的变量被捕获时，在 post 语句**之前**
+  换 cell（`i = kn_cell<kn_int64>(i->value);`），于是上一轮的闭包留在旧 cell 上、循环本身继续数。
+  `for ... range` 的键/值本来就在循环体里声明，天生每轮一份。
+- 函数值相等是"同一个 thunk + 同一个 env"，所以同一作用域里两次求值同一个字面量相等、
+  两个不同字面量不等——和解释器逐条对齐。
 
 #### 可选：Boehm GC（`--gc`）
 
-默认"故意泄漏"对短命程序是对的，对长跑程序（服务器、批处理、流式处理）不合适。
-`knot build app.knot --gc` 把运行时切到 **Boehm GC（bdwgc）**：
+`knot build app.knot --gc` 把分配切到 **Boehm GC（bdwgc）**，`main` 第一行插 `GC_INIT()`，
+g++ 多 `-DKNOT_GC -lgc`：
 
-- `kn_alloc`/`kn_grow` 换成 `GC_MALLOC`/`GC_REALLOC`（`GC_MALLOC` 也返回清零内存，所以是 `calloc`
-  的直接替代）；`main` 的第一行前插 `GC_INIT()`；gcc 多 `-DKNOT_GC -lgc`。
-- 生成代码里这三处都在 `#ifdef KNOT_GC` 里，所以**同一份运行时、同一份生成的 C**，加不加 `--gc`
+- `kn_alloc` → `GC_MALLOC`（返回清零内存，是 `calloc` 的直接替代），`kn_alloc_atomic` →
+  `GC_MALLOC_ATOMIC`（**字符串**、`vector<int64>` 的 buffer 这类不含指针的块走这条：收集器不扫它们）。
+- 规则只有一条，但是硬规则：**可能指向被收集对象的块，自己必须也在收集器堆上**（或者干脆是根）。
+  所以容器 buffer 用 `KnAllocator<T>`，所有对象 `kn_new<T>`，闭包的 env 和 cell 也都是 `kn_new`。
+- 生成代码里这些全在 `#ifdef KNOT_GC` 里，所以**同一份运行时、同一份生成的 C++**，加不加 `--gc`
   只差一个编译开关——不存在两套语义。
 - `--gc-include <dir>` / `--gc-lib <dir>` 指 `gc.h` / `libgc.a` 的位置（隐含 `--gc`）。
-  找不到时 gcc 会报错，knot 会补一句提示怎么装。
 
-为什么是保守式收集器而不是引用计数或精确 GC：这里的值就是 `kn_value` 结构体，指针在栈、寄存器、
-`static kn_value g_xxx` 全局里到处都是；Boehm 把栈、寄存器和各模块数据段里"看着像指针"的字都当根，
-正好匹配这个模型，一个槽位都不用标注。Windows 上它是靠 `GC_register_dynamic_libraries` 走 PE 段表
-扫数据段的，所以全局变量自动是根（实测 `static` 全局里的字符串在 300 次垃圾分配 + 两次强制回收后完好）。
-静态库链接，产物仍然是一个 exe。
+为什么是保守式收集器：Knot 的值就是普通 C++ 局部变量，指针在栈、寄存器、静态变量里到处都是；
+Boehm 把"看着像指针的字"都当根，正好匹配这个模型，一个槽位都不用标注。静态库链接，产物仍然是一个 exe。
 
 代价是真实存在的，也测了（`tests/test-gc.ps1`，程序制造约 1.2 GiB 垃圾、同时存活量只有几百字节）：
 
 | | 峰值工作集 | 耗时 |
 |---|---|---|
-| 默认（不回收） | 1220.6 MiB | 626 ms |
-| `--gc` | **5.5 MiB** | 1254 ms |
+| 默认（不回收） | 256.6 MiB | 181 ms |
+| `--gc` | **5.2 MiB** | 465 ms |
 
-输出完全一致（`131072000`）。也就是**峰值内存 223× 小、CPU 约 2× 慢**——分配的簿记和标记扫描不是免费的。
-默认行为一点没变：不加 `--gc` 时生成物依旧只要 libc。
+输出完全一致。也就是**峰值内存 49× 小、CPU 约 2.5× 慢**。默认行为一点没变：不加 `--gc` 时
+生成物不依赖 bdwgc。
 
-要 bdwgc 才能用 `--gc`。本机（MinGW，没有 cmake）的做法，七行命令——`extra/gc.c` 是 bdwgc 官方的
-**单文件合并版**（把全部 `.c` 合成一个翻译单元），`-DGC_BUILTIN_ATOMIC` 让它用 gcc 的内建原子操作，
-因此不需要 libatomic_ops：
+#### 验证
 
-```powershell
-# 1) 解压 gc-8.2.12 源码后，在源码根目录：
-gcc -O2 -c extra\gc.c -o gc.o -I. -Iinclude -Iinclude\private -DGC_THREADS -DGC_BUILTIN_ATOMIC
-ar rcs libgc.a gc.o                                   # -> 177 KB 的静态库
-# 2) 装到工具链自己的搜索路径（或任意目录，用 --gc-include/--gc-lib 指过去）：
-copy include\gc*.h D:\RedPanda-Cpp\mingw64\x86_64-w64-mingw32\include
-copy libgc.a       D:\RedPanda-Cpp\mingw64\x86_64-w64-mingw32\lib
-```
+- `.\tests\test-c-backend.ps1`：40/40（4 个 `.mode` 是 dump 用例，不适用），逐字节对 `.out`
+- `.\tests\test-c-backend.ps1 -Gc`：**同样 40/40**——收集器不许改变程序行为
+- `.\tests\test-gc.ps1`：2/2（上表那两行）
+- `.\tests\test-extern.ps1`：11/11（`--link-arg shim.c` 那条：`.c` 用 `-x c` 编，否则 g++ 会把它
+  当 C++ 编译、把 `extern "C"` 找的名字 mangling 掉）
+- `.\tests\test-panic.ps1`：7/11（差的 4 条是上面说的堆栈跟踪钩子）
+- `.\tests\run-tests.ps1`：138/138（解释器一行没动）
 
-`knot build` 传给 gcc 的 `-DKNOT_GC` 是必须的：不定义它，`knot_rt.h` 走 `calloc`/`realloc`，
-`main` 里那行 `GC_INIT()` 也被 `#ifdef` 挡掉，链接 `-lgc` 则不会被执行到。
+**速度**（fib(27)，热态）：解释器 5585 ms → 后端 exe **23 ms**（约 240×）。
 
 ---
 
@@ -531,9 +523,9 @@ println(fns[0]())        // 0 —— Go 1.21 及之前这里和下面两个全�
 `Env`"的引用，调用时新开一个 `Env(captured)` 当父作用域——读写自然穿过引用链，所以捕获就是
 共享，不需要额外的 cell 机制。
 
-**C 后端（C3）**：做了同一件事，只是没有 `Env` 这种对象，而是把**被捕获的变量本身搬到堆上**——
-一个 `kn_value*` 单元（cell），外层函数和闭包都指着它，读写都经过它，所以捕获仍然是按引用。
-细节见下面「C 后端：`knot build`」里的「闭包（C3）」。`tests/cases/closures.knot` 与
+**C++ 后端**：做了同一件事，把**被捕获的变量本身搬到堆上**——一个 `KnCell<T>`，外层函数和闭包
+都指着同一个 cell，读写都经过它，所以捕获仍然是按引用。细节见上面「C++ 后端：`knot build`」里的
+「闭包：cell + env」。`tests/cases/closures.knot` 与 `tests/cases/loop_capture.knot` 钉住了它。
 `tests/cases/loop_capture.knot` 现在两个后端都跑，输出逐字节相同。
 
 ### 函数值（C1 一等函数）
@@ -563,7 +555,7 @@ var ops List[func(int64) int64] = List[func(int64) int64]{double, square}
 - 打印是 `<func double>`（不含地址，golden 用例可移植）。
 
 **两个后端怎么存的**：解释器的值就是 `SgKind.Function` + 那个 `FuncInfo`；C 后端给每个"被当值用"
-的函数生成一个统一签名的 **thunk**（`kn_value f(kn_value** env, kn_value* a)`，转发给强类型直调的
+的函数生成一个统一签名的 **thunk**（`{thunk, env, name}`：`env` 是捕获的 cell 指针数组，转发给强类型直调的
 那个函数），函数值本身是 `KN_FUNCTION`（thunk 指针 + 名字 + 捕获的 cell）——所以**直接调用的强类型
 快路径完全没动**，只有通过函数值的调用走 `kn_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST
 决定的（`CollectFunctionValues`），没被当值用的函数一行额外代码都不生成。
@@ -866,7 +858,7 @@ knot build app.knot -o app.exe --link-arg shim.c --link m
 
 **一个必须知道的现实**：跨界类型是固定的，所以 extern 必须和 C 侧**签名完全一致**。libm 里
 `double sqrt(double)` 这类正好对得上；但 `int abs(int)`、`size_t strlen(const char*)` 对不上——
-我们生成的是 `extern int64_t abs(int64_t)`，和 `stdlib.h` 的声明**冲突**，gcc 直接报错（knot 会补一句
+我们生成的是 `extern "C" int64_t abs(int64_t)`，和 `stdlib.h` 的声明**冲突**，g++ 直接报错（knot 会补一句
 怎么处理）。这种时候写一个 C shim，用 `--link-arg` 带进来：
 
 ```c
@@ -949,7 +941,7 @@ stack trace (most recent call first):
 
 **C 后端怎么弄出堆栈**：一个**影子调用栈**，只在 `-DKNOT_DEBUG` 下编进去——发射器在每个调用点写
 `KN_ENTER(NULL, "fib", "main.knot", 12);` / `KN_LEAVE();`，两个宏在 release 里展开成 `((void)0)`，
-所以 release 二进制里既没有那个数组也没有那些调用（`--debug` 同时把 gcc 参数换成 `-O0 -g`）。
+所以 release 二进制里既没有那个数组也没有那些调用（`--debug` 同时把 g++ 参数换成 `-O0 -g`）。
 通过函数值的调用由 `kn_call_value` 自己压帧（它知道值的名字，所以闭包显示成 `closure@12`），
 trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显示成 `Cat.show`）——于是 debug 构建的
 堆栈和解释器**逐帧逐行相同**。
@@ -1293,11 +1285,10 @@ editors/vscode/                     零依赖的最小 VS Code 客户端 + 语�
 Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
 Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
 Compiler/Runtime/Interpreter.cs     解释器（v1 后端，语义的规范）
-Compiler/Backend/CEmitter.cs        C 后端：AST + CheckResult → 一个 .c 文件
-Compiler/Backend/KnotRuntimeC.cs    随每个程序一起输出的 C 运行时（knot_rt.h，约 900 行）
-Compiler/Backend/CBackend.cs        生成文件、找 gcc、调用它
-examples/  tests/cases/  tests/errors/  tests/run-tests.ps1  tests/test-c-backend.ps1
-```
+Compiler/Backend/CppEmitter.cs       C++ 后端：AST + CheckResult → 一个 .cpp 文件
+Compiler/Backend/knot_rt.hpp       随每个程序一起输出的 C++ 运行时（约 800 行，EmbeddedResource 嵌进 knot.exe）
+Compiler/Backend/KnotRuntimeCpp.cs 把上面那个头文件从嵌入资源里读出来
+Compiler/Backend/CBackend.cs        生成文件、找 g++、调用它
 
 ### 几个关键设计
 
@@ -1357,13 +1348,13 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
 以及 95 个错误/诊断用例（共 138 个用例）。
 
-`tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
+`tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
 stdout 必须和同一个 `.out` 逐字节相等：当前 40/40（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
 加 `-Gc` 就是同一批 40 个用例在 Boehm 收集器下再跑一遍，一样 40/40。
 
 `tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
-**峰值工作集要小一个数量级以上**（本机 1220.6 MiB → 5.5 MiB）。工具链上没有 bdwgc 时脚本直接
+**峰值工作集要小一个数量级以上**（本机 256.6 MiB → 5.2 MiB，49×）。工具链上没有 bdwgc 时脚本直接
 跳过（退出码 0），不会误报失败。
 
 ---
