@@ -173,6 +173,7 @@ internal sealed class Specializer {
                 }
                 var copy = new CallExpr(c.Pos, ExprCopy(c.Callee), c.Args.Select(ExprCopy).ToList());
                 copy.TypeArgs = c.TypeArgs.Select(Sub).ToList();
+                copy.IsConversion = c.IsConversion;
                 return copy;
             }
             case SelectorExpr s: return new SelectorExpr(s.Pos, ExprCopy(s.Target), s.Name, s.IsNullSafe);

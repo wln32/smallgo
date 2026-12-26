@@ -1,0 +1,77 @@
+package main
+
+import "traituplift/shapes"
+
+// A trait of this package, with a default body: Counted.Total comes from the trait.
+trait Counted {
+    func Base() int64
+    func Total() int64 {
+        return this.Base() * 2
+    }
+}
+
+// A generic trait: 'Down[int64]' is a trait, 'Down' is only a template.
+trait Down[T] {
+    func Step() T
+}
+
+class A {
+    public n int64
+}
+
+class B {
+    public s string
+}
+
+class Countdown {
+    public n int64
+}
+
+impl shapes.Show for A {
+    public func Show() string { return "A" }
+}
+
+impl shapes.Show for B {
+    public func Show() string { return "B" }
+}
+
+impl Counted for A {
+    public func Base() int64 { return 21 }
+}
+
+impl Down[int64] for Countdown {
+    public func Step() int64 {
+        this.n = this.n - 1
+        return this.n
+    }
+}
+
+// 'T: shapes.Show' is a constraint naming a trait of an imported package
+func Describe[T: shapes.Show](v T) string {
+    return "described " + v.Show()
+}
+
+func main() {
+    a := A{n: 1}
+    b := B{s: "x"}
+
+    // an explicit upcast: it is what lets one list hold two different classes
+    xs := List[shapes.Show]{shapes.Show(a), shapes.Show(b)}
+    for _, x := range xs {
+        println(x.Show())
+    }
+
+    // converting a value that already is the trait changes nothing
+    var v shapes.Show = a
+    println(shapes.Show(v).Show())
+
+    println(Describe[A](a))
+    println(Describe[shapes.Point](shapes.Point{x: 2}))
+    println(a.Total())
+
+    // 'Down[int64](cd)': a conversion to an instantiation of a generic trait
+    cd := Countdown{n: 3}
+    it := Down[int64](cd)
+    println(it.Step())
+    println(it.Step())
+}

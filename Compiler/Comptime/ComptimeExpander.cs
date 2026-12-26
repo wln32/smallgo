@@ -160,7 +160,8 @@ public sealed class ComptimeExpander {
     public bool EvalTypeParamBound(string boundName, string typeArgument, SourcePos reportPos) {
         var procedure = _ev.Global.Lookup(boundName);
         if (procedure == null) {
-            _diags.Error(reportPos, $"unknown constraint '{boundName}': no lisp procedure with that name (define it with (define ({boundName} t) ...))");
+            _diags.Error(reportPos, $"unknown constraint '{boundName}': it is neither a trait nor a lisp procedure " +
+                                    $"(write 'T: Shape' for a trait, or (define ({boundName} t) ...) for a predicate)");
             return false;
         }
         if (procedure is not (LClosure or LBuiltin)) {
@@ -193,8 +194,11 @@ public sealed class ComptimeExpander {
         foreach (var p in typeParams) {
             if (p.Bound == null) continue;
             // 'T: Shape' names a trait, which the checker verifies against the impl blocks; only
-            // a bound that is not a trait is a lisp predicate to dry-run here
+            // a bound that is not a trait is a lisp predicate to dry-run here. A dotted bound
+            // ('T: shapes.Shape') is a trait of an imported package, which this side cannot look
+            // up - it knows trait names, not packages - so it is the checker's business too.
             if (_host != null && _host.IsTrait(p.Bound)) continue;
+            if (p.Bound.IndexOf('.') > 0) continue;
             // a false result is expected with a placeholder argument; only real errors (unknown
             // procedure, non-boolean return, lisp error) produce a diagnostic here
             EvalTypeParamBound(p.Bound, $"<{p.Name}>", p.Pos);

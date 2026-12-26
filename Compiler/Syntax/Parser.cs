@@ -260,9 +260,19 @@ public sealed class Parser {
                 string? bound = null;
                 if (Accept(TokenKind.Colon)) {
                     if (!Check(TokenKind.Identifier)) {
-                        Fail(Current.Pos, $"expected the name of a lisp constraint after '{name}:', found {Describe(Current)}");
+                        Fail(Current.Pos, $"expected the name of a trait or a lisp constraint after '{name}:', found {Describe(Current)}");
                     }
-                    bound = Advance().Text;
+                    // 'T: Shape' names a trait of this package, 'T: shapes.Shape' one of an imported
+                    // package, and anything else is a lisp predicate called with the type argument
+                    var text = new System.Text.StringBuilder(Advance().Text);
+                    while (Check(TokenKind.Dot)) {
+                        Advance();
+                        if (!Check(TokenKind.Identifier)) {
+                            Fail(Current.Pos, $"expected a trait name after '{text}.' in the constraint of '{name}', found {Describe(Current)}");
+                        }
+                        text.Append('.').Append(Advance().Text);
+                    }
+                    bound = text.ToString();
                 }
                 typeParams.Add(new TypeParamDecl(pos, name, bound));
                 if (!Accept(TokenKind.Comma)) break;

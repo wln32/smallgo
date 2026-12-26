@@ -145,9 +145,6 @@ public sealed class ImplInfo {
     public SourcePos Pos { get; }
     public string File { get; }
 
-    /// <summary>Methods the impl block itself wrote (the rest come from trait defaults).</summary>
-    public List<string> Provided { get; } = new();
-
     public ImplInfo(TraitInfo trait, ClassInfo cls, SourcePos pos, string file) {
         Trait = trait;
         Class = cls;

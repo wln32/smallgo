@@ -1,0 +1,5 @@
+cannot convert class 'Rock' to trait 'Show'
+cannot convert int64 to trait 'Show': only a class can implement a trait
+conversion to trait 'Show' takes exactly one argument
+!undefined: Show
+!unknown type

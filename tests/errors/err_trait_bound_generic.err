@@ -1,0 +1,2 @@
+'Down' is a generic trait: a constraint can only name a trait that takes no type arguments
+!unknown constraint

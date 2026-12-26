@@ -1,0 +1,22 @@
+// converting to a trait the value does not have: the error names both sides
+public trait Show { func show() string }
+public trait Named { func name() string }
+
+public class Dog { public n string }
+public class Rock { public weight int64 }
+
+impl Show for Dog { func show() string { return this.n } }
+impl Named for Dog { func name() string { return this.n } }
+
+public func main() {
+    d := Dog{n: "rex"}
+    var s Show = d
+    // a trait value cannot become another trait
+    println(Show(s).show())
+    // Rock has no Show to be seen through
+    println(Show(Rock{weight: 1}).show())
+    // only a class can implement a trait: a number cannot
+    println(Show(3).show())
+    // and a conversion takes exactly one argument
+    println(Show())
+}

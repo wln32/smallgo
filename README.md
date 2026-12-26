@@ -1816,8 +1816,30 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
   连带改的：trait 的**名字要早于 class 收集**（`CollectTraitNames` + `CollectTraits` 两遍，
   否则 `public pet Show` 这种属性类型会因为 trait 还没登记而报"未知类型"）；LSP 里 hover trait 名
   显示 `Show : Show`、trait 类型变量 `s : Show`、F12 落到 trait 声明、`s.` 只补全 trait 的方法。
-- **T4 待做**：泛型 impl（`impl[T] Show for Box[T]`）；**T5 待做**：supertrait、关联类型、
-  trait 要求属性/索引器。
+- **T3.1 ✅ 显式向上转型 + 跨包 trait 约束**：隐式转型（赋值/传参/字段/字面量）一直都在，缺的是
+  "把一个表达式就地转成 trait 类型"——所以有了 `Show(a)`：
+
+  ```knot
+  xs := List[Show]{Show(a), Show(b)}      // 异构 List 的元素就地转型（原来写不出来）
+  it := Iterator[int64](c)                // 泛型 trait 的实例化
+  Show(v)                                 // v 已经是 Show：恒等，只是把类型写出来
+  ```
+
+  值一点没变（类本来就是它的 trait），变的只是程序认识它的类型——所以两个后端都只做一次 cast：
+  解释器 `EvalCall` 第一个分支 `if (call.IsConversion) return Eval(call.Args[0], env)`，C 后端
+  `CallText` 同样一行 `((KnTrait*)expr)`。`CallExpr.IsConversion` 由检查器在
+  `CheckTraitConversion` 里置位（它同时在 `NormalizeExplicitTypeArgs` 里把 `Iterator[int64]`
+  的方括号收成类型实参）。错误：`cannot convert class 'Rock' to trait 'Show'`、`only a class can
+  implement a trait`、`conversion to trait 'Show' takes exactly one argument`。
+
+  约束也跟着修了：`T: shapes.Show`（跨包 trait）以前 **parse 就挂**（bound 只吃一个标识符），
+  而且 `TraitBound` 用 `LocalRef` 只查本包、跨包时掉进 lisp 谓词分支报 `unknown constraint 'Show':
+  no lisp procedure with that name`。现在 bound 允许点号名、按**写约束的那个文件**的 import 解析，
+  文案也改成 `it is neither a trait nor a lisp procedure`。`T: Iterator`（泛型 trait 当约束）报
+  `'Iterator' is a generic trait: a constraint can only name a trait that takes no type arguments`。
+- **T4 待做**：泛型 impl（`impl[T] Show for Box[T]`）、blanket impl（`impl Show for T`，
+  孤儿规则得定"只能在声明 trait 的包里写"）、`impl Show for List[T]`；
+  **T5 待做**：supertrait、关联类型、trait 要求属性/索引器。
 
 其它待办（按价值排序）：
 

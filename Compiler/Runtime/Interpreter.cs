@@ -1140,6 +1140,9 @@ public sealed class Interpreter {
         if (call.CalleeIndex >= 0) {
             return CallFunction(_callees[call.CalleeIndex], EvalArgs(call.Args, env), call.Pos);
         }
+        // 'Show(a)': an upcast to a trait. The value is the value it already was - a class is its
+        // trait - and the type the checker recorded on this node is the whole of the conversion.
+        if (call.IsConversion) return Eval(call.Args[0], env);
         if (call.Callee is IdentExpr id) {
             if (IsBuiltinName(id.Name)) {
                 // the arguments are evaluated here, then the builtin is applied to them - which is

@@ -202,6 +202,7 @@ public static class AstCloner {
             case CallExpr c: {
                 var copy = new CallExpr(c.Pos, Expr(c.Callee), c.Args.Select(Expr).ToList());
                 copy.TypeArgs = c.TypeArgs.Select(Type).ToList();
+                copy.IsConversion = c.IsConversion;
                 return copy;
             }
             case SelectorExpr s:

@@ -178,8 +178,11 @@ public sealed class Checker {
         _currentPackage == _entryPackage || _currentPackage.Length == 0 ? simpleName : _currentPackage + "." + simpleName;
 
     /// <summary>The import a file bound to <paramref name="name"/>, if any.</summary>
-    private Knot.Modules.ResolvedImport? ImportBinding(string name) =>
-        _importsOf.TryGetValue(_currentFile, out var bindings) && bindings.TryGetValue(name, out var import)
+    private Knot.Modules.ResolvedImport? ImportBinding(string name) => ImportBindingIn(_currentFile, name);
+
+    /// <summary>The same lookup, for a file that is not the one being checked right now.</summary>
+    private Knot.Modules.ResolvedImport? ImportBindingIn(string file, string name) =>
+        _importsOf.TryGetValue(file, out var bindings) && bindings.TryGetValue(name, out var import)
             ? import
             : null;
 
@@ -602,14 +605,14 @@ public sealed class Checker {
                 $"class '{cls.Name}' already implements '{other.Trait.Name}': a class can implement only " +
                 $"one instantiation of trait '{trait.Template.Name}' (it has one " +
                 $"'{other.Trait.Methods[0].Name}' method)");
-            foreach (var method in impl.Methods) CheckImplMethodOnly(cls, trait, method);
+            CheckImplMethodsOnly(cls, trait, impl);
             return;
         }
         if (cls.ImplOf(trait.Name) is { } existing) {
             // the trait is taken, but the methods written here are still code: check them
             // without letting them take a name (or the class would gain two of everything)
             Error(impl.Pos, $"class '{cls.Name}' already implements '{trait.Name}' at {existing.Pos}");
-            foreach (var method in impl.Methods) CheckImplMethodOnly(cls, trait, method);
+            CheckImplMethodsOnly(cls, trait, impl);
             return;
         }
 
@@ -627,7 +630,7 @@ public sealed class Checker {
                 CheckImplMethodOnly(cls, trait, method);
                 continue;
             }
-            if (DeclareImplMethod(cls, trait, method, signature) != null) info.Provided.Add(method.Name);
+            DeclareImplMethod(cls, trait, method, signature);
         }
 
         // trait defaults fill in whatever the impl left out (a method the impl tried to write but
@@ -657,6 +660,11 @@ public sealed class Checker {
         DeclareImplMethod(cls, trait, signature, signature.Pos,
             signature.Decl!.NamePos.Line > 0 ? signature.Decl.NamePos : signature.Pos, trait.File,
             signature.Decl.Params, signature.Decl.ReturnType, signature.Decl.Body!, fromTrait: true);
+
+    /// <summary>Every method of an impl block that cannot take a name on the class (see below).</summary>
+    private void CheckImplMethodsOnly(ClassInfo cls, TraitInfo trait, ImplDecl impl) {
+        foreach (var method in impl.Methods) CheckImplMethodOnly(cls, trait, method);
+    }
 
     /// <summary>
     /// Checks the body of an impl method that cannot take a name on the class: a repeat of a trait
@@ -1390,7 +1398,7 @@ public sealed class Checker {
     /// its concrete type name. All of them must hold.
     /// </summary>
     private bool ConstraintsSatisfied(List<TypeParamDecl> typeParams, List<KnType> argTypes,
-        ComptimeExpr? where, string declaredName, SourcePos usePos) {
+        ComptimeExpr? where, string declaredName, SourcePos usePos, string declaredFile) {
         // inline bounds first: they are the cheap, most common case
         for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
             string? bound = typeParams[i].Bound;
@@ -1398,9 +1406,15 @@ public sealed class Checker {
 
             // 'T: Shape' names a trait when one is declared with that name; anything else stays a
             // lisp predicate (T: numeric?), exactly as before
-            if (TraitBound(bound) is { } trait) {
+            if (TraitBound(bound, declaredFile) is { } trait) {
                 if (SatisfiesTrait(argTypes[i], trait)) continue;
                 Error(usePos, $"type argument '{argTypes[i].Display}' for '{typeParams[i].Name}' does not implement trait '{trait.Name}'");
+                return false;
+            }
+            if (GenericTraitBound(bound, declaredFile) is { } template) {
+                // 'T: Iterator' promises a trait that only means something once it is instantiated,
+                // and a bound is a bare name: there is nothing here that could say which one
+                Error(usePos, $"'{bound}' is a generic trait: a constraint can only name a trait that takes no type arguments");
                 return false;
             }
             if (_expander == null || _expander.EvalTypeParamBound(bound, argTypes[i].Display, usePos)) continue;
@@ -1418,10 +1432,40 @@ public sealed class Checker {
         return false;
     }
 
-    /// <summary>The trait an inline constraint names, or null when the name is not a trait.</summary>
-    private TraitInfo? TraitBound(string bound) {
-        string name = LocalRef(bound);
-        return _result.Traits.TryGetValue(name, out var trait) ? trait : null;
+    /// <summary>
+    /// The trait an inline constraint names, or null when the name is not a trait. A bound is read
+    /// like a type, but in the package that <em>wrote</em> it: 'T: Shape' is this package's trait and
+    /// 'T: shapes.Shape' is one reached through an import - and the declaration may well be checked
+    /// from another file, at an instantiation, where neither name means anything on its own.
+    /// </summary>
+    private TraitInfo? TraitBound(string bound, string declaredFile) {
+        int dot = bound.IndexOf('.');
+        if (dot > 0) {
+            // 'shapes.Shape': the qualifier is an import of the file the bound was written in
+            var import = ImportBindingIn(declaredFile, bound.Substring(0, dot));
+            if (import == null) return null;
+            string qualified = (import.Target.Name ?? import.Target.DefaultName) + "." + bound.Substring(dot + 1);
+            if (!_result.Traits.TryGetValue(qualified, out var imported)) return null;
+            import.Used = true;
+            return imported;
+        }
+        return _result.Traits.TryGetValue(Qualified(bound, declaredFile), out var trait) ? trait : null;
+    }
+
+    /// <summary>
+    /// The generic trait template a bound names, if that is what it is: <c>T: Iterator</c> promises
+    /// the trait without saying which instantiation, which a bound cannot express.
+    /// </summary>
+    private string? GenericTraitBound(string bound, string declaredFile) {
+        int dot = bound.IndexOf('.');
+        if (dot > 0) {
+            var import = ImportBindingIn(declaredFile, bound.Substring(0, dot));
+            if (import == null) return null;
+            string qualified = (import.Target.Name ?? import.Target.DefaultName) + "." + bound.Substring(dot + 1);
+            return _genericTraits.ContainsKey(qualified) ? qualified : null;
+        }
+        string name = Qualified(bound, declaredFile);
+        return _genericTraits.ContainsKey(name) ? name : null;
     }
 
     /// <summary>True when the type implements the trait (impls exist for classes only).</summary>
@@ -1454,7 +1498,7 @@ public sealed class Checker {
         if (_result.Classes.ContainsKey(instanceName)) return instanceName;
 
         // the constraint is a gate: if it fails, this instantiation does not exist at all
-        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, Qualified(generic.Name, generic.File), usePos)) return null;
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, Qualified(generic.Name, generic.File), usePos, generic.File)) return null;
 
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
@@ -1583,7 +1627,7 @@ public sealed class Checker {
         string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Functions.TryGetValue(instanceName, out var existing)) return existing;
 
-        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, Qualified(generic.Name, generic.File), usePos)) return null;
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, generic.Where, Qualified(generic.Name, generic.File), usePos, generic.File)) return null;
 
         if (_instanceCount >= MaxInstances) {
             Error(usePos, $"too many generic instantiations (limit is {MaxInstances}); the last request was '{instanceName}'");
@@ -3020,6 +3064,8 @@ public sealed class Checker {
             foreach (var a in c.Args) CheckExpr(a);
             return KnType.Error;
         }
+        // 'Show(a)': a conversion to a trait, not a call of anything
+        if (CheckTraitConversion(c) is { } converted) return converted;
         // a function value: 'f(1)' where f is a variable of type func(int64) int64. The callee is
         // checked as an expression first only when it is not a name that resolves to a function.
         if (c.Callee is IdentExpr id) {
@@ -3042,6 +3088,111 @@ public sealed class Checker {
     }
 
     /// <summary>
+    /// <c>Show(a)</c>, <c>shapes.Show(a)</c>, <c>Iterator[int64](c)</c>: an explicit upcast to a
+    /// trait. Every implicit upcast already works - assignment, argument, field, literal - but
+    /// nothing gave an expression a trait type of its own, so a value could not be converted where
+    /// it stood: <c>xs := List[Show]{Show(a), Show(b)}</c> had no way to say what the list holds.
+    ///
+    /// Nothing about the value changes - a class already <em>is</em> its trait. What changes is the
+    /// type the program knows it by, which is why the backends only have to cast and never to call.
+    /// Null when the callee does not name a trait, so the caller goes on to functions, variables and
+    /// the "undefined" error.
+    /// </summary>
+    private KnType? CheckTraitConversion(CallExpr c) {
+        // a local of that name is a value, and a package qualifier has to be a package, not a variable
+        if (c.Callee is IdentExpr bare && _scope.Lookup(bare.Name) != null) return null;
+        if (c.Callee is SelectorExpr sel &&
+            !(sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null)) return null;
+
+        // The lookup is silent: 'Point.new(3, 4)' is a call of a static function, not a mistaken
+        // conversion, and must not be told that 'Point' is not the name of a package. So the stored
+        // name is built the way a type would be, but without reporting anything.
+        string? stored;
+        if (c.Callee is IdentExpr direct) {
+            stored = LocalRef(direct.Name);
+        } else if (c.Callee is SelectorExpr member && member.Target is IdentExpr qualifier2) {
+            var import = ImportBinding(qualifier2.Name);
+            stored = import == null
+                ? null
+                : (import.Target.Name ?? import.Target.DefaultName) + "." + member.Name;
+        } else {
+            return null;
+        }
+        if (stored == null) return null;
+        // a function or a variable of the same name wins: there is something to call
+        if (_result.Functions.ContainsKey(stored) || _genericFunctions.ContainsKey(stored) ||
+            _result.Globals.ContainsKey(stored)) {
+            return null;
+        }
+
+        var reference = TypeRefFromExpr(c.Callee);
+        if (reference == null) return null;
+        foreach (var arg in c.TypeArgs) reference.Args.Add(arg);
+
+        TraitInfo? trait;
+        string traitName;
+        if (_genericTraits.ContainsKey(stored)) {
+            // 'Iterator[int64](c)': the trait of the conversion is an instantiation of the template
+            if (reference.Args.Count == 0) {
+                Error(c.Pos, $"trait '{stored}' is generic: write the type arguments out, e.g. {stored}[int64](...)");
+                return KnType.Error;
+            }
+            var resolved = ResolveType(reference);
+            if (resolved.Kind != TypeKind.Trait || resolved.TraitName == null) return null;
+            traitName = resolved.TraitName;
+            if (!_result.Traits.TryGetValue(traitName, out trait)) return null;
+        } else if (_result.Traits.TryGetValue(stored, out var known)) {
+            if (reference.Args.Count > 0) {
+                Error(c.Pos, $"trait '{known.Name}' takes no type arguments");
+                return KnType.Error;
+            }
+            trait = known;
+            traitName = stored;
+        } else {
+            return null;
+        }
+
+        if (c.Args.Count != 1) {
+            Error(c.Pos, $"conversion to trait '{trait.Name}' takes exactly one argument");
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+        // the occurrence the editor needs: the name as written, not the stored one
+        if (c.Callee is IdentExpr callee) UseSymbol(callee.Name, callee.Pos, trait.Symbol);
+        else if (c.Callee is SelectorExpr member) {
+            UseSymbol(member.Name, member.NamePos.Line > 0 ? member.NamePos : member.Pos, trait.Symbol);
+        }
+
+        var argument = CheckExpr(c.Args[0]);
+        if (argument.Kind == TypeKind.Error) return KnType.Error;
+        var target = KnType.Trait(traitName);
+        // a literal has no type of its own yet: the message names what it would be
+        string written = argument.Kind == TypeKind.UntypedInt ? "int64"
+            : argument.Kind == TypeKind.UntypedFloat ? "float64" : argument.Display;
+        if (argument.Kind == TypeKind.Trait) {
+            // already what it is being converted to: the expression is typed, the value is the same
+            if (argument.TraitName == traitName) {
+                c.IsConversion = true;
+                return target;
+            }
+            Error(c.Pos, $"cannot convert trait '{written}' to trait '{trait.Name}': a trait value cannot become another trait");
+            return KnType.Error;
+        }
+        if (argument.Kind != TypeKind.Class) {
+            Error(c.Pos, $"cannot convert {written} to trait '{trait.Name}': only a class can implement a trait");
+            return KnType.Error;
+        }
+        if (!ImplementsTrait(argument, traitName)) {
+            Error(c.Pos,
+                $"cannot convert class '{written}' to trait '{trait.Name}': " +
+                $"'{written}' does not implement '{trait.Name}'");
+            return KnType.Error;
+        }
+        c.IsConversion = true;
+        return target;
+    }
+
+    /// <summary>
     /// <c>First[int64](xs, 0)</c> and <c>fns[i](x)</c> are written the same way and the parser reads
     /// them the same way - an expression followed by an argument list. What tells them apart is the
     /// kind of the name, and only the checker knows that: a *generic function* takes the brackets
@@ -3057,14 +3208,17 @@ public sealed class Checker {
 
         switch (index.Target) {
             case IdentExpr id:
-                if (!_genericFunctions.ContainsKey(LocalRef(id.Name))) return true;
+                // a generic function, or a generic trait being used as a conversion
+                // ('Iterator[int64](c)'), writes its type arguments in the same brackets
+                if (!_genericFunctions.ContainsKey(LocalRef(id.Name)) && !_genericTraits.ContainsKey(LocalRef(id.Name))) return true;
                 break;
             case SelectorExpr sel when sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null:
                 // 'shapes.First[int64](xs, 0)': the package decides
                 var import = ImportBinding(qualifier.Name);
                 if (import == null) return true;
                 string packageName = import.Target.Name ?? import.Target.DefaultName;
-                if (!_genericFunctions.ContainsKey(packageName + "." + sel.Name)) return true;
+                if (!_genericFunctions.ContainsKey(packageName + "." + sel.Name) &&
+                    !_genericTraits.ContainsKey(packageName + "." + sel.Name)) return true;
                 break;
             case SelectorExpr sel when _containerMethods.Keys.Any(k => k.Method == sel.Name):
                 // 'xs.Map[string](f)': a method of a builtin container, which is a generic function

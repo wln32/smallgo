@@ -1,0 +1,18 @@
+// a bound is a bare name: it cannot say which instantiation of a generic trait it means
+public trait Down[T] { func step() T }
+
+public class Count {
+    public n int64
+}
+
+impl Down[int64] for Count {
+    public func step() int64 { return this.n }
+}
+
+public func Walk[T: Down](v T) int64 {
+    return 1
+}
+
+public func main() {
+    println(Walk[Count](Count{n: 2}))
+}

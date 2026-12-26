@@ -1,1 +1,1 @@
-unknown constraint 'hasName': no lisp procedure with that name
+unknown constraint 'hasName': it is neither a trait nor a lisp procedure

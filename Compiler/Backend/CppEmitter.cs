@@ -1846,6 +1846,9 @@ public sealed class CppEmitter {
 
     /// <summary>The call itself; the arguments have already landed in temporaries by the time it returns.</summary>
     private string CallText(CallExpr call) {
+        // 'Show(a)': an upcast to a trait. A class derives from its trait's base, so the conversion
+        // is a cast - and there is nothing to call.
+        if (call.IsConversion) return $"(({Cpp(TypeOfNode(call))}){Expr(call.Args[0])})";
         // The checker resolved this call to one function instance: a function of an imported
         // package, or a method of a builtin container, which is the same thing once it has been
         // turned into a call of the generic function that implements it. Either way the instance

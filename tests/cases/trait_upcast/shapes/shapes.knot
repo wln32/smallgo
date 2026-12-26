@@ -1,0 +1,15 @@
+package shapes
+
+public trait Show {
+    func Show() string
+}
+
+public class Point {
+    public x int64
+}
+
+impl Show for Point {
+    public func Show() string {
+        return "point"
+    }
+}

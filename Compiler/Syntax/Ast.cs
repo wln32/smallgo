@@ -677,6 +677,14 @@ public sealed class CallExpr : Expr {
     /// </summary>
     public int CalleeIndex { get; set; } = -1;
 
+    /// <summary>
+    /// <c>Show(a)</c>: the call is a conversion to a trait, not a call of anything. A class value
+    /// already <em>is</em> its trait, so nothing about the value changes - what changes is the
+    /// type the program knows it by, which is what lets an expression be given a trait type in the
+    /// middle of a statement. The backends read this to emit the upcast (and no call at all).
+    /// </summary>
+    public bool IsConversion { get; set; }
+
     public CallExpr(SourcePos pos, Expr callee, List<Expr> args) : base(pos) {
         Callee = callee;
         Args = args;
