@@ -34,8 +34,8 @@ internal static class KnotRuntimeC {
         #endif
 
         typedef enum {
-            SG_NIL = 0, SG_INT, SG_FLOAT, SG_BOOL, SG_STRING, SG_OBJECT, SG_LIST, SG_MAP, SG_TUPLE,
-            SG_FUNCTION
+            KN_NIL = 0, KN_INT, KN_FLOAT, KN_BOOL, KN_STRING, KN_OBJECT, KN_LIST, KN_MAP, KN_TUPLE,
+            KN_FUNCTION
         } kn_kind;
 
         typedef struct kn_value kn_value;
@@ -107,7 +107,7 @@ internal static class KnotRuntimeC {
         };
 
         typedef struct {
-            kn_kind kind;      /* SG_INT, SG_BOOL or SG_STRING: a map key */
+            kn_kind kind;      /* KN_INT, KN_BOOL or KN_STRING: a map key */
             int64_t i;
             int b;
             char* s;
@@ -133,26 +133,28 @@ internal static class KnotRuntimeC {
         static kn_list* kn_list_new(void);
         static kn_list* kn_list_push(kn_list* l, kn_value v);
         static kn_value kn_nil(void);
+        /* a panic runs whatever defers are pending before it exits (see 'defer' below) */
+        static void kn_defer_run(int64_t mark);
 
         /* ---- errors and the step budget ---- */
         extern int64_t kn_steps;
         extern int64_t kn_max_steps;
 
         /* The call stack, for a panic's trace. Only a debug build keeps one (-DKNOT_DEBUG, which is
-           what 'knot build --debug' passes): SG_ENTER/SG_LEAVE then compile to nothing, so a release
+           what 'knot build --debug' passes): KN_ENTER/KN_LEAVE then compile to nothing, so a release
            binary has neither the array nor the calls in it. */
         #ifdef KNOT_DEBUG
-        #define SG_MAX_FRAMES 512
+        #define KN_MAX_FRAMES 512
         static struct {
             const char* cls;      /* owning class for a dynamically dispatched method, else NULL */
             const char* name;
             const char* file;
             int line;
-        } kn_frames[SG_MAX_FRAMES];
+        } kn_frames[KN_MAX_FRAMES];
         static int kn_frame_count = 0;
 
         static void kn_frame_push(const char* cls, const char* name, const char* file, int line) {
-            if (kn_frame_count >= SG_MAX_FRAMES) return;
+            if (kn_frame_count >= KN_MAX_FRAMES) return;
             kn_frames[kn_frame_count].cls = cls;
             kn_frames[kn_frame_count].name = name;
             kn_frames[kn_frame_count].file = file;
@@ -174,19 +176,20 @@ internal static class KnotRuntimeC {
             }
         }
 
-        #define SG_ENTER(cls, name, file, line) kn_frame_push((cls), (name), (file), (line))
-        #define SG_LEAVE() do { if (kn_frame_count > 0) kn_frame_count--; } while (0)
-        #define SG_DYNAMIC_ENTER(cls, name, file, line) kn_frame_push((cls), (name), (file), (line))
+        #define KN_ENTER(cls, name, file, line) kn_frame_push((cls), (name), (file), (line))
+        #define KN_LEAVE() do { if (kn_frame_count > 0) kn_frame_count--; } while (0)
+        #define KN_DYNAMIC_ENTER(cls, name, file, line) kn_frame_push((cls), (name), (file), (line))
         #else
-        #define SG_ENTER(cls, name, file, line) ((void)0)
-        #define SG_LEAVE() ((void)0)
-        #define SG_DYNAMIC_ENTER(cls, name, file, line) ((void)0)
+        #define KN_ENTER(cls, name, file, line) ((void)0)
+        #define KN_LEAVE() ((void)0)
+        #define KN_DYNAMIC_ENTER(cls, name, file, line) ((void)0)
         #define kn_print_trace() ((void)0)
         #endif
 
         static void kn_panic(const char* file, int line, const char* message) {
             fflush(stdout);
             fprintf(stderr, "%s:%d: runtime error: %s\n", file, line, message);
+            kn_defer_run(0);            /* the defers of every frame still pending, last in first out */
             kn_print_trace();
             exit(1);
         }
@@ -196,6 +199,7 @@ internal static class KnotRuntimeC {
                 fflush(stdout);
                 fprintf(stderr, "%s:%d: runtime error: execution step limit of %lld exceeded (infinite loop?)\n",
                         file, line, (long long)kn_max_steps);
+                kn_defer_run(0);
                 kn_print_trace();
                 exit(1);
             }
@@ -206,6 +210,7 @@ internal static class KnotRuntimeC {
         static void kn_panic_value(kn_value v, const char* file, int line) {
             fflush(stdout);
             fprintf(stderr, "%s:%d: panic: %s\n", file, line, kn_display(v));
+            kn_defer_run(0);
             kn_print_trace();
             exit(2);
         }
@@ -240,18 +245,18 @@ internal static class KnotRuntimeC {
         #endif
 
         /* ---- value constructors ---- */
-        static kn_value kn_nil(void) { kn_value v; memset(&v, 0, sizeof v); v.kind = SG_NIL; return v; }
-        static kn_value kn_int(int64_t x) { kn_value v = kn_nil(); v.kind = SG_INT; v.u.i = x; return v; }
-        static kn_value kn_float(double x) { kn_value v = kn_nil(); v.kind = SG_FLOAT; v.u.f = x; return v; }
-        static kn_value kn_bool(int x) { kn_value v = kn_nil(); v.kind = SG_BOOL; v.u.b = x ? 1 : 0; return v; }
-        static kn_value kn_obj(kn_object* o) { kn_value v = kn_nil(); v.kind = SG_OBJECT; v.u.obj = o; return v; }
-        static kn_value kn_lst(kn_list* l) { kn_value v = kn_nil(); v.kind = SG_LIST; v.u.list = l; return v; }
-        static kn_value kn_mp(kn_map* m) { kn_value v = kn_nil(); v.kind = SG_MAP; v.u.map = m; return v; }
-        static kn_value kn_tpl(kn_tuple* t) { kn_value v = kn_nil(); v.kind = SG_TUPLE; v.u.tuple = t; return v; }
+        static kn_value kn_nil(void) { kn_value v; memset(&v, 0, sizeof v); v.kind = KN_NIL; return v; }
+        static kn_value kn_int(int64_t x) { kn_value v = kn_nil(); v.kind = KN_INT; v.u.i = x; return v; }
+        static kn_value kn_float(double x) { kn_value v = kn_nil(); v.kind = KN_FLOAT; v.u.f = x; return v; }
+        static kn_value kn_bool(int x) { kn_value v = kn_nil(); v.kind = KN_BOOL; v.u.b = x ? 1 : 0; return v; }
+        static kn_value kn_obj(kn_object* o) { kn_value v = kn_nil(); v.kind = KN_OBJECT; v.u.obj = o; return v; }
+        static kn_value kn_lst(kn_list* l) { kn_value v = kn_nil(); v.kind = KN_LIST; v.u.list = l; return v; }
+        static kn_value kn_mp(kn_map* m) { kn_value v = kn_nil(); v.kind = KN_MAP; v.u.map = m; return v; }
+        static kn_value kn_tpl(kn_tuple* t) { kn_value v = kn_nil(); v.kind = KN_TUPLE; v.u.tuple = t; return v; }
 
         static kn_value kn_string(const char* data, int64_t len) {
             kn_value v = kn_nil();
-            v.kind = SG_STRING;
+            v.kind = KN_STRING;
             v.u.s.data = (char*)kn_alloc((size_t)len + 1);
             if (len > 0) memcpy(v.u.s.data, data, (size_t)len);
             v.u.s.data[len] = '\0';
@@ -264,22 +269,22 @@ internal static class KnotRuntimeC {
         }
 
         /* ---- truthiness, numbers ---- */
-        static int kn_truthy(kn_value v) { return v.kind == SG_BOOL ? v.u.b : 0; }
+        static int kn_truthy(kn_value v) { return v.kind == KN_BOOL ? v.u.b : 0; }
 
         static double kn_as_double(kn_value v, const char* file, int line) {
-            if (v.kind == SG_INT) return (double)v.u.i;
-            if (v.kind == SG_FLOAT) return v.u.f;
+            if (v.kind == KN_INT) return (double)v.u.i;
+            if (v.kind == KN_FLOAT) return v.u.f;
             kn_panic(file, line, "numeric operand expected");
             return 0;
         }
 
         /* the checked conversions: a pinned int64 <-> float64 (C# implicit lifting) */
         static kn_value kn_to_float(kn_value v) {
-            return v.kind == SG_INT ? kn_float((double)v.u.i) : v;
+            return v.kind == KN_INT ? kn_float((double)v.u.i) : v;
         }
 
         static kn_value kn_to_int(kn_value v) {
-            return v.kind == SG_FLOAT ? kn_int((int64_t)v.u.f) : v;
+            return v.kind == KN_FLOAT ? kn_int((int64_t)v.u.f) : v;
         }
 
         /* ---- the unboxed fast path ----
@@ -287,15 +292,15 @@ internal static class KnotRuntimeC {
            boundary between that and a boxed kn_value. kn_as_i64 accepts a float the way kn_to_int
            does, so a value the checker pinned still converts the same way. */
         static inline int64_t kn_as_i64(kn_value v) {
-            if (v.kind == SG_INT) return v.u.i;
-            if (v.kind == SG_FLOAT) return (int64_t)v.u.f;
+            if (v.kind == KN_INT) return v.u.i;
+            if (v.kind == KN_FLOAT) return (int64_t)v.u.f;
             kn_panic("(generated)", 0, "internal error: an int64 value was expected");
             return 0;
         }
 
         static inline double kn_as_f64(kn_value v) {
-            if (v.kind == SG_FLOAT) return v.u.f;
-            if (v.kind == SG_INT) return (double)v.u.i;
+            if (v.kind == KN_FLOAT) return v.u.f;
+            if (v.kind == KN_INT) return (double)v.u.i;
             kn_panic("(generated)", 0, "internal error: a float64 value was expected");
             return 0;
         }
@@ -342,22 +347,22 @@ internal static class KnotRuntimeC {
         static void kn_display_into(char* out, int64_t* at, int64_t cap, kn_value v, int depth) {
             char buf[64];
             switch (v.kind) {
-                case SG_NIL: kn_print_buf(out, at, cap, "nil"); break;
-                case SG_FUNCTION:
+                case KN_NIL: kn_print_buf(out, at, cap, "nil"); break;
+                case KN_FUNCTION:
                     kn_print_buf(out, at, cap, "<func ");
                     kn_print_buf(out, at, cap, v.u.fn->name);
                     kn_print_buf(out, at, cap, ">");
                     break;
-                case SG_INT:
+                case KN_INT:
                     snprintf(buf, sizeof buf, "%lld", (long long)v.u.i);
                     kn_print_buf(out, at, cap, buf);
                     break;
-                case SG_FLOAT:
+                case KN_FLOAT:
                     kn_format_double(buf, (int)sizeof buf, v.u.f);
                     kn_print_buf(out, at, cap, buf);
                     break;
-                case SG_BOOL: kn_print_buf(out, at, cap, v.u.b ? "true" : "false"); break;
-                case SG_STRING:
+                case KN_BOOL: kn_print_buf(out, at, cap, v.u.b ? "true" : "false"); break;
+                case KN_STRING:
                     if (v.u.s.len > 0) {
                         int64_t n = v.u.s.len;
                         if (*at + n >= cap) n = cap - *at - 1;
@@ -366,7 +371,7 @@ internal static class KnotRuntimeC {
                         out[*at] = '\0';
                     }
                     break;
-                case SG_OBJECT: {
+                case KN_OBJECT: {
                     /* Class{name: value, ...} - exactly what RuntimeValue.Display prints */
                     kn_object* o = v.u.obj;
                     kn_print_buf(out, at, cap, o->cls->name);
@@ -381,7 +386,7 @@ internal static class KnotRuntimeC {
                     kn_print_buf(out, at, cap, "}");
                     break;
                 }
-                case SG_LIST: {
+                case KN_LIST: {
                     if (depth > 8) { kn_print_buf(out, at, cap, "[...]"); break; }
                     kn_print_buf(out, at, cap, "[");
                     for (int64_t i = 0; i < v.u.list->len; i++) {
@@ -391,7 +396,7 @@ internal static class KnotRuntimeC {
                     kn_print_buf(out, at, cap, "]");
                     break;
                 }
-                case SG_MAP: {
+                case KN_MAP: {
                     if (depth > 8) { kn_print_buf(out, at, cap, "{...}"); break; }
                     kn_print_buf(out, at, cap, "{");
                     kn_list* order = kn_map_sorted(v.u.map);
@@ -405,7 +410,7 @@ internal static class KnotRuntimeC {
                     kn_print_buf(out, at, cap, "}");
                     break;
                 }
-                case SG_TUPLE: {
+                case KN_TUPLE: {
                     if (depth > 8) { kn_print_buf(out, at, cap, "(...)"); break; }
                     kn_print_buf(out, at, cap, "(");
                     for (int64_t i = 0; i < v.u.tuple->len; i++) {
@@ -443,27 +448,27 @@ internal static class KnotRuntimeC {
         /* Lifted operators: an operand without a value turns arithmetic into "no value" and a
            relational comparison into false - the same rules EvalBinary applies. */
         static kn_value kn_add(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_nil();
-            if (a.kind == SG_STRING) return kn_concat(a, b);
-            if (a.kind == SG_INT && b.kind == SG_INT) return kn_int((int64_t)((uint64_t)a.u.i + (uint64_t)b.u.i));
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_nil();
+            if (a.kind == KN_STRING) return kn_concat(a, b);
+            if (a.kind == KN_INT && b.kind == KN_INT) return kn_int((int64_t)((uint64_t)a.u.i + (uint64_t)b.u.i));
             return kn_float(kn_as_double(a, file, line) + kn_as_double(b, file, line));
         }
 
         static kn_value kn_sub(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_nil();
-            if (a.kind == SG_INT && b.kind == SG_INT) return kn_int((int64_t)((uint64_t)a.u.i - (uint64_t)b.u.i));
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_nil();
+            if (a.kind == KN_INT && b.kind == KN_INT) return kn_int((int64_t)((uint64_t)a.u.i - (uint64_t)b.u.i));
             return kn_float(kn_as_double(a, file, line) - kn_as_double(b, file, line));
         }
 
         static kn_value kn_mul(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_nil();
-            if (a.kind == SG_INT && b.kind == SG_INT) return kn_int((int64_t)((uint64_t)a.u.i * (uint64_t)b.u.i));
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_nil();
+            if (a.kind == KN_INT && b.kind == KN_INT) return kn_int((int64_t)((uint64_t)a.u.i * (uint64_t)b.u.i));
             return kn_float(kn_as_double(a, file, line) * kn_as_double(b, file, line));
         }
 
         static kn_value kn_div(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_nil();
-            if (a.kind == SG_INT && b.kind == SG_INT) {
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_nil();
+            if (a.kind == KN_INT && b.kind == KN_INT) {
                 if (b.u.i == 0) kn_panic(file, line, "integer division by zero");
                 return kn_int(a.u.i / b.u.i);
             }
@@ -471,34 +476,34 @@ internal static class KnotRuntimeC {
         }
 
         static kn_value kn_mod(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_nil();
-            if (b.kind != SG_INT || b.u.i == 0) kn_panic(file, line, "integer division by zero");
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_nil();
+            if (b.kind != KN_INT || b.u.i == 0) kn_panic(file, line, "integer division by zero");
             return kn_int(a.u.i % b.u.i);
         }
 
         static kn_value kn_lt(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_bool(0);
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_bool(0);
             return kn_bool(kn_compare(a, b, file, line) < 0);
         }
 
         static kn_value kn_le(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_bool(0);
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_bool(0);
             return kn_bool(kn_compare(a, b, file, line) <= 0);
         }
 
         static kn_value kn_gt(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_bool(0);
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_bool(0);
             return kn_bool(kn_compare(a, b, file, line) > 0);
         }
 
         static kn_value kn_ge(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return kn_bool(0);
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return kn_bool(0);
             return kn_bool(kn_compare(a, b, file, line) >= 0);
         }
 
         static kn_value kn_neg(kn_value a, const char* file, int line) {
-            if (a.kind == SG_NIL) return a;                 /* lifted negation of an empty Nullable */
-            if (a.kind == SG_INT) return kn_int(-a.u.i);
+            if (a.kind == KN_NIL) return a;                 /* lifted negation of an empty Nullable */
+            if (a.kind == KN_INT) return kn_int(-a.u.i);
             return kn_float(-kn_as_double(a, file, line));
         }
 
@@ -513,7 +518,7 @@ internal static class KnotRuntimeC {
             memcpy(buf + lx, y, (size_t)ly);
             buf[lx + ly] = '\0';
             kn_value v = kn_nil();
-            v.kind = SG_STRING;
+            v.kind = KN_STRING;
             v.u.s.data = buf;
             v.u.s.len = lx + ly;
             return v;
@@ -521,7 +526,7 @@ internal static class KnotRuntimeC {
 
         /* ---- comparison (Compare in the interpreter) ---- */
         static int kn_compare(kn_value a, kn_value b, const char* file, int line) {
-            if (a.kind == SG_STRING && b.kind == SG_STRING) {
+            if (a.kind == KN_STRING && b.kind == KN_STRING) {
                 int64_t n = a.u.s.len < b.u.s.len ? a.u.s.len : b.u.s.len;
                 int c = n > 0 ? memcmp(a.u.s.data, b.u.s.data, (size_t)n) : 0;
                 if (c != 0) return c < 0 ? -1 : 1;
@@ -535,23 +540,23 @@ internal static class KnotRuntimeC {
         }
 
         static int kn_equal(kn_value a, kn_value b) {
-            if (a.kind == SG_NIL || b.kind == SG_NIL) return a.kind == b.kind;
+            if (a.kind == KN_NIL || b.kind == KN_NIL) return a.kind == b.kind;
             if (a.kind != b.kind) {
                 /* int and float compare by value; anything else of a different kind is not equal */
-                if ((a.kind == SG_INT && b.kind == SG_FLOAT) || (a.kind == SG_FLOAT && b.kind == SG_INT)) {
+                if ((a.kind == KN_INT && b.kind == KN_FLOAT) || (a.kind == KN_FLOAT && b.kind == KN_INT)) {
                     return kn_as_double(a, "", 0) == kn_as_double(b, "", 0);
                 }
                 return 0;
             }
             switch (a.kind) {
-                case SG_INT: return a.u.i == b.u.i;
-                case SG_FLOAT: return a.u.f == b.u.f;
-                case SG_BOOL: return a.u.b == b.u.b;
-                case SG_STRING:
+                case KN_INT: return a.u.i == b.u.i;
+                case KN_FLOAT: return a.u.f == b.u.f;
+                case KN_BOOL: return a.u.b == b.u.b;
+                case KN_STRING:
                     return a.u.s.len == b.u.s.len &&
                            (a.u.s.len == 0 || memcmp(a.u.s.data, b.u.s.data, (size_t)a.u.s.len) == 0);
-                case SG_OBJECT: return a.u.obj == b.u.obj;
-                case SG_FUNCTION: {
+                case KN_OBJECT: return a.u.obj == b.u.obj;
+                case KN_FUNCTION: {
                     /* the same code over the same cells: the same function, or a closure over the
                        same variables (two evaluations of one literal in one scope are equal) */
                     const kn_function* x = a.u.fn;
@@ -562,9 +567,9 @@ internal static class KnotRuntimeC {
                     }
                     return 1;
                 }
-                case SG_LIST: return a.u.list == b.u.list;
-                case SG_MAP: return a.u.map == b.u.map;
-                case SG_TUPLE: {
+                case KN_LIST: return a.u.list == b.u.list;
+                case KN_MAP: return a.u.map == b.u.map;
+                case KN_TUPLE: {
                     if (a.u.tuple->len != b.u.tuple->len) return 0;
                     for (int64_t i = 0; i < a.u.tuple->len; i++) {
                         if (!kn_equal(a.u.tuple->items[i], b.u.tuple->items[i])) return 0;
@@ -593,7 +598,7 @@ internal static class KnotRuntimeC {
 
         static kn_value kn_list_get(kn_value container, kn_value index, const char* file, int line) {
             kn_list* l = container.u.list;
-            if (index.kind != SG_INT) kn_panic(file, line, "list index must be int64");
+            if (index.kind != KN_INT) kn_panic(file, line, "list index must be int64");
             int64_t i = index.u.i;
             if (i < 0 || i >= l->len) {
                 char msg[128];
@@ -605,7 +610,7 @@ internal static class KnotRuntimeC {
 
         static void kn_list_set(kn_value container, kn_value index, kn_value value, const char* file, int line) {
             kn_list* l = container.u.list;
-            if (index.kind != SG_INT) kn_panic(file, line, "list index must be int64");
+            if (index.kind != KN_INT) kn_panic(file, line, "list index must be int64");
             int64_t i = index.u.i;
             if (i < 0 || i >= l->len) {
                 char msg[128];
@@ -624,10 +629,10 @@ internal static class KnotRuntimeC {
 
         static int kn_key_of(kn_value v, kn_entry* out, const char* file, int line) {
             memset(out, 0, sizeof *out);
-            if (v.kind == SG_INT) { out->kind = SG_INT; out->i = v.u.i; return 1; }
-            if (v.kind == SG_BOOL) { out->kind = SG_BOOL; out->b = v.u.b; return 1; }
-            if (v.kind == SG_STRING) {
-                out->kind = SG_STRING;
+            if (v.kind == KN_INT) { out->kind = KN_INT; out->i = v.u.i; return 1; }
+            if (v.kind == KN_BOOL) { out->kind = KN_BOOL; out->b = v.u.b; return 1; }
+            if (v.kind == KN_STRING) {
+                out->kind = KN_STRING;
                 out->s = v.u.s.data;
                 out->slen = v.u.s.len;
                 return 1;
@@ -639,9 +644,9 @@ internal static class KnotRuntimeC {
         static int kn_key_equal(const kn_entry* a, const kn_entry* b) {
             if (a->kind != b->kind) return 0;
             switch (a->kind) {
-                case SG_INT: return a->i == b->i;
-                case SG_BOOL: return a->b == b->b;
-                case SG_STRING:
+                case KN_INT: return a->i == b->i;
+                case KN_BOOL: return a->b == b->b;
+                case KN_STRING:
                     return a->slen == b->slen && (a->slen == 0 || memcmp(a->s, b->s, (size_t)a->slen) == 0);
             }
             return 0;
@@ -650,9 +655,9 @@ internal static class KnotRuntimeC {
         static int kn_key_compare(const kn_entry* a, const kn_entry* b) {
             if (a->kind != b->kind) return (int)a->kind - (int)b->kind;
             switch (a->kind) {
-                case SG_INT: return a->i < b->i ? -1 : (a->i > b->i ? 1 : 0);
-                case SG_BOOL: return a->b - b->b;
-                case SG_STRING: {
+                case KN_INT: return a->i < b->i ? -1 : (a->i > b->i ? 1 : 0);
+                case KN_BOOL: return a->b - b->b;
+                case KN_STRING: {
                     int64_t n = a->slen < b->slen ? a->slen : b->slen;
                     int c = n > 0 ? memcmp(a->s, b->s, (size_t)n) : 0;
                     if (c != 0) return c < 0 ? -1 : 1;
@@ -664,8 +669,8 @@ internal static class KnotRuntimeC {
         }
 
         static kn_value kn_entry_key(const kn_entry e) {
-            if (e.kind == SG_INT) return kn_int(e.i);
-            if (e.kind == SG_BOOL) return kn_bool(e.b);
+            if (e.kind == KN_INT) return kn_int(e.i);
+            if (e.kind == KN_BOOL) return kn_bool(e.b);
             return kn_string(e.s, e.slen);
         }
 
@@ -677,7 +682,7 @@ internal static class KnotRuntimeC {
         }
 
         static void kn_map_set(kn_value container, kn_value key, kn_value value, const char* file, int line) {
-            if (container.kind == SG_NIL) {
+            if (container.kind == KN_NIL) {
                 kn_panic(file, line, "assignment to entry in a nil map (create one with Map[K, V]{})");
             }
             kn_map* m = container.u.map;
@@ -695,7 +700,7 @@ internal static class KnotRuntimeC {
         }
 
         static kn_value kn_map_get(kn_value container, kn_value key, kn_value zero, const char* file, int line) {
-            if (container.kind == SG_NIL) return zero;
+            if (container.kind == KN_NIL) return zero;
             kn_map* m = container.u.map;
             kn_entry k;
             kn_key_of(key, &k, file, line);
@@ -704,14 +709,14 @@ internal static class KnotRuntimeC {
         }
 
         static kn_value kn_map_has(kn_value container, kn_value key, const char* file, int line) {
-            if (container.kind == SG_NIL) return kn_bool(0);
+            if (container.kind == KN_NIL) return kn_bool(0);
             kn_entry k;
             kn_key_of(key, &k, file, line);
             return kn_bool(kn_map_find(container.u.map, &k) >= 0);
         }
 
         static kn_value kn_map_delete(kn_value container, kn_value key, const char* file, int line) {
-            if (container.kind == SG_NIL) return kn_nil();
+            if (container.kind == KN_NIL) return kn_nil();
             kn_map* m = container.u.map;
             kn_entry k;
             kn_key_of(key, &k, file, line);
@@ -742,7 +747,7 @@ internal static class KnotRuntimeC {
 
         static kn_value kn_map_keys(kn_value container) {
             kn_list* out = kn_list_new();
-            if (container.kind != SG_MAP) return kn_lst(out);
+            if (container.kind != KN_MAP) return kn_lst(out);
             kn_map* m = container.u.map;
             kn_list* order = kn_map_sorted(m);
             for (int64_t i = 0; i < order->len; i++) {
@@ -753,7 +758,7 @@ internal static class KnotRuntimeC {
 
         static kn_value kn_map_values(kn_value container) {
             kn_list* out = kn_list_new();
-            if (container.kind != SG_MAP) return kn_lst(out);
+            if (container.kind != KN_MAP) return kn_lst(out);
             kn_map* m = container.u.map;
             kn_list* order = kn_map_sorted(m);
             for (int64_t i = 0; i < order->len; i++) {
@@ -812,7 +817,7 @@ internal static class KnotRuntimeC {
 
         static kn_value kn_call_method(kn_value object, const char* name, kn_value* args,
                                        const char* file, int line) {
-            if (object.kind == SG_NIL) {
+            if (object.kind == KN_NIL) {
                 char msg[256];
                 snprintf(msg, sizeof msg, "nil pointer dereference: cannot call method '%s' on a nil value", name);
                 kn_panic(file, line, msg);
@@ -822,9 +827,9 @@ internal static class KnotRuntimeC {
                 if (strcmp(o->cls->methods[i].name, name) == 0) {
                     /* the class is only known here, so the trace frame is named here too */
                     kn_value result;
-                    SG_DYNAMIC_ENTER(o->cls->name, o->cls->methods[i].name, file, line);
+                    KN_DYNAMIC_ENTER(o->cls->name, o->cls->methods[i].name, file, line);
                     result = o->cls->methods[i].fn(o, args);
-                    SG_LEAVE();
+                    KN_LEAVE();
                     return result;
                 }
             }
@@ -858,7 +863,7 @@ internal static class KnotRuntimeC {
             g->env = (kn_value**)kn_alloc(sizeof(kn_value*) * (size_t)(count > 0 ? count : 1));
             for (int i = 0; i < count; i++) g->env[i] = cells[i];
             kn_value v = kn_nil();
-            v.kind = SG_FUNCTION;
+            v.kind = KN_FUNCTION;
             v.u.fn = g;
             return v;
         }
@@ -869,13 +874,54 @@ internal static class KnotRuntimeC {
 
         static kn_value kn_call_value(kn_value f, kn_value* args, const char* file, int line) {
             kn_value result;
-            if (f.kind == SG_NIL) kn_panic(file, line, "nil function value: cannot call a nil function");
-            if (f.kind != SG_FUNCTION) kn_panic(file, line, "internal error: this value is not callable");
+            if (f.kind == KN_NIL) kn_panic(file, line, "nil function value: cannot call a nil function");
+            if (f.kind != KN_FUNCTION) kn_panic(file, line, "internal error: this value is not callable");
             /* the value knows its own name ('double', 'closure@12'), so the trace frame does too */
-            SG_DYNAMIC_ENTER(NULL, f.u.fn->name, file, line);
+            KN_DYNAMIC_ENTER(NULL, f.u.fn->name, file, line);
             result = f.u.fn->thunk(f.u.fn->env, args);
-            SG_LEAVE();
+            KN_LEAVE();
             return result;
+        }
+
+        /* ---- defer ----
+           A deferred call keeps a callee that is already known (a function value, so a closure keeps
+           its cells) and arguments that are already computed, and runs when the frame that
+           registered it returns - or while a panic unwinds. Last in, first out. The emitter records
+           the frame's position with kn_defer_mark() and calls kn_defer_run(mark) on every return. */
+        #define KN_MAX_DEFERS 1024
+        typedef struct {
+            kn_value callee;
+            kn_value* args;
+            int argc;
+            const char* file;
+            int line;
+        } kn_defer;
+        static kn_defer kn_defers[KN_MAX_DEFERS];
+        static int kn_defer_count = 0;
+
+        static int64_t kn_defer_mark(void) { return (int64_t)kn_defer_count; }
+
+        static void kn_defer_push(kn_value callee, kn_value* args, int argc, const char* file, int line) {
+            kn_value* copy;
+            int i;
+            if (kn_defer_count >= KN_MAX_DEFERS) {
+                kn_panic(file, line, "too many deferred calls pending (limit 1024)");
+            }
+            copy = (kn_value*)kn_alloc(sizeof(kn_value) * (size_t)(argc > 0 ? argc : 1));
+            for (i = 0; i < argc; i++) copy[i] = args[i];
+            kn_defers[kn_defer_count].callee = callee;
+            kn_defers[kn_defer_count].args = copy;
+            kn_defers[kn_defer_count].argc = argc;
+            kn_defers[kn_defer_count].file = file;
+            kn_defers[kn_defer_count].line = line;
+            kn_defer_count++;
+        }
+
+        static void kn_defer_run(int64_t mark) {
+            while (kn_defer_count > mark) {
+                kn_defer d = kn_defers[--kn_defer_count];
+                kn_call_value(d.callee, d.args, d.file, d.line);
+            }
         }
         /* ---- 'x is T' ---- */
         static inline kn_value kn_is_kind(kn_value v, kn_kind kind) {
@@ -883,11 +929,11 @@ internal static class KnotRuntimeC {
         }
 
         static inline kn_value kn_is_class(kn_value v, const char* name) {
-            return kn_bool(v.kind == SG_OBJECT && strcmp(v.u.obj->cls->name, name) == 0);
+            return kn_bool(v.kind == KN_OBJECT && strcmp(v.u.obj->cls->name, name) == 0);
         }
 
         static inline kn_value kn_is_trait(kn_value v, const char* trait) {
-            if (v.kind != SG_OBJECT) return kn_bool(0);
+            if (v.kind != KN_OBJECT) return kn_bool(0);
             const kn_class* cls = v.u.obj->cls;
             for (int i = 0; i < cls->trait_count; i++) {
                 if (strcmp(cls->traits[i], trait) == 0) return kn_bool(1);
@@ -897,22 +943,22 @@ internal static class KnotRuntimeC {
         /* ---- builtins ---- */
         static kn_value kn_len(kn_value v, const char* file, int line) {
             switch (v.kind) {
-                case SG_STRING: return kn_int(v.u.s.len);
-                case SG_LIST: return kn_int(v.u.list->len);
-                case SG_MAP: return kn_int(v.u.map->len);
-                case SG_NIL: return kn_int(0);
+                case KN_STRING: return kn_int(v.u.s.len);
+                case KN_LIST: return kn_int(v.u.list->len);
+                case KN_MAP: return kn_int(v.u.map->len);
+                case KN_NIL: return kn_int(0);
             }
             kn_panic(file, line, "len needs a string, List or Map");
             return kn_int(0);
         }
 
         static kn_value kn_append(kn_value list, kn_value value, const char* file, int line) {
-            if (list.kind == SG_NIL) {
+            if (list.kind == KN_NIL) {
                 kn_list* l = kn_list_new();
                 kn_list_push(l, value);
                 return kn_lst(l);
             }
-            if (list.kind != SG_LIST) kn_panic(file, line, "append expects a List");
+            if (list.kind != KN_LIST) kn_panic(file, line, "append expects a List");
             kn_list_push(list.u.list, value);
             return list;
         }

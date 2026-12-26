@@ -79,7 +79,7 @@ public static class CBackend {
         };
         if (options.Debug) {
             // a debug build keeps the call stack so a panic can print a trace; a release build has
-            // neither the array nor the calls (SG_ENTER/SG_LEAVE compile to nothing)
+            // neither the array nor the calls (KN_ENTER/KN_LEAVE compile to nothing)
             arguments.Add("-g");
             arguments.Add("-DKNOT_DEBUG");
         }

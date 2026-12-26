@@ -562,7 +562,7 @@ var ops List[func(int64) int64] = List[func(int64) int64]{double, square}
 
 **两个后端怎么存的**：解释器的值就是 `SgKind.Function` + 那个 `FuncInfo`；C 后端给每个"被当值用"
 的函数生成一个统一签名的 **thunk**（`kn_value f(kn_value** env, kn_value* a)`，转发给强类型直调的
-那个函数），函数值本身是 `SG_FUNCTION`（thunk 指针 + 名字 + 捕获的 cell）——所以**直接调用的强类型
+那个函数），函数值本身是 `KN_FUNCTION`（thunk 指针 + 名字 + 捕获的 cell）——所以**直接调用的强类型
 快路径完全没动**，只有通过函数值的调用走 `kn_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST
 决定的（`CollectFunctionValues`），没被当值用的函数一行额外代码都不生成。
 
@@ -858,7 +858,7 @@ stack trace (most recent call first):
 | `knot build`（release，默认） | ✅ | ❌ | 2 |
 
 **C 后端怎么弄出堆栈**：一个**影子调用栈**，只在 `-DKNOT_DEBUG` 下编进去——发射器在每个调用点写
-`SG_ENTER(NULL, "fib", "main.knot", 12);` / `SG_LEAVE();`，两个宏在 release 里展开成 `((void)0)`，
+`KN_ENTER(NULL, "fib", "main.knot", 12);` / `KN_LEAVE();`，两个宏在 release 里展开成 `((void)0)`，
 所以 release 二进制里既没有那个数组也没有那些调用（`--debug` 同时把 gcc 参数换成 `-O0 -g`）。
 通过函数值的调用由 `kn_call_value` 自己压帧（它知道值的名字，所以闭包显示成 `closure@12`），
 trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显示成 `Cat.show`）——于是 debug 构建的

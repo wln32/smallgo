@@ -659,9 +659,9 @@ public sealed class CEmitter {
         if (_info.Functions.ContainsKey("main")) {
             var main = _info.Functions["main"];
             // the outermost frame of a trace: 'main' is called by C, not by Knot
-            _sb.Append($"    SG_ENTER(NULL, {CString(main.Name)}, {CString(FileOf(main.Pos))}, {main.Pos.Line});\n");
+            _sb.Append($"    KN_ENTER(NULL, {CString(main.Name)}, {CString(FileOf(main.Pos))}, {main.Pos.Line});\n");
             _sb.Append($"    (void){_funcId[main]}();\n");
-            _sb.Append("    SG_LEAVE();\n");
+            _sb.Append("    KN_LEAVE();\n");
         } else {
             _sb.Append("    kn_panic(\"(program)\", 0, \"no 'main' function found\");\n");
         }
@@ -921,9 +921,9 @@ public sealed class CEmitter {
         Line($"kn_value rangeval = {subject};");
         Line($"int64_t {index} = 0;");
         Line($"kn_list* rangekeys = NULL;");
-        Line($"if (rangeval.kind == SG_MAP) rangekeys = kn_map_sorted(rangeval.u.map);");
-        Line($"int64_t rangelimit = rangeval.kind == SG_LIST ? rangeval.u.list->len");
-        Line($"                : (rangeval.kind == SG_MAP ? rangekeys->len : 0);");
+        Line($"if (rangeval.kind == KN_MAP) rangekeys = kn_map_sorted(rangeval.u.map);");
+        Line($"int64_t rangelimit = rangeval.kind == KN_LIST ? rangeval.u.list->len");
+        Line($"                : (rangeval.kind == KN_MAP ? rangekeys->len : 0);");
         Line($"for (; {index} < rangelimit; {index}++) {{");
         _indent++;
         Line("kn_steps++;");
@@ -932,14 +932,14 @@ public sealed class CEmitter {
         if (range.KeyName is not null and not "_") {
             // over a List the key is the index, over a Map it is the i-th key in sorted order
             string key = Temp("kn_nil()");
-            Line($"if (rangeval.kind == SG_LIST) {key} = kn_int({index});");
-            Line($"else if (rangeval.kind == SG_MAP) {key} = kn_map_key_at(rangeval, rangekeys->items[{index}].u.i);");
+            Line($"if (rangeval.kind == KN_LIST) {key} = kn_int({index});");
+            Line($"else if (rangeval.kind == KN_MAP) {key} = kn_map_key_at(rangeval, rangekeys->items[{index}].u.i);");
             BindRangeVariable(range.KeyName, key);
         }
         if (range.ValueName is not null and not "_") {
             string item = Temp("kn_nil()");
-            Line($"if (rangeval.kind == SG_LIST) {item} = rangeval.u.list->items[{index}];");
-            Line($"else if (rangeval.kind == SG_MAP) {item} = kn_map_value_at(rangeval, rangekeys->items[{index}].u.i);");
+            Line($"if (rangeval.kind == KN_LIST) {item} = rangeval.u.list->items[{index}];");
+            Line($"else if (rangeval.kind == KN_MAP) {item} = kn_map_value_at(rangeval, rangekeys->items[{index}].u.i);");
             BindRangeVariable(range.ValueName, item);
         }
 
@@ -998,7 +998,7 @@ public sealed class CEmitter {
 
             case SelectorExpr sel: {
                 string receiver = EmitExpr(sel.Target);
-                Line($"if ({receiver}.kind == SG_NIL) kn_panic({CString(FileOf(sel.Pos))}, {sel.Pos.Line}, \"nil pointer dereference: cannot write property '{Escape(sel.Name)}' of a nil value\");");
+                Line($"if ({receiver}.kind == KN_NIL) kn_panic({CString(FileOf(sel.Pos))}, {sel.Pos.Line}, \"nil pointer dereference: cannot write property '{Escape(sel.Name)}' of a nil value\");");
                 WriteProperty(receiver, sel, value);
                 break;
             }
@@ -1035,7 +1035,7 @@ public sealed class CEmitter {
             }
             case SelectorExpr sel: {
                 string receiver = EmitExpr(sel.Target);
-                Line($"if ({receiver}.kind == SG_NIL) kn_panic({CString(FileOf(sel.Pos))}, {sel.Pos.Line}, \"nil pointer dereference: cannot write property '{Escape(sel.Name)}' of a nil value\");");
+                Line($"if ({receiver}.kind == KN_NIL) kn_panic({CString(FileOf(sel.Pos))}, {sel.Pos.Line}, \"nil pointer dereference: cannot write property '{Escape(sel.Name)}' of a nil value\");");
                 string current = ReadProperty(receiver, sel);
                 WriteProperty(receiver, sel, next(current));
                 break;
@@ -1129,10 +1129,10 @@ public sealed class CEmitter {
                 return Temp(check.Type.Kind switch {
                     TypeKind.Class => $"kn_is_class({value}, {CString(check.Type.ClassName ?? "")})",
                     TypeKind.Trait => $"kn_is_trait({value}, {CString(check.Type.TraitName ?? "")})",
-                    TypeKind.Int => $"kn_is_kind({value}, SG_INT)",
-                    TypeKind.Float => $"kn_is_kind({value}, SG_FLOAT)",
-                    TypeKind.Bool => $"kn_is_kind({value}, SG_BOOL)",
-                    TypeKind.String => $"kn_is_kind({value}, SG_STRING)",
+                    TypeKind.Int => $"kn_is_kind({value}, KN_INT)",
+                    TypeKind.Float => $"kn_is_kind({value}, KN_FLOAT)",
+                    TypeKind.Bool => $"kn_is_kind({value}, KN_BOOL)",
+                    TypeKind.String => $"kn_is_kind({value}, KN_STRING)",
                     _ => "kn_bool(0)",
                 });
             }
@@ -1238,7 +1238,7 @@ public sealed class CEmitter {
                 // a copy: EmitExpr of a name hands back the variable itself, and this branch
                 // assigns to its result - without the copy 'x ?? d' would overwrite x
                 string result = Temp(EmitExpr(b.Left));
-                Line($"if ({result}.kind == SG_NIL) {{");
+                Line($"if ({result}.kind == KN_NIL) {{");
                 _indent++;
                 string right = Coerce(EmitExpr(b.Right), TypeOf(b));
                 Line($"{result} = {right};");
@@ -1407,14 +1407,14 @@ public sealed class CEmitter {
             string nilResult = IsNullOrSafe(c, sel) ? "kn_nil()" : null!;
             if (nilResult != null) {
                 string result = Declare();
-                Line($"if ({target}.kind == SG_NIL) {{ {result} = kn_nil(); }} else {{");
+                Line($"if ({target}.kind == KN_NIL) {{ {result} = kn_nil(); }} else {{");
                 _indent++;
                 Line($"{result} = {EmitMethodCall(c, sel, target, targetType)};");
                 _indent--;
                 Line("}");
                 return result;
             }
-            Line($"if ({target}.kind == SG_NIL) kn_panic({file}, {sel.Pos.Line}, \"nil pointer dereference: cannot call method '{Escape(sel.Name)}' on a nil {TypeDisplay(sel.Target)}\");");
+            Line($"if ({target}.kind == KN_NIL) kn_panic({file}, {sel.Pos.Line}, \"nil pointer dereference: cannot call method '{Escape(sel.Name)}' on a nil {TypeDisplay(sel.Target)}\");");
             return EmitMethodCall(c, sel, target, targetType);
         }
 
@@ -1452,9 +1452,9 @@ public sealed class CEmitter {
         if (targetType is { IsClass: true } && _info.Classes.TryGetValue(targetType.ClassName!, out var cls) &&
             cls.Methods.TryGetValue(sel.Name, out var method)) {
             string args = EmitArgs(c, method.ParamTypes);
-            Line($"SG_ENTER(NULL, {CString(method.DisplayName)}, {file}, {sel.Pos.Line});");
+            Line($"KN_ENTER(NULL, {CString(method.DisplayName)}, {file}, {sel.Pos.Line});");
             string result = Temp($"{_funcId[method]}({target}.u.obj, {args})");
-            Line("SG_LEAVE();");
+            Line("KN_LEAVE();");
             return result;
         }
 
@@ -1493,20 +1493,20 @@ public sealed class CEmitter {
     private string EmitCallTo(FuncInfo fn, CallExpr c, string? receiver) {
         // a free function with an int64 return type hands back a C int64_t: box it here so every
         // EmitExpr result stays an kn_value. gcc folds kn_as_i64(kn_int(x)) back to x.
-        string enter = $"SG_ENTER(NULL, {CString(fn.DisplayName)}, {CString(FileOf(c.Pos))}, {c.Pos.Line});";
+        string enter = $"KN_ENTER(NULL, {CString(fn.DisplayName)}, {CString(FileOf(c.Pos))}, {c.Pos.Line});";
         if (receiver == null) {
             string args = EmitTypedArgs(c, fn.ParamTypes);      // arguments first: they may call
             string call = $"{_funcId[fn]}({args})";
             bool typedInt = ReturnType(fn) == "int64_t";
             Line(enter);
             string result = Temp(typedInt ? $"kn_int({call})" : call);
-            Line("SG_LEAVE();");
+            Line("KN_LEAVE();");
             return result;
         }
         string methodArgs = EmitArgs(c, fn.ParamTypes);
         Line(enter);
         string methodResult = Temp($"{_funcId[fn]}({receiver}.u.obj, {methodArgs})");
-        Line("SG_LEAVE();");
+        Line("KN_LEAVE();");
         return methodResult;
     }
 
@@ -1547,16 +1547,16 @@ public sealed class CEmitter {
 
         // Nullable[T] members
         if (targetType is { IsNullableType: true }) {
-            if (sel.Name == "HasValue") return Temp($"kn_bool({target}.kind != SG_NIL)");
+            if (sel.Name == "HasValue") return Temp($"kn_bool({target}.kind != KN_NIL)");
             if (sel.Name == "Value") {
-                Line($"if ({target}.kind == SG_NIL) kn_panic({file}, {sel.Pos.Line}, \"Nullable has no value: check '.HasValue' or use '??'\");");
+                Line($"if ({target}.kind == KN_NIL) kn_panic({file}, {sel.Pos.Line}, \"Nullable has no value: check '.HasValue' or use '??'\");");
                 return target;
             }
         }
 
         if (sel.IsNullSafe || _info.Nullable.Contains(sel)) {
             string result = Declare();
-            Line($"if ({target}.kind == SG_NIL) {{ {result} = kn_nil(); }} else {{");
+            Line($"if ({target}.kind == KN_NIL) {{ {result} = kn_nil(); }} else {{");
             _indent++;
             Line($"{result} = {ReadProperty(target, sel)};");
             _indent--;
@@ -1564,7 +1564,7 @@ public sealed class CEmitter {
             return result;
         }
 
-        Line($"if ({target}.kind == SG_NIL) kn_panic({file}, {sel.Pos.Line}, \"nil pointer dereference: cannot read property '{Escape(sel.Name)}' of a nil {TypeDisplay(sel.Target)}\");");
+        Line($"if ({target}.kind == KN_NIL) kn_panic({file}, {sel.Pos.Line}, \"nil pointer dereference: cannot read property '{Escape(sel.Name)}' of a nil {TypeDisplay(sel.Target)}\");");
         return ReadProperty(target, sel);
     }
 
@@ -1579,7 +1579,7 @@ public sealed class CEmitter {
             }
         }
         // a trait-typed receiver, or an error already reported: dispatch by name at run time
-        Line($"if ({receiver}.kind == SG_OBJECT) {{ }}");
+        Line($"if ({receiver}.kind == KN_OBJECT) {{ }}");
         string args = $"noargs{_temp}";
         Line($"kn_value {args}[1]; (void){args};");
         return Temp($"kn_call_method({receiver}, {CString(sel.Name)}, {args}, {CString(FileOf(sel.Pos))}, {sel.Pos.Line})");
@@ -1627,10 +1627,10 @@ public sealed class CEmitter {
 
         // a nil container: reading a nil map yields the zero value, anything else is an error
         string result = Declare();
-        Line($"if ({container}.kind == SG_NIL) {{ {result} = {ZeroTemp(TypeOf(idx))}; }}");
-        Line($"else if ({container}.kind == SG_MAP) {{ {result} = kn_map_get({container}, {index}, {ZeroTemp(TypeOf(idx))}, {file}, {idx.Pos.Line}); }}");
-        Line($"else if ({container}.kind == SG_LIST) {{ {result} = kn_list_get({container}, {index}, {file}, {idx.Pos.Line}); }}");
-        Line($"else if ({container}.kind == SG_OBJECT) {{ {result} = kn_call_method({container}, \"index__get\", {IndexArgsAsOneVector(idx)}, {file}, {idx.Pos.Line}); }}");
+        Line($"if ({container}.kind == KN_NIL) {{ {result} = {ZeroTemp(TypeOf(idx))}; }}");
+        Line($"else if ({container}.kind == KN_MAP) {{ {result} = kn_map_get({container}, {index}, {ZeroTemp(TypeOf(idx))}, {file}, {idx.Pos.Line}); }}");
+        Line($"else if ({container}.kind == KN_LIST) {{ {result} = kn_list_get({container}, {index}, {file}, {idx.Pos.Line}); }}");
+        Line($"else if ({container}.kind == KN_OBJECT) {{ {result} = kn_call_method({container}, \"index__get\", {IndexArgsAsOneVector(idx)}, {file}, {idx.Pos.Line}); }}");
         Line($"else kn_panic({file}, {idx.Pos.Line}, \"cannot index this value\");");
         return result;
     }
@@ -1675,9 +1675,9 @@ public sealed class CEmitter {
             return;
         }
 
-        Line($"if ({container}.kind == SG_LIST) kn_list_set({container}, {index}, {value}, {file}, {idx.Pos.Line});");
-        Line($"else if ({container}.kind == SG_MAP) kn_map_set({container}, {index}, {value}, {file}, {idx.Pos.Line});");
-        Line($"else if ({container}.kind == SG_OBJECT) {{ kn_value a[2] = {{ {index}, {value} }}; kn_call_method({container}, \"index__set\", a, {file}, {idx.Pos.Line}); }}");
+        Line($"if ({container}.kind == KN_LIST) kn_list_set({container}, {index}, {value}, {file}, {idx.Pos.Line});");
+        Line($"else if ({container}.kind == KN_MAP) kn_map_set({container}, {index}, {value}, {file}, {idx.Pos.Line});");
+        Line($"else if ({container}.kind == KN_OBJECT) {{ kn_value a[2] = {{ {index}, {value} }}; kn_call_method({container}, \"index__set\", a, {file}, {idx.Pos.Line}); }}");
         Line($"else kn_panic({file}, {idx.Pos.Line}, \"cannot assign into this value\");");
     }
 
