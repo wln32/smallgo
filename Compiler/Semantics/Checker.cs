@@ -250,19 +250,19 @@ public sealed class Checker {
                     // symbol per type parameter, and one per method
                     var symbol = DeclareSymbol(trait.Name, SymbolKind.Trait,
                         trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos,
-                        SgType.Trait(name), trait.IsPublic, null, trait.End);
+                        KnType.Trait(name), trait.IsPublic, null, trait.End);
                     _genericTraitSymbols[name] = symbol;
                     DeclareTypeParameters(trait, trait.TypeParams, symbol);
                     foreach (var method in trait.Methods) {
                         DeclareSymbol(method.Name, SymbolKind.Method,
                             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
-                            SgType.Error, trait.IsPublic, symbol, method.Body?.End ?? method.Pos);
+                            KnType.Error, trait.IsPublic, symbol, method.Body?.End ?? method.Pos);
                     }
                     continue;
                 }
                 var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
                 info.Symbol = DeclareSymbol(trait.Name, SymbolKind.Trait,
-                    trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos, SgType.Error, trait.IsPublic, null, trait.End);
+                    trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos, KnType.Error, trait.IsPublic, null, trait.End);
                 _result.Traits[name] = info;
             }
         }
@@ -286,7 +286,7 @@ public sealed class Checker {
                 continue;
             }
             byName[param.Name] = DeclareSymbol(param.Name, SymbolKind.TypeParameter,
-                param.Pos, param.Pos, SgType.Error, isPublic: false, owner, param.End);
+                param.Pos, param.Pos, KnType.Error, isPublic: false, owner, param.End);
         }
         var refs = new List<TypeRef>();
         CollectTypeRefs(declaration, refs);
@@ -429,9 +429,9 @@ public sealed class Checker {
     /// method's shape, not its name's owner: anything with <c>func Next() (T, bool)</c> - a class
     /// or a trait - is an iterator, so a trait-typed value and a plain class both work.
     /// </summary>
-    private bool TryIterator(SgType type, out SgType element) {
-        element = SgType.Error;
-        SgType returnType;
+    private bool TryIterator(KnType type, out KnType element) {
+        element = KnType.Error;
+        KnType returnType;
         switch (type.Kind) {
             case TypeKind.Trait: {
                 if (type.TraitName == null || !_result.Traits.TryGetValue(type.TraitName, out var trait)) return false;
@@ -463,7 +463,7 @@ public sealed class Checker {
     /// already understands a trait - impls, trait-typed values, dispatch, `is` - works on it
     /// without knowing it came from a template.
     /// </summary>
-    private string? InstantiateTrait(TraitDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
+    private string? InstantiateTrait(TraitDecl generic, List<KnType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
         string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Traits.TryGetValue(instanceName, out var existing)) return existing.Name;
 
@@ -477,7 +477,7 @@ public sealed class Checker {
             ? templateSymbol
             : DeclareSymbol(generic.Name, SymbolKind.Trait,
                 generic.NamePos.Line > 0 ? generic.NamePos : generic.Pos, generic.Pos,
-                SgType.Trait(instanceName), generic.IsPublic, null, generic.End);
+                KnType.Trait(instanceName), generic.IsPublic, null, generic.End);
 
         var saved = _typeSubstitution;
         _typeSubstitution = substitution;
@@ -490,7 +490,7 @@ public sealed class Checker {
             foreach (var method in specialized.Methods) {
                 var minfo = new TraitMethodInfo(method.Name, method, method.Pos) {
                     ParamTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray(),
-                    ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType),
+                    ReturnType = method.ReturnType == null ? KnType.Void : ResolveType(method.ReturnType),
                 };
                 if (info.MethodByName.ContainsKey(method.Name)) {
                     Error(method.NamePos.Line > 0 ? method.NamePos : method.Pos,
@@ -537,12 +537,12 @@ public sealed class Checker {
                     continue;
                 }
                 // the trait is a type: hover on its name should say so, not "<error>"
-                if (info.Symbol != null) info.Symbol.Type = SgType.Trait(name);
+                if (info.Symbol != null) info.Symbol.Type = KnType.Trait(name);
                 foreach (var method in trait.Methods) {
                     var paramTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray();
                     var minfo = new TraitMethodInfo(method.Name, method, method.Pos) {
                         ParamTypes = paramTypes,
-                        ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType),
+                        ReturnType = method.ReturnType == null ? KnType.Void : ResolveType(method.ReturnType),
                     };
                     if (info.MethodByName.ContainsKey(method.Name)) {
                         Error(method.NamePos.Line > 0 ? method.NamePos : method.Pos, $"trait '{trait.Name}' already has a method named '{method.Name}'");
@@ -669,11 +669,11 @@ public sealed class Checker {
         };
         var info = new FuncInfo(method.Name, trait.IsPublic, decl.File, decl.Pos, decl) {
             Owner = cls,
-            ReceiverType = SgType.Class(cls.Name),
+            ReceiverType = KnType.Class(cls.Name),
         };
         info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
         info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
-        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        info.ReturnType = decl.ReturnType == null ? KnType.Void : ResolveType(decl.ReturnType);
         _shadowFunctions.Add(info);
     }
 
@@ -687,11 +687,11 @@ public sealed class Checker {
 
         var info = new FuncInfo(signature.Name, trait.IsPublic, decl.File, decl.Pos, decl) {
             Owner = cls,
-            ReceiverType = SgType.Class(cls.Name),
+            ReceiverType = KnType.Class(cls.Name),
         };
         info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
         info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
-        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        info.ReturnType = decl.ReturnType == null ? KnType.Void : ResolveType(decl.ReturnType);
 
         // a default keeps the trait method's symbol (its declaration position); an impl method
         // declares its own
@@ -752,13 +752,13 @@ public sealed class Checker {
     /// named <c>Point.new</c>, so the call is recorded the way a package function call is and the
     /// interpreter and the C backend resolve it with no special case of their own.
     /// </summary>
-    private SgType CheckStaticCall(CallExpr c, SelectorExpr sel, ClassInfo cls,
+    private KnType CheckStaticCall(CallExpr c, SelectorExpr sel, ClassInfo cls,
         Knot.Modules.ResolvedImport? import, string? packageName) {
         ResolveStatic(sel, cls, import, packageName, out var fn, out string key);
         if (fn == null) {
             Error(sel.Pos, $"class '{cls.Name}' has no static function '{sel.Name}'");
             foreach (var a in c.Args) CheckExpr(a);
-            return SgType.Error;
+            return KnType.Error;
         }
         if (c.TypeArgs.Count > 0) {
             Error(c.Pos, $"'{cls.Name}.{sel.Name}' is not generic: remove the type arguments");
@@ -769,15 +769,15 @@ public sealed class Checker {
     }
 
     /// <summary><c>Point.new</c> in a value position: a static function is a function value like any other.</summary>
-    private SgType CheckStaticValue(SelectorExpr sel, ClassInfo cls,
+    private KnType CheckStaticValue(SelectorExpr sel, ClassInfo cls,
         Knot.Modules.ResolvedImport? import, string? packageName) {
         ResolveStatic(sel, cls, import, packageName, out var fn, out string key);
         if (fn == null) {
             Error(sel.Pos, $"class '{cls.Name}' has no static function '{sel.Name}'");
-            return SgType.Error;
+            return KnType.Error;
         }
         _result.PackageRefs[sel] = key;
-        return SgType.FunctionOf(fn.ParamTypes.ToList(), fn.ReturnType);
+        return KnType.FunctionOf(fn.ParamTypes.ToList(), fn.ReturnType);
     }
 
     /// <summary>
@@ -890,7 +890,7 @@ public sealed class Checker {
         _genericFunctions[storedName] = decl;
         _containerMethods[(receiver.Name, method.Name)] = storedName;
         var symbol = DeclareSymbol(method.Name, SymbolKind.Method,
-            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos, SgType.Error, method.IsPublic, null, method.End);
+            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos, KnType.Error, method.IsPublic, null, method.End);
         _genericFunctionSymbols[storedName] = symbol;
         // the block's own type parameters are named by the receiver, so the editor has something to
         // hover and complete inside it
@@ -1014,7 +1014,7 @@ public sealed class Checker {
         };
         info.ParamNames = method.Params.Select(p => p.Name).ToArray();
         info.ParamTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray();
-        info.ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType);
+        info.ReturnType = method.ReturnType == null ? KnType.Void : ResolveType(method.ReturnType);
         info.Symbol = DeclareSymbol($"{cls.Name}.{method.Name}", SymbolKind.Function,
             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
             info.ReturnType, method.IsPublic, cls.Symbol, method.End);
@@ -1030,11 +1030,11 @@ public sealed class Checker {
         };
         var info = new FuncInfo(method.Name, method.IsPublic, decl.File, decl.Pos, decl) {
             Owner = cls,
-            ReceiverType = SgType.Class(cls.Name),
+            ReceiverType = KnType.Class(cls.Name),
         };
         info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
         info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
-        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        info.ReturnType = decl.ReturnType == null ? KnType.Void : ResolveType(decl.ReturnType);
         info.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
             info.ReturnType, method.IsPublic, cls.Symbol, decl.End);
@@ -1053,11 +1053,11 @@ public sealed class Checker {
         };
         var info = new FuncInfo(method.Name, method.IsPublic, decl.File, decl.Pos, decl) {
             Owner = cls,
-            ReceiverType = SgType.Class(cls.Name),
+            ReceiverType = KnType.Class(cls.Name),
         };
         info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
         info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
-        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        info.ReturnType = decl.ReturnType == null ? KnType.Void : ResolveType(decl.ReturnType);
         _shadowFunctions.Add(info);
     }
 
@@ -1081,11 +1081,11 @@ public sealed class Checker {
     // ------------------------------------------------------------------ scope
 
     private sealed class LocalInfo {
-        public readonly SgType Type;
+        public readonly KnType Type;
         public readonly bool IsConst;
         public readonly Symbol? Symbol;
 
-        public LocalInfo(SgType type, bool isConst, Symbol? symbol) {
+        public LocalInfo(KnType type, bool isConst, Symbol? symbol) {
             Type = type;
             IsConst = isConst;
             Symbol = symbol;
@@ -1107,7 +1107,7 @@ public sealed class Checker {
             return null;
         }
 
-        public bool Define(string name, SgType type, bool isConst, Symbol? symbol = null) {
+        public bool Define(string name, KnType type, bool isConst, Symbol? symbol = null) {
             if (_vars.ContainsKey(name)) return false;
             _vars[name] = new LocalInfo(type, isConst, symbol);
             return true;
@@ -1118,65 +1118,65 @@ public sealed class Checker {
 
     private void Error(SourcePos pos, string message) => _diags.Error(pos, message);
 
-    private SgType ResolveType(TypeRef type) {
+    private KnType ResolveType(TypeRef type) {
         type = Substitute(type);
         if (type.IsFunctionType) {
             var parameters = type.Args.Select(ResolveType).ToList();
             var returns = type.ReturnType == null ? null : ResolveType(type.ReturnType);
-            if (parameters.Any(p => p.Kind == TypeKind.Error) || returns is { Kind: TypeKind.Error }) return SgType.Error;
-            return SgType.FunctionOf(parameters, returns);
+            if (parameters.Any(p => p.Kind == TypeKind.Error) || returns is { Kind: TypeKind.Error }) return KnType.Error;
+            return KnType.FunctionOf(parameters, returns);
         }
         switch (type.Name) {
-            case "int64": return Scalar(type, SgType.Int);
-            case "int32": return Scalar(type, SgType.Int32);
-            case "float64": return Scalar(type, SgType.Float);
-            case "bool": return Scalar(type, SgType.Bool);
-            case "string": return Scalar(type, SgType.String);
+            case "int64": return Scalar(type, KnType.Int);
+            case "int32": return Scalar(type, KnType.Int32);
+            case "float64": return Scalar(type, KnType.Float);
+            case "bool": return Scalar(type, KnType.Bool);
+            case "string": return Scalar(type, KnType.String);
 
             case "List": {
                 if (type.Args.Count != 1) {
                     Error(type.Pos, "'List' needs exactly one type argument, e.g. List[int64]");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
-                return SgType.ListOf(ResolveType(type.Args[0]));
+                return KnType.ListOf(ResolveType(type.Args[0]));
             }
 
             case "Map": {
                 if (type.Args.Count != 2) {
                     Error(type.Pos, "'Map' needs exactly two type arguments, e.g. Map[string, int64]");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var key = ResolveType(type.Args[0]);
                 var value = ResolveType(type.Args[1]);
                 if (key.Kind != TypeKind.Error && key.Kind is not (TypeKind.Int or TypeKind.Int32 or TypeKind.String or TypeKind.Bool)) {
                     Error(type.Args[0].Pos, $"map keys must be int64, string or bool, got {key.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
-                return SgType.MapOf(key, value);
+                return KnType.MapOf(key, value);
             }
 
             case "Nullable": {
                 if (type.Args.Count != 1) {
                     Error(type.Pos, "'Nullable' needs exactly one type argument, e.g. Nullable[int64]");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var inner = ResolveType(type.Args[0]);
-                if (inner.Kind == TypeKind.Error) return SgType.Error;
+                if (inner.Kind == TypeKind.Error) return KnType.Error;
                 if (inner.IsReference || inner.IsNullableType) {
                     Error(type.Args[0].Pos,
                         $"'Nullable[T]' needs a value type (int64, float64, bool or string): {inner.Display} can already be nil");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
-                return SgType.NullableOf(inner);
+                return KnType.NullableOf(inner);
             }
 
             case "Tuple": {
                 if (type.Args.Count < 2) {
                     Error(type.Pos, "'Tuple' needs at least two element types, e.g. Tuple[int64, string]");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var elements = type.Args.Select(ResolveType).ToList();
-                if (elements.Any(e => e.Kind == TypeKind.Error)) return SgType.Error;
+                if (elements.Any(e => e.Kind == TypeKind.Error)) return KnType.Error;
                 List<string?>? names = null;
                 if (type.ArgNames.Count > 0) {
                     names = new List<string?>();
@@ -1194,7 +1194,7 @@ public sealed class Checker {
                         names.Add(name);
                     }
                 }
-                return SgType.TupleOf(elements, names);
+                return KnType.TupleOf(elements, names);
             }
         }
 
@@ -1204,7 +1204,7 @@ public sealed class Checker {
         int dot = type.Name.IndexOf('.');
         if (dot > 0) {
             string? qualified = QualifiedFromImport(type.Name.Substring(0, dot), type.Name.Substring(dot + 1), type.Pos, type.QualifierPos);
-            if (qualified == null) return SgType.Error;
+            if (qualified == null) return KnType.Error;
             storedName = qualified;
             simpleName = type.Name.Substring(dot + 1);
         } else {
@@ -1231,24 +1231,24 @@ public sealed class Checker {
             }
             if (type.Args.Count != generic.TypeParams.Count) {
                 Error(type.Pos, $"'{simpleName}' needs {generic.TypeParams.Count} type argument(s), got {type.Args.Count}");
-                return SgType.Error;
+                return KnType.Error;
             }
             var argTypes = type.Args.Select(ResolveType).ToList();
-            if (argTypes.Any(t => t.Kind == TypeKind.Error)) return SgType.Error;
+            if (argTypes.Any(t => t.Kind == TypeKind.Error)) return KnType.Error;
             string? instanceName = InstantiateClass(generic, argTypes, type.Args, type.Pos);
-            return instanceName == null ? SgType.Error : SgType.Class(instanceName);
+            return instanceName == null ? KnType.Error : KnType.Class(instanceName);
         }
 
         if (_result.Classes.TryGetValue(storedName, out var namedClass)) {
             if (!type.IsSubstituted) UseSymbol(simpleName, type.Pos, namedClass.Symbol);
             if (type.Args.Count > 0) {
                 Error(type.Pos, $"'{simpleName}' takes no type arguments");
-                return SgType.Error;
+                return KnType.Error;
             }
             if (!type.IsSubstituted && !Visible(namedClass.IsPublic, namedClass.File)) {
                 Error(type.Pos, $"class '{simpleName}' is private to package '{PackageOf(namedClass.File)}' (declared in {namedClass.File})");
             }
-            return SgType.Class(storedName);
+            return KnType.Class(storedName);
         }
 
         // a generic trait: 'Iterator[int64]' names one instantiation of the template, exactly the
@@ -1260,12 +1260,12 @@ public sealed class Checker {
             }
             if (type.Args.Count != genericTrait.TypeParams.Count) {
                 Error(type.Pos, $"trait '{simpleName}' needs {genericTrait.TypeParams.Count} type argument(s), got {type.Args.Count}");
-                return SgType.Error;
+                return KnType.Error;
             }
             var traitArgs = type.Args.Select(ResolveType).ToList();
-            if (traitArgs.Any(t => t.Kind == TypeKind.Error)) return SgType.Error;
+            if (traitArgs.Any(t => t.Kind == TypeKind.Error)) return KnType.Error;
             string? traitInstance = InstantiateTrait(genericTrait, traitArgs, type.Args, type.Pos);
-            return traitInstance == null ? SgType.Error : SgType.Trait(traitInstance);
+            return traitInstance == null ? KnType.Error : KnType.Trait(traitInstance);
         }
 
         // a trait used as a type: 'var s Show = …' holds any class that implements it, and a call
@@ -1274,16 +1274,16 @@ public sealed class Checker {
             if (!type.IsSubstituted) UseSymbol(simpleName, type.Pos, namedTrait.Symbol);
             if (type.Args.Count > 0) {
                 Error(type.Pos, $"trait '{simpleName}' takes no type arguments");
-                return SgType.Error;
+                return KnType.Error;
             }
             if (!type.IsSubstituted && !Visible(namedTrait.IsPublic, namedTrait.File)) {
                 Error(type.Pos, $"trait '{simpleName}' is private to package '{PackageOf(namedTrait.File)}' (declared in {namedTrait.File})");
             }
-            return SgType.Trait(storedName);
+            return KnType.Trait(storedName);
         }
 
         Error(type.Pos, $"unknown type '{type}' (Knot has int64, float64, bool, string, List[T], Map[K, V], classes and traits)");
-        return SgType.Error;
+        return KnType.Error;
     }
 
     /// <summary>Replaces type parameters with their concrete arguments (identity when not instantiating).</summary>
@@ -1309,7 +1309,7 @@ public sealed class Checker {
     /// spelling ('Point', 'shapes.Point', 's.Point') means nothing. A stored name
     /// ('shapes.Point', 'List[shapes.Point]') means the same thing in every package.
     /// </summary>
-    private static Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<SgType> argTypes, SourcePos pos) {
+    private static Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<KnType> argTypes, SourcePos pos) {
         var map = new Dictionary<string, TypeRef>();
         for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
             map[typeParams[i].Name] = ToTypeRef(argTypes[i], pos);
@@ -1318,13 +1318,13 @@ public sealed class Checker {
     }
 
     /// <summary>The type reference a resolved type spells, in stored names.</summary>
-    private static TypeRef ToTypeRef(SgType type, SourcePos pos) {
+    private static TypeRef ToTypeRef(KnType type, SourcePos pos) {
         var spelled = Spell(type, pos);
         spelled.IsSubstituted = true;
         return spelled;
     }
 
-    private static TypeRef Spell(SgType type, SourcePos pos) {
+    private static TypeRef Spell(KnType type, SourcePos pos) {
         switch (type.Kind) {
             case TypeKind.Int: return new TypeRef(pos, "int64", new List<TypeRef>());
             case TypeKind.Int32: return new TypeRef(pos, "int32", new List<TypeRef>());
@@ -1332,16 +1332,16 @@ public sealed class Checker {
             case TypeKind.Bool: return new TypeRef(pos, "bool", new List<TypeRef>());
             case TypeKind.String: return new TypeRef(pos, "string", new List<TypeRef>());
             case TypeKind.List:
-                return new TypeRef(pos, "List", new List<TypeRef> { ToTypeRef(type.ElemType ?? SgType.Error, pos) });
+                return new TypeRef(pos, "List", new List<TypeRef> { ToTypeRef(type.ElemType ?? KnType.Error, pos) });
             case TypeKind.Map:
                 return new TypeRef(pos, "Map", new List<TypeRef> {
-                    ToTypeRef(type.KeyType ?? SgType.Error, pos),
-                    ToTypeRef(type.ElemType ?? SgType.Error, pos),
+                    ToTypeRef(type.KeyType ?? KnType.Error, pos),
+                    ToTypeRef(type.ElemType ?? KnType.Error, pos),
                 });
             case TypeKind.Nullable:
-                return new TypeRef(pos, "Nullable", new List<TypeRef> { ToTypeRef(type.Underlying ?? SgType.Error, pos) });
+                return new TypeRef(pos, "Nullable", new List<TypeRef> { ToTypeRef(type.Underlying ?? KnType.Error, pos) });
             case TypeKind.Tuple: {
-                var args = (type.Elements ?? new List<SgType>()).Select(e => ToTypeRef(e, pos)).ToList();
+                var args = (type.Elements ?? new List<KnType>()).Select(e => ToTypeRef(e, pos)).ToList();
                 var tuple = new TypeRef(pos, "Tuple", args);
                 tuple.ArgNames.AddRange(Enumerable.Repeat<string?>(null, args.Count));
                 return tuple;
@@ -1349,7 +1349,7 @@ public sealed class Checker {
             case TypeKind.Function:
                 // a function type is a type like any other: it can be a type argument
                 return TypeRef.Function(pos,
-                    (type.FunctionParams ?? Array.Empty<SgType>()).Select(p => ToTypeRef(p, pos)).ToList(),
+                    (type.FunctionParams ?? Array.Empty<KnType>()).Select(p => ToTypeRef(p, pos)).ToList(),
                     type.FunctionReturn is { Kind: not TypeKind.Void } r ? ToTypeRef(r, pos) : null);
             case TypeKind.Class: return new TypeRef(pos, type.ClassName ?? type.Display, new List<TypeRef>());
             case TypeKind.Trait: return new TypeRef(pos, type.TraitName ?? type.Display, new List<TypeRef>());
@@ -1357,11 +1357,11 @@ public sealed class Checker {
         }
     }
 
-    public static string InstanceName(string name, IEnumerable<SgType> argTypes) =>
+    public static string InstanceName(string name, IEnumerable<KnType> argTypes) =>
         $"{name}[{string.Join(", ", argTypes.Select(t => t.Display))}]";
 
     /// <summary>Binds each type parameter to its concrete type name for the lisp engine.</summary>
-    private static Dictionary<string, string> TypeParamValues(List<TypeParamDecl> typeParams, List<SgType> argTypes) {
+    private static Dictionary<string, string> TypeParamValues(List<TypeParamDecl> typeParams, List<KnType> argTypes) {
         var values = new Dictionary<string, string>();
         for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
             values[typeParams[i].Name] = argTypes[i].Display;
@@ -1375,7 +1375,7 @@ public sealed class Checker {
     /// argument) and the single <c>where (...)</c> form, which sees every type parameter bound to
     /// its concrete type name. All of them must hold.
     /// </summary>
-    private bool ConstraintsSatisfied(List<TypeParamDecl> typeParams, List<SgType> argTypes,
+    private bool ConstraintsSatisfied(List<TypeParamDecl> typeParams, List<KnType> argTypes,
         ComptimeExpr? where, string declaredName, SourcePos usePos) {
         // inline bounds first: they are the cheap, most common case
         for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
@@ -1411,7 +1411,7 @@ public sealed class Checker {
     }
 
     /// <summary>True when the type implements the trait (impls exist for classes only).</summary>
-    private bool SatisfiesTrait(SgType type, TraitInfo trait) =>
+    private bool SatisfiesTrait(KnType type, TraitInfo trait) =>
         ImplementsTrait(type, trait.Name);
 
     /// <summary>
@@ -1419,7 +1419,7 @@ public sealed class Checker {
     /// or the trait itself (a <c>Show</c> value is already known to implement <c>Show</c>, so
     /// <c>f[Show](s)</c> is fine).
     /// </summary>
-    private bool ImplementsTrait(SgType type, string traitName) {
+    private bool ImplementsTrait(KnType type, string traitName) {
         if (type.IsTrait) return type.TraitName == traitName;
         return ImplementsTrait(type.ClassName ?? "", traitName);
     }
@@ -1435,7 +1435,7 @@ public sealed class Checker {
     /// registered before its field types are resolved, so self-referential generics such as
     /// <c>class Node[T] { next Node[T] }</c> terminate.
     /// </summary>
-    private string? InstantiateClass(ClassDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
+    private string? InstantiateClass(ClassDecl generic, List<KnType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
         string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Classes.ContainsKey(instanceName)) return instanceName;
 
@@ -1496,14 +1496,14 @@ public sealed class Checker {
                     bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
                     var accessor = new FuncInfo(decl.Name, property.IsPublic, decl.File, decl.Pos, specializedAccessor) {
                         Owner = info,
-                        ReceiverType = SgType.Class(instanceName),
+                        ReceiverType = KnType.Class(instanceName),
                         IsInstance = true,
                         IsSynthetic = true,
                         SyntheticLabel = $"property '{property.Name}' {(getter ? "getter" : "setter")}",
                     };
                     accessor.ParamNames = specializedAccessor.Params.Select(p => p.Name).ToArray();
                     accessor.ParamTypes = specializedAccessor.Params.Select(_ => type).ToArray();
-                    accessor.ReturnType = getter ? type : SgType.Void;
+                    accessor.ReturnType = getter ? type : KnType.Void;
                     if (getter) pinfo.Getter = accessor; else pinfo.Setter = accessor;
                     info.Methods[decl.Name] = accessor;
                     info.MethodOrder.Add(accessor);
@@ -1539,10 +1539,10 @@ public sealed class Checker {
                     _expander?.ExpandFunctionBody(specialized, typeParamValues);
                     var minfo = new FuncInfo(method.Name, method.IsPublic, method.File, method.Pos, specialized);
                     minfo.Owner = info;
-                    minfo.ReceiverType = SgType.Class(instanceName);
+                    minfo.ReceiverType = KnType.Class(instanceName);
                     minfo.ParamNames = specialized.Params.Select(p => p.Name).ToArray();
                     minfo.ParamTypes = specialized.Params.Select(p => ResolveType(p.Type)).ToArray();
-                    minfo.ReturnType = specialized.ReturnType == null ? SgType.Void : ResolveType(specialized.ReturnType);
+                    minfo.ReturnType = specialized.ReturnType == null ? KnType.Void : ResolveType(specialized.ReturnType);
                     minfo.IsInstance = true;
                     // dedupes to the template method's symbol (same declaration position)
                     minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
@@ -1563,7 +1563,7 @@ public sealed class Checker {
     }
 
     /// <summary>Creates (or returns) the monomorphized instance of a generic function.</summary>
-    private FuncInfo? InstantiateFunction(FuncDecl generic, List<SgType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
+    private FuncInfo? InstantiateFunction(FuncDecl generic, List<KnType> argTypes, List<TypeRef> argRefs, SourcePos usePos) {
         string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Functions.TryGetValue(instanceName, out var existing)) return existing;
 
@@ -1595,7 +1595,7 @@ public sealed class Checker {
         _currentPackage = PackageOf(generic.File);
         try {
             info.ParamTypes = specialized.Params.Select(p => ResolveType(p.Type)).ToArray();
-            info.ReturnType = specialized.ReturnType == null ? SgType.Void : ResolveType(specialized.ReturnType);
+            info.ReturnType = specialized.ReturnType == null ? KnType.Void : ResolveType(specialized.ReturnType);
         } finally {
             _typeSubstitution = saved;
             _currentFile = savedFile;
@@ -1605,7 +1605,7 @@ public sealed class Checker {
         return info;
     }
 
-    private SgType Scalar(TypeRef type, SgType scalar) {
+    private KnType Scalar(TypeRef type, KnType scalar) {
         if (type.Args.Count > 0) Error(type.Pos, $"type '{type.Name}' does not take type arguments");
         return scalar;
     }
@@ -1635,7 +1635,7 @@ public sealed class Checker {
 
     /// <summary>Registers a declared name and returns its symbol.</summary>
     private Symbol DeclareSymbol(string name, SymbolKind kind, SourcePos declaration, SourcePos scope,
-        SgType type, bool isPublic = false, Symbol? owner = null, SourcePos declaredEnd = default) {
+        KnType type, bool isPublic = false, Symbol? owner = null, SourcePos declaredEnd = default) {
         // monomorphized copies are checked once per instantiation but declared only once
         if (declaration.Line > 0 && _declaredAt.TryGetValue((declaration.File, declaration.Offset), out var existing)) {
             return existing;
@@ -1683,14 +1683,14 @@ public sealed class Checker {
                     // generic classes are templates: no ClassInfo exists until an instance is requested
                     if (!_genericClassSymbols.ContainsKey(name)) {
                         _genericClassSymbols[name] = DeclareSymbol(cls.Name, SymbolKind.Class,
-                            cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Error, cls.IsPublic, null, cls.End);
+                            cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, KnType.Error, cls.IsPublic, null, cls.End);
                         DeclareTypeParameters(cls, cls.TypeParams, _genericClassSymbols[name]);
                     }
                     // the template has no ClassInfo, but its properties still belong in the outline
                     foreach (var property in cls.Properties) {
                         DeclareSymbol(property.Name, SymbolKind.Property,
                             property.NamePos.Line > 0 ? property.NamePos : property.Pos, property.Pos,
-                            SgType.Error, property.IsPublic, _genericClassSymbols[name], property.End);
+                            KnType.Error, property.IsPublic, _genericClassSymbols[name], property.End);
                     }
                     if (!_genericClasses.TryAdd(name, cls)) {
                         Error(cls.NamePos, $"class '{cls.Name}' is already declared at {_genericClasses[name].Pos}");
@@ -1706,13 +1706,13 @@ public sealed class Checker {
                     // they join the class the first declaration created (see the pass below)
                     Error(cls.NamePos, $"class '{cls.Name}' is already declared at {_result.Classes[name].Pos}");
                     DeclareSymbol(cls.Name, SymbolKind.Class,
-                        cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(name), cls.IsPublic, null, cls.End);
+                        cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, KnType.Class(name), cls.IsPublic, null, cls.End);
                     _classOf[cls] = _result.Classes[name];
                     continue;
                 }
                 var info = new ClassInfo(name, cls.IsPublic, cls.File, cls.Pos);
                 info.Symbol = DeclareSymbol(cls.Name, SymbolKind.Class,
-                    cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Class(name), cls.IsPublic, null, cls.End);
+                    cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, KnType.Class(name), cls.IsPublic, null, cls.End);
                 _result.Classes[name] = info;
                 _result.ClassOrder.Add(info);
                 _classOf[cls] = info;
@@ -1819,7 +1819,7 @@ public sealed class Checker {
     private void DeclareAccessor(ClassInfo info, PropertyInfo property, FuncDecl decl, bool isPublic) {
         bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
         var accessor = RegisterAccessor(info, decl, isPublic,
-            getter ? property.Type : SgType.Void,
+            getter ? property.Type : KnType.Void,
             decl.Params.Select(_ => property.Type).ToArray(),
             $"property '{property.Name}' {(getter ? "getter" : "setter")}");
         if (getter) property.Getter = accessor; else property.Setter = accessor;
@@ -1853,11 +1853,11 @@ public sealed class Checker {
     }
 
     /// <summary>Registers one hidden accessor: a method to the checker, invisible everywhere else.</summary>
-    private FuncInfo RegisterAccessor(ClassInfo info, FuncDecl decl, bool isPublic, SgType returnType,
-        SgType[] paramTypes, string label) {
+    private FuncInfo RegisterAccessor(ClassInfo info, FuncDecl decl, bool isPublic, KnType returnType,
+        KnType[] paramTypes, string label) {
         var accessor = new FuncInfo(decl.Name, isPublic, decl.File, decl.Pos, decl) {
             Owner = info,
-            ReceiverType = SgType.Class(info.Name),
+            ReceiverType = KnType.Class(info.Name),
             IsSynthetic = true,
             SyntheticLabel = label,
         };
@@ -1882,10 +1882,10 @@ public sealed class Checker {
 
         foreach (var decl in accessors) {
             bool getter = decl.Name.EndsWith(GetterSuffix, StringComparison.Ordinal);
-            var types = new List<SgType>(pinfo.IndexTypes);
+            var types = new List<KnType>(pinfo.IndexTypes);
             if (!getter) types.Add(pinfo.ElementType);            // the setter's last parameter is 'value'
             var accessor = RegisterAccessor(info, decl, indexer.IsPublic,
-                getter ? pinfo.ElementType : SgType.Void,
+                getter ? pinfo.ElementType : KnType.Void,
                 types.ToArray(),
                 $"the indexer {(getter ? "getter" : "setter")}");
             if (getter) pinfo.Getter = accessor; else pinfo.Setter = accessor;
@@ -1911,19 +1911,19 @@ public sealed class Checker {
             IsExtern = true,
             ExternName = ext.CName,
         };
-        var paramTypes = new List<SgType>();
+        var paramTypes = new List<KnType>();
         for (int i = 0; i < ext.Params.Count; i++) {
             var type = ResolveType(ext.Params[i].Type);
             if (type.Kind != TypeKind.Error && !ExternTypeOk(type)) {
                 Error(ext.Params[i].Pos, $"'{ext.Params[i].Name}' is {type.Display}: an extern function takes int64, float64, bool or string");
-                type = SgType.Error;
+                type = KnType.Error;
             }
             paramTypes.Add(type);
         }
-        var returnType = ext.ReturnType == null ? SgType.Void : ResolveType(ext.ReturnType);
+        var returnType = ext.ReturnType == null ? KnType.Void : ResolveType(ext.ReturnType);
         if (returnType.Kind != TypeKind.Error && returnType.Kind != TypeKind.Void && !ExternTypeOk(returnType)) {
             Error(ext.Pos, $"an extern function returns int64, float64, bool, string or nothing, not {returnType.Display}");
-            returnType = SgType.Error;
+            returnType = KnType.Error;
         }
         info.ParamNames = ext.Params.Select(p => p.Name).ToArray();
         info.ParamTypes = paramTypes.ToArray();
@@ -1934,7 +1934,7 @@ public sealed class Checker {
     }
 
     /// <summary>The types that have a C counterpart in an extern declaration.</summary>
-    private static bool ExternTypeOk(SgType type) =>
+    private static bool ExternTypeOk(KnType type) =>
         type.Kind is TypeKind.Int or TypeKind.Int32 or TypeKind.Float or TypeKind.Bool or TypeKind.String;
 
     private void CollectFunctions() {
@@ -1960,7 +1960,7 @@ public sealed class Checker {
                     string genericName = Qualified(fn.Name, fn.File);
                     if (!_genericFunctionSymbols.ContainsKey(genericName)) {
                         _genericFunctionSymbols[genericName] = DeclareSymbol(fn.Name, SymbolKind.Function,
-                            fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, SgType.Error, fn.IsPublic, null, fn.End);
+                            fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, KnType.Error, fn.IsPublic, null, fn.End);
                     }
                     DeclareTypeParameters(fn, fn.TypeParams, _genericFunctionSymbols[genericName]);
                     if (!_genericFunctions.TryAdd(genericName, fn)) {
@@ -2005,7 +2005,7 @@ public sealed class Checker {
                     continue;
                 }
 
-                var paramTypes = new List<SgType>();
+                var paramTypes = new List<KnType>();
                 info.ParamNames = fn.Params.Select(p => p.Name).ToArray();
                 var seen = new HashSet<string>();
                 foreach (var p in fn.Params) {
@@ -2013,7 +2013,7 @@ public sealed class Checker {
                     paramTypes.Add(ResolveType(p.Type));
                 }
                 info.ParamTypes = paramTypes.ToArray();
-                info.ReturnType = fn.ReturnType == null ? SgType.Void : ResolveType(fn.ReturnType);
+                info.ReturnType = fn.ReturnType == null ? KnType.Void : ResolveType(fn.ReturnType);
 
                 if (fn.Receiver == null) {
                     string functionName = Qualified(fn.Name, fn.File);
@@ -2058,7 +2058,7 @@ public sealed class Checker {
                     Error(fn.Receiver.Pos, $"receiver '{fn.Receiver.Name}' collides with a parameter name");
                 }
                 info.Owner = owner;
-                info.ReceiverType = SgType.Class(owner.Name);
+                info.ReceiverType = KnType.Class(owner.Name);
                 // the receiver type is a use of the class name: definition, references and rename
                 // must find it too
                 UseSymbol(fn.Receiver.Type.Name, fn.Receiver.Type.Pos, owner.Symbol);
@@ -2098,7 +2098,7 @@ public sealed class Checker {
                 }
                 var info = new VarInfo(globalName, vd.IsPublic, vd.IsConst, vd.File, vd.Pos, vd.Type, vd.Init);
                 info.Symbol = DeclareSymbol(vd.Name, vd.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
-                    vd.NamePos.Line > 0 ? vd.NamePos : vd.Pos, vd.Pos, SgType.Error, vd.IsPublic, null, vd.Init?.End ?? vd.Type?.End ?? vd.NamePos);
+                    vd.NamePos.Line > 0 ? vd.NamePos : vd.Pos, vd.Pos, KnType.Error, vd.IsPublic, null, vd.Init?.End ?? vd.Type?.End ?? vd.NamePos);
                 if (duplicate) {
                     // checked like any other global, just not reachable under that name
                     _shadowGlobals.Add(info);
@@ -2126,7 +2126,7 @@ public sealed class Checker {
         _currentFunction = null;
         _scope = new Scope(null);
 
-        SgType? declared = null;
+        KnType? declared = null;
         if (info.DeclaredType != null) declared = ResolveType(info.DeclaredType);
 
         if (info.Init != null) {
@@ -2143,7 +2143,7 @@ public sealed class Checker {
             info.Type = declared;
         } else {
             Error(info.Pos, $"'{info.Name}' needs a type or an initial value");
-            info.Type = SgType.Error;
+            info.Type = KnType.Error;
         }
         info.Checked = true;
         if (info.Symbol != null) info.Symbol.Type = info.Type;
@@ -2189,9 +2189,9 @@ public sealed class Checker {
                 if (!fn.IsSynthetic && receiver.Name != "this") {
                     receiverSymbol = DeclareSymbol(receiver.Name, SymbolKind.Parameter,
                         receiver.NamePos.Line > 0 ? receiver.NamePos : receiver.Pos, receiver.Pos,
-                        fn.ReceiverType ?? SgType.Error, false, _currentCallableSymbol, receiver.Type.End);
+                        fn.ReceiverType ?? KnType.Error, false, _currentCallableSymbol, receiver.Type.End);
                 }
-                var receiverType = fn.ReceiverType ?? SgType.Error;
+                var receiverType = fn.ReceiverType ?? KnType.Error;
                 _scope.Define(receiver.Name, receiverType, isConst: false, receiverSymbol);
                 // 'this' always names the receiver inside a method, whatever it was called
                 if (receiver.Name != "this") _scope.Define("this", receiverType, isConst: false, receiverSymbol);
@@ -2251,7 +2251,7 @@ public sealed class Checker {
             }
 
             case LocalVarDecl v: {
-                SgType? declared = null;
+                KnType? declared = null;
                 if (v.Type != null) declared = ResolveType(v.Type);
                 if (v.Init != null) {
                     var initType = CheckExpr(v.Init);
@@ -2265,7 +2265,7 @@ public sealed class Checker {
                 } else if (declared == null) {
                     Error(v.Pos, $"'{v.Name}' needs a type or an initial value");
                 }
-                var type = declared ?? SgType.Error;
+                var type = declared ?? KnType.Error;
                 var localSymbol = DeclareSymbol(v.Name, v.IsConst ? SymbolKind.Constant : SymbolKind.Variable,
                     v.NamePos.Line > 0 ? v.NamePos : v.Pos, v.Pos, type, false, _currentCallableSymbol, v.Init?.End ?? v.Type?.End ?? v.NamePos);
                 if (!_scope.Define(v.Name, type, v.IsConst, localSymbol)) {
@@ -2310,7 +2310,7 @@ public sealed class Checker {
 
             case IfStmt i: {
                 CheckExpr(i.Cond);
-                Pin(i.Cond, SgType.Bool, i.Cond.Pos, "the condition of an if statement");
+                Pin(i.Cond, KnType.Bool, i.Cond.Pos, "the condition of an if statement");
                 // 'if s is Dog { ... s.bark() ... }': the then branch sees s as a Dog, so the test
                 // is useful for something. The same for the else branch of 'if !(s is Dog)'.
                 CheckNarrowed(i.Then, NarrowedBy(i.Cond, negated: false));
@@ -2324,7 +2324,7 @@ public sealed class Checker {
                 if (f.Init != null) CheckStmt(f.Init);
                 if (f.Cond != null) {
                     CheckExpr(f.Cond);
-                    Pin(f.Cond, SgType.Bool, f.Cond.Pos, "the condition of a for statement");
+                    Pin(f.Cond, KnType.Bool, f.Cond.Pos, "the condition of a for statement");
                 }
                 if (f.Post != null) CheckStmt(f.Post);
                 _loopDepth++;
@@ -2336,10 +2336,10 @@ public sealed class Checker {
 
             case ForRangeStmt r: {
                 var subjectType = CheckExpr(r.Subject);
-                SgType keyType = SgType.Error;
-                SgType valueType = SgType.Error;
+                KnType keyType = KnType.Error;
+                KnType valueType = KnType.Error;
                 if (subjectType.Kind == TypeKind.List) {
-                    keyType = SgType.Int;
+                    keyType = KnType.Int;
                     valueType = subjectType.ElemType!;
                 } else if (subjectType.Kind == TypeKind.Map) {
                     keyType = subjectType.KeyType!;
@@ -2353,14 +2353,14 @@ public sealed class Checker {
                     }
                     // the loop variable has the type of the count, as it does in Go: an int32
                     // count counts in int32
-                    keyType = subjectType.Kind == TypeKind.Int32 ? SgType.Int32 : SgType.Int;
+                    keyType = subjectType.Kind == TypeKind.Int32 ? KnType.Int32 : KnType.Int;
                     valueType = keyType;
                 } else if (subjectType.Kind == TypeKind.String) {
                     // range over a string walks its UTF-8 code points: the index is the byte offset
                     // (as Go's does) and the value is that code point as a one-character string -
                     // Knot has no rune type, so the character IS a string
-                    keyType = SgType.Int;
-                    valueType = SgType.String;
+                    keyType = KnType.Int;
+                    valueType = KnType.String;
                 } else if (subjectType.Kind != TypeKind.Error && TryIterator(subjectType, out var element)) {
                     // An iterator yields one value, so the single-name form binds that value
                     // (also with a '_' in front of it). Two names only make sense when the element
@@ -2466,7 +2466,7 @@ public sealed class Checker {
 
             case MultiAssignStmt m: {
                 var valueType = CheckExpr(m.Value);
-                _result.Types[m] = SgType.Void;
+                _result.Types[m] = KnType.Void;
                 if (valueType.Kind == TypeKind.Error) break;
                 if (!valueType.IsTuple) {
                     Error(m.Pos, $"{valueType.Display} is not a tuple: 'a, b := ...' needs a Tuple[T1, T2] on the right side");
@@ -2535,7 +2535,7 @@ public sealed class Checker {
         if (a.Op == "=") {
             Pin(a.Value, targetType, a.Value.Pos, "this assignment");
         } else if (targetType.Kind == TypeKind.String) {
-            Pin(a.Value, SgType.String, a.Value.Pos, "this assignment");
+            Pin(a.Value, KnType.String, a.Value.Pos, "this assignment");
         } else if (targetType.IsNumeric) {
             if (!UnifyNumeric(targetType, valueType, out _, out _, out var pr)) {
                 Error(a.Pos, $"invalid operation: {targetType.Display} {a.Op} {valueType.Display}");
@@ -2548,7 +2548,7 @@ public sealed class Checker {
         _result.Types[a] = targetType;
     }
 
-    private SgType CheckAssignTarget(Expr target) {
+    private KnType CheckAssignTarget(Expr target) {
         switch (target) {
             case IdentExpr id: {
                 var local = _scope.Lookup(id.Name);
@@ -2564,7 +2564,7 @@ public sealed class Checker {
                     return g.Type;
                 }
                 Error(id.Pos, $"undefined: {id.Name}");
-                return SgType.Error;
+                return KnType.Error;
             }
             case SelectorExpr sel: {
                 // a write needs a setter, which a read (CheckExpr) would reject on a write-only
@@ -2572,34 +2572,34 @@ public sealed class Checker {
                 if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null &&
                     ImportBinding(qualifier.Name) != null) {
                     Error(sel.Pos, "cannot assign to a name of an imported package");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var receiverType = CheckExpr(sel.Target);
-                if (receiverType.Kind == TypeKind.Error) return SgType.Error;
+                if (receiverType.Kind == TypeKind.Error) return KnType.Error;
                 if (sel.IsNullSafe || IsNullable(sel.Target)) {
                     Error(sel.Pos, "cannot assign through '?.': the target may be nil, so the left side of an assignment must be a plain property access");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 if (receiverType.IsNullableType) {
                     Error(sel.Pos, $"'Nullable[{receiverType.Underlying!.Display}]' members cannot be assigned: use '??' first");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 if (!receiverType.IsClass) {
                     Error(sel.Pos, $"type {receiverType.Display} has no property '{sel.Name}'");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var owner = _result.Classes[receiverType.ClassName!];
                 if (!owner.PropertyByName.TryGetValue(sel.Name, out var property)) {
                     Error(sel.Pos, owner.HasMethod(sel.Name)
                         ? $"method '{sel.Name}' of class '{owner.Name}' must be called: '{sel.Name}(...)'"
                         : $"class '{owner.Name}' has no property '{sel.Name}'");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
                 CheckPropertyVisible(owner, property, sel.Pos);
                 if (!property.HasSetter) {
                     Error(sel.Pos, $"cannot assign to read-only property '{sel.Name}' of class '{owner.Name}' (it has no 'set')");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 return Set(sel, property.Type);
             }
@@ -2611,10 +2611,10 @@ public sealed class Checker {
             case SliceExpr slice:
                 CheckSlice(slice);
                 Error(target.Pos, "cannot assign to a substring: a string is immutable, so build a new one instead");
-                return SgType.Error;
+                return KnType.Error;
             default:
                 Error(target.Pos, "cannot assign to this expression");
-                return SgType.Error;
+                return KnType.Error;
         }
     }
 
@@ -2630,7 +2630,7 @@ public sealed class Checker {
 
     // ------------------------------------------------------------ expressions
 
-    private SgType Set(Expr e, SgType t) {
+    private KnType Set(Expr e, KnType t) {
         _result.Types[e] = t;
         return t;
     }
@@ -2642,20 +2642,20 @@ public sealed class Checker {
 
 
 
-    private SgType CheckExpr(Expr e) {
+    private KnType CheckExpr(Expr e) {
         var t = CheckExprCore(e);
         _result.Types[e] = t;
         return t;
     }
 
-    private SgType CheckExprCore(Expr e) {
+    private KnType CheckExprCore(Expr e) {
         switch (e) {
-            case IntLit: return SgType.UntypedInt;
-            case FloatLit: return SgType.UntypedFloat;
-            case StringLit: return SgType.String;
-            case RuneLit: return SgType.Int32;   // a rune literal is an int32 code point
-            case BoolLit: return SgType.Bool;
-            case NilLit: return SgType.Nil;
+            case IntLit: return KnType.UntypedInt;
+            case FloatLit: return KnType.UntypedFloat;
+            case StringLit: return KnType.String;
+            case RuneLit: return KnType.Int32;   // a rune literal is an int32 code point
+            case BoolLit: return KnType.Bool;
+            case NilLit: return KnType.Nil;
             case IdentExpr id: return CheckIdent(id);
             case UnaryExpr u: return CheckUnary(u);
             case BinaryExpr b: return CheckBinary(b);
@@ -2669,17 +2669,17 @@ public sealed class Checker {
             case ListLitExpr lit: return CheckListLiteral(lit);
             case MapLitExpr lit: return CheckMapLiteral(lit);
             case TupleLitExpr lit: return CheckTupleLiteral(lit);
-            case ErrorExpr: return SgType.Error;   // error recovery placeholder
+            case ErrorExpr: return KnType.Error;   // error recovery placeholder
             case ComptimeExpr ce:
                 Error(ce.Pos, "internal error: a comptime expression survived expansion");
-                return SgType.Error;
+                return KnType.Error;
             default:
                 Error(e.Pos, "internal error: unhandled expression kind");
-                return SgType.Error;
+                return KnType.Error;
         }
     }
 
-    private SgType CheckIdent(IdentExpr id) {
+    private KnType CheckIdent(IdentExpr id) {
         var local = _scope.Lookup(id.Name);
         if (local != null) {
             UseSymbol(id.Name, id.Pos, local.Symbol);
@@ -2695,63 +2695,63 @@ public sealed class Checker {
         UseSymbol(id.Name, id.Pos, null);
         // a function name in a value position: its type is its signature
         if (_result.Functions.TryGetValue(localName, out var asValue)) {
-            return SgType.FunctionOf(asValue.ParamTypes.ToList(), asValue.ReturnType);
+            return KnType.FunctionOf(asValue.ParamTypes.ToList(), asValue.ReturnType);
         }
         // a generic function is instantiated per call, so it has no single type to hand out
         if (_genericFunctions.ContainsKey(localName)) {
             Error(id.Pos, $"generic function '{id.Name}' has no single type in Knot v1: it is instantiated when it is called");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (_result.Classes.ContainsKey(localName)) {
             Error(id.Pos, $"class '{id.Name}' is not a value; construct one with '{id.Name}.new(...)' or a literal '{id.Name}{{...}}'");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (IsTypeName(id.Name)) {
             Error(id.Pos, $"type '{id.Name}' is not a value");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (id.Name == "this") {
             if (_currentFunction is { IsStatic: true })
                 Error(id.Pos, $"'this' is not available in the static function '{_currentFunction.DisplayName}': a static function has no receiver");
             else
                 Error(id.Pos, "'this' is only available inside a method or a property accessor");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (id.Name == "value") {
             Error(id.Pos, "'value' is only available inside a 'set' accessor");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (id.Name is "List" or "Map") {
             string example = id.Name == "List" ? "List[int64]{}" : "Map[string, int64]{}";
             Error(id.Pos, $"'{id.Name}' is a type, not a value; build one with a literal like {example}");
-            return SgType.Error;
+            return KnType.Error;
         }
         Error(id.Pos, $"undefined: {id.Name}");
-        return SgType.Error;
+        return KnType.Error;
     }
 
-    private SgType CheckUnary(UnaryExpr u) {
+    private KnType CheckUnary(UnaryExpr u) {
         var t = CheckExpr(u.Operand);
-        if (t.Kind == TypeKind.Error) return SgType.Error;
+        if (t.Kind == TypeKind.Error) return KnType.Error;
         if (u.Op == "!") {
-            Pin(u.Operand, SgType.Bool, u.Operand.Pos, "the operand of '!'");
-            return SgType.Bool;
+            Pin(u.Operand, KnType.Bool, u.Operand.Pos, "the operand of '!'");
+            return KnType.Bool;
         }
         // lifted negation: -Nullable[int64] is Nullable[int64]
         if (t.IsNullableType) {
             if (t.Underlying!.IsNumeric) return Set(u, t);
             Error(u.Pos, $"invalid operation: -{t.Display}");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (t.IsNumeric) return t;
         Error(u.Pos, $"invalid operation: -{t.Display}");
-        return SgType.Error;
+        return KnType.Error;
     }
 
-    private SgType CheckBinary(BinaryExpr b) {
+    private KnType CheckBinary(BinaryExpr b) {
         var lt = CheckExpr(b.Left);
         var rt = CheckExpr(b.Right);
-        if (lt.Kind == TypeKind.Error || rt.Kind == TypeKind.Error) return SgType.Error;
+        if (lt.Kind == TypeKind.Error || rt.Kind == TypeKind.Error) return KnType.Error;
 
         // 'a ?? b': the left side may be nil, the result is the non-nil type
         if (b.Op == "??") {
@@ -2764,18 +2764,18 @@ public sealed class Checker {
                 return Set(b, lt);
             }
             Error(b.Pos, $"the left operand of '??' must be a value that can be nil (a class, List, Map or Nullable[T]), got {lt.Display}");
-            return SgType.Error;
+            return KnType.Error;
         }
 
         // lifted equality: Nullable[T] against nil, against T, or against another Nullable[T]
         if (b.Op is "==" or "!=" && (lt.IsNullableType || rt.IsNullableType)) {
-            if (lt.Kind == TypeKind.Nil || rt.Kind == TypeKind.Nil) return Set(b, SgType.Bool);
+            if (lt.Kind == TypeKind.Nil || rt.Kind == TypeKind.Nil) return Set(b, KnType.Bool);
             if (lt.IsNullableType && rt.IsNullableType) {
                 if (!lt.Underlying!.SameAs(rt.Underlying!)) {
                     Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
-                return Set(b, SgType.Bool);
+                return Set(b, KnType.Bool);
             }
             // one side is Nullable[T], the other a plain value (possibly an untyped constant)
             var underlying = lt.IsNullableType ? lt.Underlying! : rt.Underlying!;
@@ -2783,7 +2783,7 @@ public sealed class Checker {
             string context = (lt.IsNullableType ? "the right" : "the left") + $" operand of '{b.Op}'";
             int before = _diags.ErrorCount;
             Pin(other, underlying, other.Pos, context);
-            return _diags.ErrorCount > before ? SgType.Error : Set(b, SgType.Bool);
+            return _diags.ErrorCount > before ? KnType.Error : Set(b, KnType.Bool);
         }
 
         // C# style lifted operators: a Nullable[T] operand is unwrapped for the operation and the
@@ -2795,18 +2795,18 @@ public sealed class Checker {
         switch (b.Op) {
             case "&&":
             case "||":
-                Pin(b.Left, SgType.Bool, b.Left.Pos, $"the left operand of '{b.Op}'");
-                Pin(b.Right, SgType.Bool, b.Right.Pos, $"the right operand of '{b.Op}'");
-                return SgType.Bool;
+                Pin(b.Left, KnType.Bool, b.Left.Pos, $"the left operand of '{b.Op}'");
+                Pin(b.Right, KnType.Bool, b.Right.Pos, $"the right operand of '{b.Op}'");
+                return KnType.Bool;
 
             case "+":
                 if (ltOp.Kind == TypeKind.String || rtOp.Kind == TypeKind.String) {
                     if (ltOp.Kind != TypeKind.String || rtOp.Kind != TypeKind.String) {
                         Error(b.Pos, $"invalid operation: {lt.Display} + {rt.Display}");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
                     // Nullable[string] + string stays Nullable[string]
-                    return Set(b, lifted ? SgType.NullableOf(SgType.String) : SgType.String);
+                    return Set(b, lifted ? KnType.NullableOf(KnType.String) : KnType.String);
                 }
                 goto case "-";
 
@@ -2816,16 +2816,16 @@ public sealed class Checker {
             case "%": {
                 if (!UnifyNumeric(ltOp, rtOp, out var result, out var pl, out var pr)) {
                     Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 if (b.Op == "%" && result.Kind is TypeKind.Float or TypeKind.UntypedFloat) {
                     Error(b.Pos, "operator % requires int64 operands");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 if (!lt.IsNullableType) Pin(b.Left, pl, b.Left.Pos, $"the left operand of '{b.Op}'");
                 if (!rt.IsNullableType) Pin(b.Right, pr, b.Right.Pos, $"the right operand of '{b.Op}'");
                 // a lifted operation yields Nullable[T] again: nil in, nil out
-                return Set(b, lifted ? SgType.NullableOf(result) : result);
+                return Set(b, lifted ? KnType.NullableOf(result) : result);
             }
 
             case "<":
@@ -2835,45 +2835,45 @@ public sealed class Checker {
                 if (ltOp.Kind == TypeKind.String || rtOp.Kind == TypeKind.String) {
                     if (ltOp.Kind != TypeKind.String || rtOp.Kind != TypeKind.String) {
                         Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
-                    return Set(b, SgType.Bool);
+                    return Set(b, KnType.Bool);
                 }
                 if (!UnifyNumeric(ltOp, rtOp, out _, out var pl2, out var pr2)) {
                     Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 if (!lt.IsNullableType) Pin(b.Left, pl2, b.Left.Pos, $"the left operand of '{b.Op}'");
                 if (!rt.IsNullableType) Pin(b.Right, pr2, b.Right.Pos, $"the right operand of '{b.Op}'");
                 // C# lifted relational operators return a plain bool, false when a side has no value
-                return Set(b, SgType.Bool);
+                return Set(b, KnType.Bool);
             }
 
             case "==":
             case "!=": {
                 if (!UnifyEquality(lt, rt, out var pl3, out var pr3)) {
                     Error(b.Pos, $"invalid operation: {lt.Display} {b.Op} {rt.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 Pin(b.Left, pl3, b.Left.Pos, $"the left operand of '{b.Op}'");
                 Pin(b.Right, pr3, b.Right.Pos, $"the right operand of '{b.Op}'");
-                return SgType.Bool;
+                return KnType.Bool;
             }
         }
         Error(b.Pos, $"internal error: unknown operator '{b.Op}'");
-        return SgType.Error;
+        return KnType.Error;
     }
 
-    private static bool UnifyNumeric(SgType a, SgType b, out SgType result, out SgType pa, out SgType pb) {
-        result = SgType.Error;
-        pa = SgType.Error;
-        pb = SgType.Error;
+    private static bool UnifyNumeric(KnType a, KnType b, out KnType result, out KnType pa, out KnType pb) {
+        result = KnType.Error;
+        pa = KnType.Error;
+        pb = KnType.Error;
         if (!a.IsNumeric || !b.IsNumeric) return false;
 
         if (a.IsUntyped && b.IsUntyped) {
             result = pa = pb = (a.Kind == TypeKind.UntypedFloat || b.Kind == TypeKind.UntypedFloat)
-                ? SgType.UntypedFloat
-                : SgType.UntypedInt;
+                ? KnType.UntypedFloat
+                : KnType.UntypedInt;
             return true;
         }
         if (a.IsUntyped != b.IsUntyped) {
@@ -2885,7 +2885,7 @@ public sealed class Checker {
                 return true;
             }
             if (concrete.Kind == TypeKind.Float) {
-                result = pa = pb = SgType.Float;
+                result = pa = pb = KnType.Float;
                 return true;
             }
             return false;
@@ -2897,18 +2897,18 @@ public sealed class Checker {
         return false;
     }
 
-    private bool UnifyEquality(SgType a, SgType b, out SgType pa, out SgType pb) {
-        pa = SgType.Error;
-        pb = SgType.Error;
+    private bool UnifyEquality(KnType a, KnType b, out KnType pa, out KnType pb) {
+        pa = KnType.Error;
+        pb = KnType.Error;
         if (a.IsNumeric && b.IsNumeric) {
             return UnifyNumeric(a, b, out _, out pa, out pb);
         }
         if (a.Kind == TypeKind.String && b.Kind == TypeKind.String) {
-            pa = pb = SgType.String;
+            pa = pb = KnType.String;
             return true;
         }
         if (a.Kind == TypeKind.Bool && b.Kind == TypeKind.Bool) {
-            pa = pb = SgType.Bool;
+            pa = pb = KnType.Bool;
             return true;
         }
         // tuples are values: compared element by element, so the same tuple type is required
@@ -2918,17 +2918,17 @@ public sealed class Checker {
             return true;
         }
         if (a.Kind == TypeKind.Nil && b.Kind == TypeKind.Nil) {
-            pa = pb = SgType.Nil;
+            pa = pb = KnType.Nil;
             return true;
         }
         if (a.Kind == TypeKind.Nil && b.IsReference) {
-            pa = SgType.Nil;
+            pa = KnType.Nil;
             pb = b;
             return true;
         }
         if (b.Kind == TypeKind.Nil && a.IsReference) {
             pa = a;
-            pb = SgType.Nil;
+            pb = KnType.Nil;
             return true;
         }
         // classes, lists and maps are compared by reference identity (same type required)
@@ -2952,10 +2952,10 @@ public sealed class Checker {
         return false;
     }
 
-    private SgType CheckCall(CallExpr c) {
+    private KnType CheckCall(CallExpr c) {
         if (!NormalizeExplicitTypeArgs(c)) {
             foreach (var a in c.Args) CheckExpr(a);
-            return SgType.Error;
+            return KnType.Error;
         }
         // a function value: 'f(1)' where f is a variable of type func(int64) int64. The callee is
         // checked as an expression first only when it is not a name that resolves to a function.
@@ -2975,7 +2975,7 @@ public sealed class Checker {
         // 'pick(0)(9)': the callee is an expression that has to produce a function value
         if (CheckCallexprValue(c) is { } fromCallExpr) return fromCallExpr;
         Error(c.Pos, "this expression is not callable: it is not a function value");
-        return SgType.Error;
+        return KnType.Error;
     }
 
     /// <summary>
@@ -3069,60 +3069,60 @@ public sealed class Checker {
     }
 
     /// <summary>Calls a value whose type is a function type; null when the callee is not one.</summary>
-    private SgType? CheckCallexprValue(CallExpr c) {
+    private KnType? CheckCallexprValue(CallExpr c) {
         var calleeType = CheckExpr(c.Callee);
         if (calleeType.Kind == TypeKind.Error) {
             foreach (var a in c.Args) CheckExpr(a);
-            return SgType.Error;
+            return KnType.Error;
         }
         if (!calleeType.IsFunction) return null;
         var paramTypes = calleeType.FunctionParams!.ToArray();
         CheckArguments(c, "a function value", paramTypes);
-        return calleeType.FunctionReturn ?? SgType.Void;
+        return calleeType.FunctionReturn ?? KnType.Void;
     }
 
-    private SgType CheckIdentCall(CallExpr c, IdentExpr id) {
+    private KnType CheckIdentCall(CallExpr c, IdentExpr id) {
         string name = id.Name;
 
         // builtin conversions
         if (IsTypeName(name)) {
             if (c.Args.Count != 1) {
                 Error(c.Pos, $"conversion to {name} takes exactly one argument");
-                return SgType.Error;
+                return KnType.Error;
             }
             var argType = CheckExpr(c.Args[0]);
-            if (argType.Kind == TypeKind.Error) return SgType.Error;
+            if (argType.Kind == TypeKind.Error) return KnType.Error;
             switch (name) {
                 case "int64":
                     if (!argType.IsNumeric) {
                         Error(c.Pos, $"cannot convert {argType.Display} to int64");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
-                    return SgType.Int;
+                    return KnType.Int;
                 case "int32":
                     if (!argType.IsNumeric) {
                         Error(c.Pos, $"cannot convert {argType.Display} to int32");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
-                    return SgType.Int32;
+                    return KnType.Int32;
                 case "float64":
                     if (!argType.IsNumeric) {
                         Error(c.Pos, $"cannot convert {argType.Display} to float64");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
-                    return SgType.Float;
+                    return KnType.Float;
                 case "string":
                     if (argType.Kind != TypeKind.String) {
                         Error(c.Pos, $"cannot convert {argType.Display} to string (use str(x) to format a value)");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
-                    return SgType.String;
+                    return KnType.String;
                 case "bool":
                     if (argType.Kind != TypeKind.Bool) {
                         Error(c.Pos, $"cannot convert {argType.Display} to bool");
-                        return SgType.Error;
+                        return KnType.Error;
                     }
-                    return SgType.Bool;
+                    return KnType.Bool;
             }
         }
 
@@ -3132,35 +3132,35 @@ public sealed class Checker {
             case "println": {
                 if (c.Args.Count == 0) {
                     Error(c.Pos, $"'{name}' needs at least one argument");
-                    return SgType.Void;
+                    return KnType.Void;
                 }
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Void;
+                return KnType.Void;
             }
             case "len": {
                 if (c.Args.Count != 1) {
                     Error(c.Pos, "'len' takes exactly one argument");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var t = CheckExpr(c.Args[0]);
-                if (t.Kind == TypeKind.Error) return SgType.Error;
-                if (t.Kind is TypeKind.String or TypeKind.List or TypeKind.Map) return SgType.Int;
+                if (t.Kind == TypeKind.Error) return KnType.Error;
+                if (t.Kind is TypeKind.String or TypeKind.List or TypeKind.Map) return KnType.Int;
                 Error(c.Pos, $"'len' expects a string, List[T] or Map[K, V], got {t.Display}");
-                return SgType.Error;
+                return KnType.Error;
             }
 
             case "append": {
                 if (c.Args.Count != 2) {
                     Error(c.Pos, "'append' takes exactly two arguments: append(list, value)");
                     foreach (var a in c.Args) CheckExpr(a);
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var t = CheckExpr(c.Args[0]);
                 CheckExpr(c.Args[1]);
-                if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (t.Kind == TypeKind.Error) return KnType.Error;
                 if (t.Kind != TypeKind.List) {
                     Error(c.Pos, $"'append' expects a List[T] as its first argument, got {t.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 Pin(c.Args[1], t.ElemType!, c.Args[1].Pos, $"an element of {t.Display}");
                 return t;
@@ -3171,50 +3171,50 @@ public sealed class Checker {
                 if (c.Args.Count != 2) {
                     Error(c.Pos, $"'{name}' takes exactly two arguments: {name}(map, key)");
                     foreach (var a in c.Args) CheckExpr(a);
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var t = CheckExpr(c.Args[0]);
                 CheckExpr(c.Args[1]);
-                if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (t.Kind == TypeKind.Error) return KnType.Error;
                 if (t.Kind != TypeKind.Map) {
                     Error(c.Pos, $"'{name}' expects a Map[K, V] as its first argument, got {t.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 Pin(c.Args[1], t.KeyType!, c.Args[1].Pos, $"a key of {t.Display}");
-                return name == "has" ? SgType.Bool : SgType.Void;
+                return name == "has" ? KnType.Bool : KnType.Void;
             }
 
             case "keys":
             case "values": {
                 if (c.Args.Count != 1) {
                     Error(c.Pos, $"'{name}' takes exactly one argument: {name}(map)");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var t = CheckExpr(c.Args[0]);
-                if (t.Kind == TypeKind.Error) return SgType.Error;
+                if (t.Kind == TypeKind.Error) return KnType.Error;
                 if (t.Kind != TypeKind.Map) {
                     Error(c.Pos, $"'{name}' expects a Map[K, V], got {t.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
-                return SgType.ListOf(name == "keys" ? t.KeyType! : t.ElemType!);
+                return KnType.ListOf(name == "keys" ? t.KeyType! : t.ElemType!);
             }
             case "str": {
                 if (c.Args.Count != 1) {
                     Error(c.Pos, "'str' takes exactly one argument");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 CheckExpr(c.Args[0]);
-                return SgType.String;
+                return KnType.String;
             }
 
             case "panic": {
                 if (c.Args.Count != 1) {
                     Error(c.Pos, "'panic' takes exactly one argument (the value to report)");
                     foreach (var a in c.Args) CheckExpr(a);
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 CheckExpr(c.Args[0]);
-                return SgType.Void;
+                return KnType.Void;
             }
 
             case "parseFloat": {
@@ -3224,14 +3224,14 @@ public sealed class Checker {
                 if (c.Args.Count != 1) {
                     Error(c.Pos, "'parseFloat' takes exactly one argument: parseFloat(\"1.5\")");
                     foreach (var a in c.Args) CheckExpr(a);
-                    return SgType.Error;
+                    return KnType.Error;
                 }
                 var argument = CheckExpr(c.Args[0]);
                 if (argument.Kind != TypeKind.Error && argument.Kind != TypeKind.String) {
                     Error(c.Args[0].Pos, $"'parseFloat' expects a string, got {argument.Display}");
-                    return SgType.Error;
+                    return KnType.Error;
                 }
-                return SgType.Float;
+                return KnType.Float;
             }
         }
 
@@ -3252,17 +3252,17 @@ public sealed class Checker {
                 string example = name + "[" + string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
                 Error(c.Pos, $"'{name}' is generic: the type arguments must be written explicitly, e.g. {example}(...)");
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             if (c.TypeArgs.Count != generic.TypeParams.Count) {
                 Error(c.Pos, $"'{name}' needs {generic.TypeParams.Count} type argument(s), got {c.TypeArgs.Count}");
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             var argTypes = c.TypeArgs.Select(ResolveType).ToList();
             if (argTypes.Any(t => t.Kind == TypeKind.Error)) {
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             if (!Visible(generic.IsPublic, generic.File)) {
                 Error(id.Pos, $"function '{name}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
@@ -3270,7 +3270,7 @@ public sealed class Checker {
             var instance = InstantiateFunction(generic, argTypes, c.TypeArgs, c.Pos);
             if (instance == null) {
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             CheckArguments(c, InstanceName(LocalRef(name), argTypes), instance.ParamTypes);
             _result.PackageRefs[c] = instance.Name;      // the instance this call is, for the interpreter
@@ -3297,17 +3297,17 @@ public sealed class Checker {
 
         if (_result.Globals.TryGetValue(localName, out var g)) {
             Error(id.Pos, $"'{name}' is a {(g.IsConst ? "constant" : "variable")}, not a function");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (_result.Classes.ContainsKey(localName)) {
             Error(id.Pos, $"class '{name}' cannot be called; construct one with '{name}.new(...)' or a literal '{name}{{...}}'");
-            return SgType.Error;
+            return KnType.Error;
         }
         Error(id.Pos, $"undefined: {name}");
-        return SgType.Error;
+        return KnType.Error;
     }
 
-    private void CheckArguments(CallExpr c, string name, SgType[] paramTypes) {
+    private void CheckArguments(CallExpr c, string name, KnType[] paramTypes) {
         if (c.Args.Count != paramTypes.Length) {
             Error(c.Pos, $"'{name}' expects {paramTypes.Length} argument(s), got {c.Args.Count}");
             foreach (var a in c.Args) CheckExpr(a);
@@ -3328,28 +3328,28 @@ public sealed class Checker {
     /// The container's own type arguments fill the function's leading type parameters, so only the
     /// ones the receiver cannot supply are written: <c>xs.Map[string](f)</c>.
     /// </summary>
-    private SgType? CheckContainerMethodCall(CallExpr c, SelectorExpr sel, SgType receiver) {
+    private KnType? CheckContainerMethodCall(CallExpr c, SelectorExpr sel, KnType receiver) {
         string container = receiver.Kind == TypeKind.List ? "List" : "Map";
         if (!_containerMethods.TryGetValue((container, sel.Name), out var storedName)) return null;
         var generic = _genericFunctions[storedName];
 
-        var argTypes = new List<SgType>();
+        var argTypes = new List<KnType>();
         var argRefs = new List<TypeRef>();
         if (receiver.Kind == TypeKind.List) {
-            argTypes.Add(receiver.ElemType ?? SgType.Error);
-            argRefs.Add(ToTypeRef(receiver.ElemType ?? SgType.Error, sel.Pos));
+            argTypes.Add(receiver.ElemType ?? KnType.Error);
+            argRefs.Add(ToTypeRef(receiver.ElemType ?? KnType.Error, sel.Pos));
         } else {
-            argTypes.Add(receiver.KeyType ?? SgType.Error);
-            argRefs.Add(ToTypeRef(receiver.KeyType ?? SgType.Error, sel.Pos));
-            argTypes.Add(receiver.ElemType ?? SgType.Error);
-            argRefs.Add(ToTypeRef(receiver.ElemType ?? SgType.Error, sel.Pos));
+            argTypes.Add(receiver.KeyType ?? KnType.Error);
+            argRefs.Add(ToTypeRef(receiver.KeyType ?? KnType.Error, sel.Pos));
+            argTypes.Add(receiver.ElemType ?? KnType.Error);
+            argRefs.Add(ToTypeRef(receiver.ElemType ?? KnType.Error, sel.Pos));
         }
         // anything written in brackets is the rest of the type arguments: 'xs.Map[string](f)'
         foreach (var written in c.TypeArgs) {
             var resolved = ResolveType(written);
             if (resolved.Kind == TypeKind.Error) {
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             argTypes.Add(resolved);
             argRefs.Add(written);
@@ -3362,7 +3362,7 @@ public sealed class Checker {
                 : $"'{container}.{sel.Name}' needs the type parameters the container cannot supply: " +
                   $"write {example}(...) where the last one is the container's");
             foreach (var a in c.Args) CheckExpr(a);
-            return SgType.Error;
+            return KnType.Error;
         }
 
         if (!Visible(generic.IsPublic, generic.File)) {
@@ -3371,7 +3371,7 @@ public sealed class Checker {
         var instance = InstantiateFunction(generic, argTypes, argRefs, c.Pos);
         if (instance == null) {
             foreach (var a in c.Args) CheckExpr(a);
-            return SgType.Error;
+            return KnType.Error;
         }
         UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol);
 
@@ -3381,7 +3381,7 @@ public sealed class Checker {
         if (c.Args.Count != expected) {
             Error(c.Pos, $"'{sel.Name}' expects {expected} argument(s), got {c.Args.Count}");
             foreach (var a in c.Args) CheckExpr(a);
-            return SgType.Error;
+            return KnType.Error;
         }
         c.Args.Insert(0, sel.Target);
         for (int i = 1; i < c.Args.Count; i++) {
@@ -3392,7 +3392,7 @@ public sealed class Checker {
         return instance.ReturnType;
     }
 
-    private SgType CheckMethodCall(CallExpr c, SelectorExpr sel) {
+    private KnType CheckMethodCall(CallExpr c, SelectorExpr sel) {
         // 'shapes.Distance(a, b)': calling a function of an imported package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
             var import = ImportBinding(qualifier.Name);
@@ -3405,10 +3405,10 @@ public sealed class Checker {
 
         var targetType = CheckExpr(sel.Target);
         bool targetNullable = IsNullable(sel.Target);
-        if (targetType.Kind == TypeKind.Error) return SgType.Error;
+        if (targetType.Kind == TypeKind.Error) return KnType.Error;
         if (sel.IsNullSafe && !targetType.IsReference) {
             Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
-            return SgType.Error;
+            return KnType.Error;
         }
         // a call through a trait-typed value: the signature is the trait's, the implementation is
         // whatever class the value turns out to be at run time (dynamic dispatch)
@@ -3417,7 +3417,7 @@ public sealed class Checker {
             if (!trait.MethodByName.TryGetValue(sel.Name, out var signature)) {
                 UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, null);
                 Error(sel.Pos, $"trait '{trait.Name}' has no method '{sel.Name}'");
-                return SgType.Error;
+                return KnType.Error;
             }
             UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, signature.Symbol);
             CheckArguments(c, $"{trait.Name}.{sel.Name}", signature.ParamTypes);
@@ -3435,13 +3435,13 @@ public sealed class Checker {
         }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no method '{sel.Name}'");
-            return SgType.Error;
+            return KnType.Error;
         }
         var cls = _result.Classes[targetType.ClassName!];
         if (!cls.Methods.TryGetValue(sel.Name, out var method)) {
             UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, null);
             Error(sel.Pos, $"class '{cls.Name}' has no method '{sel.Name}'");
-            return SgType.Error;
+            return KnType.Error;
         }
         UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, method.Symbol ?? cls.Symbol);
         if (!Visible(method.IsPublic, method.File)) {
@@ -3459,16 +3459,16 @@ public sealed class Checker {
     /// The type of a value read through a null-safe chain: a value type becomes <c>Nullable[T]</c>
     /// (it can be nil), while a reference type can hold nil anyway and stays as it is.
     /// </summary>
-    private static SgType Lifted(SgType type) {
+    private static KnType Lifted(KnType type) {
         if (type.IsReference || type.IsNullableType || type.Kind == TypeKind.Error) return type;
-        return SgType.NullableOf(type);
+        return KnType.NullableOf(type);
     }
 
     /// <summary>
     /// <c>shapes.Limit</c>: a global of an imported package, named through the package. Only
     /// <c>public</c> declarations cross a package boundary.
     /// </summary>
-    private SgType CheckPackageMember(SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
+    private KnType CheckPackageMember(SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
         import.Used = true;
         RecordPackageRef(qualifier.Pos, qualifier.Name, import);
         string packageName = import.Target.Name ?? import.Target.DefaultName;
@@ -3480,25 +3480,25 @@ public sealed class Checker {
             _result.PackageRefs[sel] = qualified;
             if (!Visible(global.IsPublic, global.File)) {
                 Error(sel.Pos, $"'{sel.Name}' is private to package '{PackageOf(global.File)}' (declared in {global.File})");
-                return SgType.Error;
+                return KnType.Error;
             }
             return global.Type;
         }
         UseSymbol(sel.Name, namePos, null);
         if (_result.Functions.ContainsKey(qualified) || _genericFunctions.ContainsKey(qualified)) {
             Error(sel.Pos, $"'{sel.Name}' is a function of package '{packageName}': call it as {qualifier.Name}.{sel.Name}(...)");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (_result.Classes.ContainsKey(qualified) || _genericClasses.ContainsKey(qualified)) {
             Error(sel.Pos, $"'{sel.Name}' is a class of package '{packageName}': use '{qualifier.Name}.{sel.Name}' as a type");
-            return SgType.Error;
+            return KnType.Error;
         }
         Error(sel.Pos, $"package '{packageName}' has no name '{sel.Name}'");
-        return SgType.Error;
+        return KnType.Error;
     }
 
     /// <summary><c>shapes.Distance(a, b)</c> / <c>shapes.First[int64](xs, 0)</c>: a function of an imported package.</summary>
-    private SgType CheckPackageCall(CallExpr c, SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
+    private KnType CheckPackageCall(CallExpr c, SelectorExpr sel, IdentExpr qualifier, Knot.Modules.ResolvedImport import) {
         import.Used = true;
         RecordPackageRef(qualifier.Pos, qualifier.Name, import);
         string packageName = import.Target.Name ?? import.Target.DefaultName;
@@ -3512,17 +3512,17 @@ public sealed class Checker {
                                  string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
                 Error(c.Pos, $"'{qualified}' is generic: the type arguments must be written explicitly, e.g. {example}(...)");
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             if (c.TypeArgs.Count != generic.TypeParams.Count) {
                 Error(c.Pos, $"'{qualified}' needs {generic.TypeParams.Count} type argument(s), got {c.TypeArgs.Count}");
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             var argTypes = c.TypeArgs.Select(ResolveType).ToList();
             if (argTypes.Any(t => t.Kind == TypeKind.Error)) {
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             if (!Visible(generic.IsPublic, generic.File)) {
                 Error(sel.Pos, $"function '{sel.Name}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
@@ -3530,7 +3530,7 @@ public sealed class Checker {
             var instance = InstantiateFunction(generic, argTypes, c.TypeArgs, c.Pos);
             if (instance == null) {
                 foreach (var a in c.Args) CheckExpr(a);
-                return SgType.Error;
+                return KnType.Error;
             }
             CheckArguments(c, InstanceName(qualified, argTypes), instance.ParamTypes);
             _result.PackageRefs[c] = instance.Name;
@@ -3550,14 +3550,14 @@ public sealed class Checker {
         UseSymbol(sel.Name, namePos, null);
         if (_result.Globals.ContainsKey(qualified)) {
             Error(sel.Pos, $"'{qualified}' is a value, not a function");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (_result.Classes.ContainsKey(qualified) || _genericClasses.ContainsKey(qualified)) {
             Error(sel.Pos, $"class '{qualified}' cannot be called; use '{qualified}{{...}}' to construct one");
-            return SgType.Error;
+            return KnType.Error;
         }
         Error(sel.Pos, $"package '{packageName}' has no function '{sel.Name}'");
-        return SgType.Error;
+        return KnType.Error;
     }
 
     /// <summary>
@@ -3572,11 +3572,11 @@ public sealed class Checker {
     /// interpreter) what makes them <em>shared</em> rather than copied. The result is a value of
     /// the function type its signature gives.
     /// </summary>
-    private SgType CheckFuncLiteral(FuncLitExpr lit) {
+    private KnType CheckFuncLiteral(FuncLitExpr lit) {
         var parameters = lit.Params.Select(p => ResolveType(p.Type)).ToList();
-        if (parameters.Any(p => p.Kind == TypeKind.Error)) return SgType.Error;
-        var returnType = lit.ReturnType == null ? SgType.Void : ResolveType(lit.ReturnType);
-        if (returnType.Kind == TypeKind.Error) return SgType.Error;
+        if (parameters.Any(p => p.Kind == TypeKind.Error)) return KnType.Error;
+        var returnType = lit.ReturnType == null ? KnType.Void : ResolveType(lit.ReturnType);
+        if (returnType.Kind == TypeKind.Error) return KnType.Error;
 
         string name = $"closure@{lit.Pos.Line}";
         var decl = new FuncDecl(lit.Pos, name, isPublic: false, _currentFile, null, lit.Params, lit.ReturnType, lit.Body) {
@@ -3620,57 +3620,57 @@ public sealed class Checker {
             _currentCallableSymbol = savedCallable;
             _loopDepth = savedLoopDepth;
         }
-        return SgType.FunctionOf(parameters, returnType == SgType.Void ? null : returnType);
+        return KnType.FunctionOf(parameters, returnType == KnType.Void ? null : returnType);
     }
-    private SgType CheckIs(IsExpr isExpr) {
+    private KnType CheckIs(IsExpr isExpr) {
         var target = CheckExpr(isExpr.Target);
         var wanted = ResolveType(isExpr.Type);
         var check = new IsCheck(wanted);
         _result.IsChecks[isExpr] = check;
         if (target.Kind == TypeKind.Error || wanted.Kind == TypeKind.Error) {
             check.Static = true;
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
 
         // '' is never a value of any type
         if (target.Kind == TypeKind.Nil) {
             check.Static = true;
             check.Result = false;
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
         // untyped constants are int64 / float64 by the time they reach a value
-        var staticType = target.IsUntyped ? (target.Kind == TypeKind.UntypedInt ? SgType.Int : SgType.Float) : target;
+        var staticType = target.IsUntyped ? (target.Kind == TypeKind.UntypedInt ? KnType.Int : KnType.Float) : target;
 
         if (staticType.SameAs(wanted)) {
             check.Static = true;
             check.Result = true;
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
         // a class value's own class is its static type (there is no inheritance to surprise us),
         // so testing it against a trait is an impl lookup and against another class is false
         if (staticType.IsClass && wanted.IsTrait) {
             check.Static = true;
             check.Result = ImplementsTrait(staticType.ClassName!, wanted.TraitName!);
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
         if (staticType.IsClass && wanted.IsClass) {
             check.Static = true;
             check.Result = false;
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
         // two different value types, containers, tuples: the static type answers
         if (!staticType.IsTrait && !wanted.IsTrait && !wanted.IsClass) {
             check.Static = true;
             check.Result = false;
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
         if (!staticType.IsTrait && !staticType.IsClass) {
             check.Static = true;
             check.Result = false;
-            return Set(isExpr, SgType.Bool);
+            return Set(isExpr, KnType.Bool);
         }
         // a trait-typed value and a trait: a class can implement both, so only the value knows
-        return Set(isExpr, SgType.Bool);
+        return Set(isExpr, KnType.Bool);
     }
 
     /// <summary>
@@ -3678,7 +3678,7 @@ public sealed class Checker {
     /// to. <paramref name="negated"/> asks for the else side: '<c>if !(x is T)</c>' narrows there,
     /// and '<c>if x is T</c>' narrows in the then branch.
     /// </summary>
-    private (string Name, SgType Type)? NarrowedBy(Expr cond, bool negated) {
+    private (string Name, KnType Type)? NarrowedBy(Expr cond, bool negated) {
         bool flipped = false;
         while (cond is UnaryExpr { Op: "!" } u) {
             flipped = !flipped;
@@ -3691,7 +3691,7 @@ public sealed class Checker {
         if (check.Type.Kind == TypeKind.Error || check.Type.IsTrait) return null;   // only a class/builtin type
         return (id.Name, check.Type);
     }
-    private SgType CheckSelector(SelectorExpr sel) {
+    private KnType CheckSelector(SelectorExpr sel) {
         // 'pkg.Name': a constant or variable of an imported package, named through the package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
             var import = ImportBinding(qualifier.Name);
@@ -3704,18 +3704,18 @@ public sealed class Checker {
 
         var targetType = CheckExpr(sel.Target);
         bool targetNullable = IsNullable(sel.Target);
-        if (targetType.Kind == TypeKind.Error) return SgType.Error;
+        if (targetType.Kind == TypeKind.Error) return KnType.Error;
 
         // C# aligned members of Nullable[T]
         if (targetType.IsNullableType) {
             switch (sel.Name) {
                 case "HasValue":
-                    return SgType.Bool;
+                    return KnType.Bool;
                 case "Value":
                     return targetType.Underlying!;
                 default:
                     Error(sel.Pos, $"Nullable[{targetType.Underlying!.Display}] has no member '{sel.Name}' (only 'HasValue', 'Value' and '??')");
-                    return SgType.Error;
+                    return KnType.Error;
             }
         }
 
@@ -3723,7 +3723,7 @@ public sealed class Checker {
         if (targetType.IsTuple) {
             if (sel.IsNullSafe) {
                 Error(sel.Pos, "'?.' cannot be used on a tuple: a tuple value is never nil");
-                return SgType.Error;
+                return KnType.Error;
             }
             int elementIndex = ResolveTupleMember(targetType, sel.Name);
             if (elementIndex < 0) {
@@ -3733,7 +3733,7 @@ public sealed class Checker {
                     ? $" (elements are {items}, named {string.Join(", ", named)})"
                     : $" (elements are {items})";
                 Error(sel.Pos, $"{targetType.Display} has no element '{sel.Name}'{hint}");
-                return SgType.Error;
+                return KnType.Error;
             }
             _result.TupleIndices[sel] = elementIndex;
             return targetType.Elements![elementIndex];
@@ -3741,7 +3741,7 @@ public sealed class Checker {
 
         if (sel.IsNullSafe && !targetType.IsReference) {
             Error(sel.Pos, $"'?.' needs a reference operand, but {targetType.Display} can never be nil");
-            return SgType.Error;
+            return KnType.Error;
         }
         // a trait value exposes only the trait's methods: the properties of a class are not part
         // of the promise the trait makes, so there is nothing to look up here
@@ -3750,15 +3750,15 @@ public sealed class Checker {
             if (trait.MethodByName.TryGetValue(sel.Name, out var signature)) {
                 UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, signature.Symbol);
                 Error(sel.Pos, $"method '{sel.Name}' of trait '{trait.Name}' must be called: '{sel.Name}(...)'");
-                return SgType.Error;
+                return KnType.Error;
             }
             Error(sel.Pos, $"trait '{trait.Name}' has no property '{sel.Name}' " +
                            $"(a {trait.Name} value only exposes the trait's methods)");
-            return SgType.Error;
+            return KnType.Error;
         }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no property '{sel.Name}'");
-            return SgType.Error;
+            return KnType.Error;
         }
         var cls = _result.Classes[targetType.ClassName!];
         if (cls.PropertyByName.TryGetValue(sel.Name, out var property)) {
@@ -3766,7 +3766,7 @@ public sealed class Checker {
             CheckPropertyVisible(cls, property, sel.Pos);
             if (!property.HasGetter) {
                 Error(sel.Pos, $"property '{sel.Name}' of class '{cls.Name}' has no getter (it can only be assigned)");
-                return SgType.Error;
+                return KnType.Error;
             }
             // '?.' starts a null-safe chain: everything read through it may be nil
             if (sel.IsNullSafe || targetNullable) {
@@ -3777,14 +3777,14 @@ public sealed class Checker {
         }
         if (cls.HasMethod(sel.Name)) {
             Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' must be called: '{sel.Name}(...)'");
-            return SgType.Error;
+            return KnType.Error;
         }
         Error(sel.Pos, $"class '{cls.Name}' has no property or method '{sel.Name}'");
-        return SgType.Error;
+        return KnType.Error;
     }
 
     /// <summary>Checks a branch with one name temporarily narrowed to a better type.</summary>
-    private void CheckNarrowed(Stmt branch, (string Name, SgType Type)? narrowing) {
+    private void CheckNarrowed(Stmt branch, (string Name, KnType Type)? narrowing) {
         if (narrowing is not { } narrowed) {
             CheckStmt(branch);
             return;
@@ -3802,17 +3802,17 @@ public sealed class Checker {
         Error(usePos, $"property '{property.Name}' of class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
     }
 
-    private SgType CheckTupleLiteral(TupleLitExpr lit) {
+    private KnType CheckTupleLiteral(TupleLitExpr lit) {
         var type = ResolveType(lit.Type);
         if (!type.IsTuple) {
             foreach (var item in lit.Items) CheckExpr(item.Value);
-            return SgType.Error;
+            return KnType.Error;
         }
         var elements = type.Elements!;
         if (lit.Items.Count != elements.Count) {
             Error(lit.Pos, $"{type.Display} needs {elements.Count} element(s), got {lit.Items.Count}");
             foreach (var item in lit.Items) CheckExpr(item.Value);
-            return SgType.Error;
+            return KnType.Error;
         }
         var names = type.ElementNames;
         for (int i = 0; i < lit.Items.Count; i++) {
@@ -3845,7 +3845,7 @@ public sealed class Checker {
     /// <summary>
     /// Resolves <c>t.Item2</c> / <c>t.sum</c> on a tuple; returns the element index or -1.
     /// </summary>
-    private static int ResolveTupleMember(SgType tuple, string member) {
+    private static int ResolveTupleMember(KnType tuple, string member) {
         if (member.StartsWith("Item", StringComparison.Ordinal) && member.Length > 4 &&
             int.TryParse(member.AsSpan(4), out int position) && position >= 1 && position <= tuple.Elements!.Count) {
             return position - 1;
@@ -3853,20 +3853,20 @@ public sealed class Checker {
         return IndexOfTupleName(tuple.ElementNames, member);
     }
 
-    private SgType CheckIndex(IndexExpr idx) {
+    private KnType CheckIndex(IndexExpr idx) {
         var target = CheckExpr(idx.Target);
         if (target.Kind == TypeKind.Error) {
             foreach (var index in idx.Indices) CheckExpr(index);
-            return SgType.Error;
+            return KnType.Error;
         }
         if (target.Kind == TypeKind.List) {
-            if (!CheckSingleIndex(idx, "a list")) return SgType.Error;
+            if (!CheckSingleIndex(idx, "a list")) return KnType.Error;
             CheckExpr(idx.Indices[0]);
-            Pin(idx.Indices[0], SgType.Int, idx.Indices[0].Pos, $"an index into {target.Display}");
+            Pin(idx.Indices[0], KnType.Int, idx.Indices[0].Pos, $"an index into {target.Display}");
             return target.ElemType!;
         }
         if (target.Kind == TypeKind.Map) {
-            if (!CheckSingleIndex(idx, "a map")) return SgType.Error;
+            if (!CheckSingleIndex(idx, "a map")) return KnType.Error;
             CheckExpr(idx.Indices[0]);
             Pin(idx.Indices[0], target.KeyType!, idx.Indices[0].Pos, $"a key of {target.Display}");
             return target.ElemType!;
@@ -3876,39 +3876,39 @@ public sealed class Checker {
             // its length is a byte length, so the index is a byte offset like the one a range
             // loop over the string hands out. (A byte is not text, so it is an int64: the
             // character at that offset is what 'for _, ch := range s' gives.)
-            if (!CheckSingleIndex(idx, "a string")) return SgType.Error;
+            if (!CheckSingleIndex(idx, "a string")) return KnType.Error;
             CheckExpr(idx.Indices[0]);
-            Pin(idx.Indices[0], SgType.Int, idx.Indices[0].Pos, "an index into a string");
-            return SgType.Int;
+            Pin(idx.Indices[0], KnType.Int, idx.Indices[0].Pos, "an index into a string");
+            return KnType.Int;
         }
         if (target.IsClass) return CheckClassIndex(idx, target, forWrite: false);
 
         foreach (var index in idx.Indices) CheckExpr(index);
         Error(idx.Pos, $"type {target.Display} cannot be indexed (only List[T], Map[K, V], a string and a class with an 'index' declaration can)");
-        return SgType.Error;
+        return KnType.Error;
     }
 
     /// <summary>
     /// <c>s[from:to]</c>: a substring in byte offsets, another string (not a view that outlives the
     /// original in any way the program can see). Either side may be left out.
     /// </summary>
-    private SgType CheckSlice(SliceExpr slice) {
+    private KnType CheckSlice(SliceExpr slice) {
         var target = CheckExpr(slice.Target);
         if (slice.From != null) {
             CheckExpr(slice.From);
-            Pin(slice.From, SgType.Int, slice.From.Pos, "a substring start");
+            Pin(slice.From, KnType.Int, slice.From.Pos, "a substring start");
         }
         if (slice.To != null) {
             CheckExpr(slice.To);
-            Pin(slice.To, SgType.Int, slice.To.Pos, "a substring end");
+            Pin(slice.To, KnType.Int, slice.To.Pos, "a substring end");
         }
-        if (target.Kind == TypeKind.Error) return SgType.Error;
+        if (target.Kind == TypeKind.Error) return KnType.Error;
         if (target.Kind != TypeKind.String) {
             Error(slice.Pos, $"type {target.Display} cannot be sliced (only a string can: a List[T] has " +
                              "list.Slice(xs, from, to), which copies)");
-            return SgType.Error;
+            return KnType.Error;
         }
-        return SgType.String;
+        return KnType.String;
     }
 
     /// <summary>Lists and maps have exactly one index; anything else is a mistake worth naming.</summary>
@@ -3923,18 +3923,18 @@ public sealed class Checker {
     /// <c>g[i]</c> (or <c>g[row, col]</c>) on a class: the indexer's parameters are checked like
     /// arguments, and a read needs a getter / a write a setter.
     /// </summary>
-    private SgType CheckClassIndex(IndexExpr idx, SgType target, bool forWrite) {
+    private KnType CheckClassIndex(IndexExpr idx, KnType target, bool forWrite) {
         var cls = _result.Classes[target.ClassName!];
         if (cls.Indexer is not { } indexer) {
             foreach (var index in idx.Indices) CheckExpr(index);
             Error(idx.Pos, $"class '{cls.Name}' cannot be indexed: give it an 'index(i int64) int64' declaration");
-            return SgType.Error;
+            return KnType.Error;
         }
 
         if (idx.Indices.Count != indexer.Arity) {
             Error(idx.Pos, $"class '{cls.Name}' is indexed with {indexer.Arity} value(s) ({string.Join(", ", indexer.IndexTypes.Select(t => t.Display))}), got {idx.Indices.Count}");
             foreach (var index in idx.Indices) CheckExpr(index);
-            return SgType.Error;
+            return KnType.Error;
         }
         for (int i = 0; i < idx.Indices.Count; i++) {
             CheckExpr(idx.Indices[i]);
@@ -3945,31 +3945,31 @@ public sealed class Checker {
         if (forWrite) {
             if (!indexer.HasSetter) {
                 Error(idx.Pos, $"cannot assign to an element of class '{cls.Name}': its indexer has no 'set'");
-                return SgType.Error;
+                return KnType.Error;
             }
         } else if (!indexer.HasGetter) {
             Error(idx.Pos, $"cannot read an element of class '{cls.Name}': its indexer has no 'get'");
-            return SgType.Error;
+            return KnType.Error;
         }
         return Set(idx, indexer.ElementType);
     }
 
     /// <summary>The write half of 'g[i] = v': only a class indexer needs a separate check.</summary>
-    private SgType CheckIndexAssignable(IndexExpr idx) {
+    private KnType CheckIndexAssignable(IndexExpr idx) {
         var target = CheckExpr(idx.Target);
         if (target.Kind == TypeKind.Error) {
             foreach (var index in idx.Indices) CheckExpr(index);
-            return SgType.Error;
+            return KnType.Error;
         }
         if (target.IsClass) return CheckClassIndex(idx, target, forWrite: true);
         return CheckIndex(idx);
     }
 
-    private SgType CheckListLiteral(ListLitExpr lit) {
+    private KnType CheckListLiteral(ListLitExpr lit) {
         var type = ResolveType(lit.Type);
         if (type.Kind != TypeKind.List) {
             foreach (var item in lit.Items) CheckExpr(item);
-            return SgType.Error;
+            return KnType.Error;
         }
         foreach (var item in lit.Items) {
             CheckExpr(item);
@@ -3978,14 +3978,14 @@ public sealed class Checker {
         return type;
     }
 
-    private SgType CheckMapLiteral(MapLitExpr lit) {
+    private KnType CheckMapLiteral(MapLitExpr lit) {
         var type = ResolveType(lit.Type);
         if (type.Kind != TypeKind.Map) {
             foreach (var entry in lit.Entries) {
                 CheckExpr(entry.Key);
                 CheckExpr(entry.Value);
             }
-            return SgType.Error;
+            return KnType.Error;
         }
         foreach (var entry in lit.Entries) {
             CheckExpr(entry.Key);
@@ -3996,16 +3996,16 @@ public sealed class Checker {
         return type;
     }
 
-    private SgType CheckClassLiteral(ClassLitExpr cl) {
+    private KnType CheckClassLiteral(ClassLitExpr cl) {
         var literalType = ResolveType(cl.Type);
         if (literalType.Kind == TypeKind.Error) {
             foreach (var init in cl.Inits) CheckExpr(init.Value);
-            return SgType.Error;
+            return KnType.Error;
         }
         if (!literalType.IsClass) {
             Error(cl.Pos, $"'{cl.Type}' is not a class; only classes, List[T] and Map[K, V] can be built with a literal");
             foreach (var init in cl.Inits) CheckExpr(init.Value);
-            return SgType.Error;
+            return KnType.Error;
         }
         var cls = _result.Classes[literalType.ClassName!];
         _result.PackageRefs[cl] = cls.Name;      // the literal builds this class, whatever its local name
@@ -4039,7 +4039,7 @@ public sealed class Checker {
             }
             InitProperty(cls, property, init, assigned);
         }
-        return SgType.Class(cls.Name);
+        return KnType.Class(cls.Name);
     }
 
     /// <summary>One initializer of a class literal: a backing slot, or a setter call for a computed property.</summary>
@@ -4061,7 +4061,7 @@ public sealed class Checker {
     /// Fixes the type of an expression so that it is usable where <paramref name="target"/> is
     /// required. Untyped constants are converted (and their operand subtrees pinned with them).
     /// </summary>
-    private void Pin(Expr e, SgType target, SourcePos usePos, string context) {
+    private void Pin(Expr e, KnType target, SourcePos usePos, string context) {
         if (!_result.Types.TryGetValue(e, out var t)) return;
         if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
         if (t.SameAs(target)) return;
@@ -4091,14 +4091,14 @@ public sealed class Checker {
         if (t.IsNullableType) {
             Error(usePos,
                 $"cannot use {t.Display} as {target.Display} in {context}: use '??' to give it a fallback value or '.Value' to unwrap it");
-            _result.Types[e] = SgType.Error;
+            _result.Types[e] = KnType.Error;
             return;
         }
 
         if (t.IsUntyped) {
             if (target.Kind == TypeKind.UntypedFloat && t.Kind == TypeKind.UntypedInt) {
-                _result.Types[e] = SgType.UntypedFloat;
-                PinChildren(e, SgType.UntypedFloat, context);
+                _result.Types[e] = KnType.UntypedFloat;
+                PinChildren(e, KnType.UntypedFloat, context);
                 return;
             }
             if (target.Kind is TypeKind.Int or TypeKind.Int32 && t.Kind == TypeKind.UntypedInt) {
@@ -4107,8 +4107,8 @@ public sealed class Checker {
                 return;
             }
             if (target.Kind == TypeKind.Float) {
-                _result.Types[e] = SgType.Float;
-                PinChildren(e, SgType.Float, context);
+                _result.Types[e] = KnType.Float;
+                PinChildren(e, KnType.Float, context);
                 return;
             }
             Error(usePos, $"cannot use {t.Display} constant as {target.Display} in {context}");
@@ -4118,7 +4118,7 @@ public sealed class Checker {
         Error(usePos, $"cannot use value of type {t.Display} as {target.Display} in {context}");
     }
 
-    private void PinChildren(Expr e, SgType target, string context) {
+    private void PinChildren(Expr e, KnType target, string context) {
         switch (e) {
             case BinaryExpr b:
                 Pin(b.Left, target, b.Left.Pos, context);
@@ -4131,14 +4131,14 @@ public sealed class Checker {
     }
 
     /// <summary>Gives an untyped constant its default type (int64 / float64).</summary>
-    private SgType Default(Expr e, SgType natural) {
+    private KnType Default(Expr e, KnType natural) {
         if (natural.Kind == TypeKind.UntypedInt) {
-            Pin(e, SgType.Int, e.Pos, "this declaration");
-            return SgType.Int;
+            Pin(e, KnType.Int, e.Pos, "this declaration");
+            return KnType.Int;
         }
         if (natural.Kind == TypeKind.UntypedFloat) {
-            Pin(e, SgType.Float, e.Pos, "this declaration");
-            return SgType.Float;
+            Pin(e, KnType.Float, e.Pos, "this declaration");
+            return KnType.Float;
         }
         return natural;
     }

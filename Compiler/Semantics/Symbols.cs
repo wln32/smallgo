@@ -13,12 +13,12 @@ public sealed class FieldInfo {
     /// <summary>Symbol table entry for the property that owns this slot.</summary>
     public Symbol? Symbol { get; set; }
 
-    public SgType Type { get; set; }
+    public KnType Type { get; set; }
     public bool IsPublic { get; }
     public int Index { get; }
     public SourcePos Pos { get; }
 
-    public FieldInfo(string name, SgType type, bool isPublic, int index, SourcePos pos) {
+    public FieldInfo(string name, KnType type, bool isPublic, int index, SourcePos pos) {
         Name = name;
         Type = type;
         IsPublic = isPublic;
@@ -36,7 +36,7 @@ public sealed class FieldInfo {
 public sealed class PropertyInfo {
     public string Name { get; }
     public Symbol? Symbol { get; set; }
-    public SgType Type { get; set; }
+    public KnType Type { get; set; }
     public bool IsPublic { get; }
     public SourcePos Pos { get; }
 
@@ -50,7 +50,7 @@ public sealed class PropertyInfo {
     public FuncInfo? Getter { get; set; }
     public FuncInfo? Setter { get; set; }
 
-    public PropertyInfo(string name, SgType type, bool isPublic, int backingIndex, bool hasGetter, bool hasSetter, SourcePos pos) {
+    public PropertyInfo(string name, KnType type, bool isPublic, int backingIndex, bool hasGetter, bool hasSetter, SourcePos pos) {
         Name = name;
         Type = type;
         IsPublic = isPublic;
@@ -69,8 +69,8 @@ public sealed class PropertyInfo {
 /// <c>index__set(i, value)</c>, so the interpreter calls them like any other method.
 /// </summary>
 public sealed class IndexerInfo {
-    public SgType ElementType { get; set; } = SgType.Error;
-    public List<SgType> IndexTypes { get; } = new();
+    public KnType ElementType { get; set; } = KnType.Error;
+    public List<KnType> IndexTypes { get; } = new();
     public List<string> IndexNames { get; } = new();
     public bool IsPublic { get; }
     public SourcePos Pos { get; }
@@ -94,8 +94,8 @@ public sealed class IndexerInfo {
 public sealed class TraitMethodInfo {
     public string Name { get; }
     public Symbol? Symbol { get; set; }
-    public SgType[] ParamTypes { get; set; } = Array.Empty<SgType>();
-    public SgType ReturnType { get; set; } = SgType.Void;
+    public KnType[] ParamTypes { get; set; } = Array.Empty<KnType>();
+    public KnType ReturnType { get; set; } = KnType.Void;
     public SourcePos Pos { get; }
 
     /// <summary>Signature of the trait's default body, or null when the method is required.</summary>
@@ -217,15 +217,15 @@ public sealed class FuncInfo {
     public string File { get; }
     public SourcePos Pos { get; }
     public FuncDecl Decl { get; }
-    public SgType ReturnType { get; set; } = SgType.Void;
-    public SgType[] ParamTypes { get; set; } = Array.Empty<SgType>();
+    public KnType ReturnType { get; set; } = KnType.Void;
+    public KnType[] ParamTypes { get; set; } = Array.Empty<KnType>();
     public string[] ParamNames { get; set; } = Array.Empty<string>();
 
     /// <summary>Class that owns this method, or null for a plain function.</summary>
     public ClassInfo? Owner { get; set; }
 
     /// <summary>Receiver type of a method (always a class type in Knot).</summary>
-    public SgType? ReceiverType { get; set; }
+    public KnType? ReceiverType { get; set; }
 
     public string? ReceiverName => Decl.Receiver?.Name;
 
@@ -287,7 +287,7 @@ public sealed class VarInfo {
     public SourcePos Pos { get; }
     public TypeRef? DeclaredType { get; }
     public Expr? Init { get; }
-    public SgType Type { get; set; } = SgType.Error;
+    public KnType Type { get; set; } = KnType.Error;
 
     /// <summary>True once the initializer has been checked (globals initialize in source order).</summary>
     public bool Checked { get; set; }
@@ -308,11 +308,11 @@ public sealed class VarInfo {
 /// the result, so neither the interpreter nor the C backend has to look at run-time values.
 /// </summary>
 public sealed class IsCheck {
-    public SgType Type { get; set; } = SgType.Bool;
+    public KnType Type { get; set; } = KnType.Bool;
     public bool Static { get; set; }
     public bool Result { get; set; }
 
-    public IsCheck(SgType type) {
+    public IsCheck(KnType type) {
         Type = type;
     }
 }
@@ -322,7 +322,7 @@ public sealed class IsCheck {
 /// </summary>
 public sealed class RangeIterator {
     /// <summary>The element type - the <c>T</c> of <c>func Next() (T, bool)</c>.</summary>
-    public SgType Element { get; set; } = SgType.Error;
+    public KnType Element { get; set; } = KnType.Error;
 
     /// <summary>
     /// True for <c>for k, v := range it</c> when the element is a <c>Tuple[A, B]</c>: the two
@@ -351,7 +351,7 @@ public sealed class CheckResult {
     /// <summary>True when the program has a function literal, i.e. a closure.</summary>
     public bool HasClosures => Literals.Count > 0;
     /// <summary>Resolved type per AST node; missing entries mean "no coercion needed".</summary>
-    public Dictionary<Node, SgType> Types { get; } = new();
+    public Dictionary<Node, KnType> Types { get; } = new();
 
     /// <summary>
     /// Nodes whose value may be nil because they came out of a <c>?.</c> chain. A reference type

@@ -591,7 +591,7 @@ var ops List[func(int64) int64] = List[func(int64) int64]{double, square}
 - 零值是 `nil`，调用 nil 函数值 → 运行期 `nil function value` 报错（和调用 nil 方法一样的风格）。
 - 打印是 `<func double>`（不含地址，golden 用例可移植）。
 
-**两个后端怎么存的**：解释器的值就是 `SgKind.Function` + 那个 `FuncInfo`；C 后端给每个"被当值用"
+**两个后端怎么存的**：解释器的值就是 `KnKind.Function` + 那个 `FuncInfo`；C 后端给每个"被当值用"
 的函数生成一个统一签名的 **thunk**（`{thunk, env, name}`：`env` 是捕获的 cell 指针数组，转发给强类型直调的
 那个函数），函数值本身是 `KN_FUNCTION`（thunk 指针 + 名字 + 捕获的 cell）——所以**直接调用的强类型
 快路径完全没动**，只有通过函数值的调用走 `kn_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST
@@ -620,7 +620,7 @@ println(x is int64)               // 任何类型都能测，结果为 bool
 
 所以 `is` 真正有用的那一半是 **trait 类型的值**——这也是它和 `T3 动态分派` 配套的地方：
 `var s Show` 里装的可能是 Dog 或 Cat，只有值自己知道。运行期的判定是"对象所属的类"，
-两个后端都一样：解释器看 `SgObject.Class`，C 后端看类描述符里的 `traits` 数组。
+两个后端都一样：解释器看 `KnObject.Class`，C 后端看类描述符里的 `traits` 数组。
 
 **收窄（narrowing）**：`if x is T { … }` 的 then 分支里 `x` 的类型变成 `T`（`if !(x is T)` 则是
 else 分支），所以 `s.bark()` 这种 `T` 上的成员调用能通过检查——否则 `is` 只能测不能用。
@@ -1476,7 +1476,7 @@ if comptime (and (has-field "Circle" "radius") (= (field-type "Circle" "radius")
 编译期  ComptimeExpander  ←→  LispEvaluator (Reader/Env/Eval/Builtins/HostBridge)
               ↓  comptime 折叠为字面量；if comptime 裁剪分支；const 注入 lisp
 语义    Checker：名字解析、类型检查、untyped 常量 pin、可见性
-              ↓  Node → SgType 类型表
+              ↓  Node → KnType 类型表
 后端    Interpreter：树遍历求值（class 用引用对象表示，nil 就是 nil）
 ```
 
@@ -1498,7 +1498,7 @@ Compiler/Lisp/Builtins.cs           内建函数库
 Compiler/Lisp/HostBridge.cs         编译期反射接口 + 反射内建安装
 Compiler/Comptime/ComptimeHost.cs   程序声明快照（给反射用）
 Compiler/Comptime/ComptimeExpander.cs  comptime 求值 / 分支裁剪 / const 注入
-Compiler/Semantics/Types.cs         SgType
+Compiler/Semantics/Types.cs         KnType
 Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
 Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）+ 符号表
 Compiler/Semantics/SymbolTable.cs    Symbol / NameOccurrence（编辑器用）
@@ -1515,7 +1515,7 @@ Compiler/Lsp/ReferencesProvider.cs  引用位置、重命名编辑、新名字�
 Compiler/Lsp/FoldingRangeProvider.cs 按文本扫 {} 与 /* */ 的折叠区间
 editors/vscode/                     零依赖的最小 VS Code 客户端 + 语法高亮
 Compiler/Semantics/Specializer.cs   泛型 AST 深拷贝 + 类型参数替换
-Compiler/Runtime/RuntimeValue.cs    SgValue / SgObject / SgRuntimeError
+Compiler/Runtime/RuntimeValue.cs    KnValue / KnObject / KnRuntimeError
 Compiler/Runtime/Interpreter.cs     解释器（v1 后端，语义的规范）
 Compiler/Backend/CppEmitter.cs       C++ 后端：AST + CheckResult → 一个 .cpp 文件
 Compiler/Backend/knot_rt.hpp       随每个程序一起输出的 C++ 运行时（约 800 行，EmbeddedResource 嵌进 knot.exe）
@@ -1531,7 +1531,7 @@ Compiler/Backend/CBackend.cs        生成文件、找 g++、调用它
 2. **untyped 常量靠"pin"落地**
    类型检查给每个表达式记一个自然类型（可能是 untyped），消费点调用 `Pin(expr, target)`：
    untyped int → int64/float64、untyped float → float64 时，把该节点及其子树整体标成目标类型。
-   解释器在求值每个节点后查这张表做一次 `Coerce`（`SgInt ↔ SgFloat`），于是隐式转换只在正确的位置发生。
+   解释器在求值每个节点后查这张表做一次 `Coerce`（`KnKind.Int ↔ KnKind.Float`），于是隐式转换只在正确的位置发生。
 3. **两遍式可见性**：private 按包判定，`_currentPackage` 贯穿检查过程；class 的属性/方法同样按声明所在包判定。
 4. **错误可定位**：每个 token 带 `File:Line:Col`，lisp 错误会挂在 `comptime` 的位置上：
 
@@ -1722,7 +1722,7 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 **泛型三阶段（已全部落地）**：
 
 - **Phase A ✅**：内置 `List[T]` / `Map[K, V]`——类型实参、字面量、下标、内建函数、
-  引用语义与 nil；解释器里它们是两种 `SgKind`。这一阶段**完全不碰 comptime**。
+  引用语义与 nil；解释器里它们是两种 `KnKind`。这一阶段**完全不碰 comptime**。
 - **Phase B ✅**：自定义泛型 `class Box[T]` / 泛型函数，**单态化**（按实例深拷贝未展开的 AST →
   起名 `Box[int64]` → 独立类型检查 → 实例上限 200）。没有 interface/约束，所以泛型体只能按实例
   检查（C++ 模板式），错误带 `in instantiation Box[Point].Sum` 上下文。

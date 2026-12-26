@@ -30,7 +30,7 @@ public abstract class Decl : Node {
 }
 
 /// <summary>A type reference as written in source: <c>int64</c>, <c>Point</c>, <c>List[int64]</c>,
-/// <c>Map[string, List[int]]</c>. Resolved to an <c>SgType</c> by the checker.</summary>
+/// <c>Map[string, List[int]]</c>. Resolved to an <c>KnType</c> by the checker.</summary>
 public sealed class TypeRef : Node {
     public string Name { get; }
     public List<TypeRef> Args { get; }

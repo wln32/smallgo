@@ -38,8 +38,8 @@ public sealed class Interpreter {
     private sealed class DeferredCall {
         public FuncInfo? Method;            // a method of a class: the receiver is the first argument
         public FuncInfo? Function;          // a free function, a static function, a closure's code
-        public SgValue Callee = SgValue.Nil; // a function value (function or closure)
-        public SgValue[] Args = Array.Empty<SgValue>();
+        public KnValue Callee = KnValue.Nil; // a function value (function or closure)
+        public KnValue[] Args = Array.Empty<KnValue>();
         public string? Builtin;
         public SourcePos Position;
     }
@@ -60,7 +60,7 @@ public sealed class Interpreter {
     private int _depth;
 
     /// <summary>The value the last 'return' produced; read right after a block reports Flow.Return.</summary>
-    private SgValue _returnValue = SgValue.Nil;
+    private KnValue _returnValue = KnValue.Nil;
 
     public Interpreter(CheckResult info, TextWriter output) {
         _info = info;
@@ -133,14 +133,14 @@ public sealed class Interpreter {
             : _currentPackage + "." + name;
 
     /// <summary>An identifier: a local (simple name), else a program-level name of this package.</summary>
-    private SgValue LookupIdent(IdentExpr id, Env env) {
+    private KnValue LookupIdent(IdentExpr id, Env env) {
         string name = id.Name;
         string mapped = id.ResolvedName ?? MapName(name);
         if (mapped != name && _root.TryGet(mapped, out var global)) return global;
         if (env.TryGet(name, out var value)) return value;
         // a function name in a value position: the function itself (C1 first-class functions)
-        if (LookupFunction(name) is { } fn) return SgValue.Function(fn);
-        throw new SgRuntimeError(id.Pos, $"internal error: unresolved identifier '{name}'");
+        if (LookupFunction(name) is { } fn) return KnValue.Function(fn);
+        throw new KnRuntimeError(id.Pos, $"internal error: unresolved identifier '{name}'");
     }
 
     private FuncInfo? LookupFunction(string name) {
@@ -150,38 +150,38 @@ public sealed class Interpreter {
     }
 
     private sealed class Env {
-        private readonly Dictionary<string, SgValue> _vars = new();
+        private readonly Dictionary<string, KnValue> _vars = new();
         private readonly Env? _parent;
 
         public Env(Env? parent) {
             _parent = parent;
         }
 
-        public void Define(string name, SgValue value) => _vars[name] = value;
+        public void Define(string name, KnValue value) => _vars[name] = value;
 
-        public SgValue Get(string name, SourcePos pos) {
+        public KnValue Get(string name, SourcePos pos) {
             for (var env = this; env != null; env = env._parent) {
                 if (env._vars.TryGetValue(name, out var v)) return v;
             }
-            throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+            throw new KnRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
         }
 
-        public bool TryGet(string name, out SgValue value) {
+        public bool TryGet(string name, out KnValue value) {
             for (var env = this; env != null; env = env._parent) {
                 if (env._vars.TryGetValue(name, out value!)) return true;
             }
-            value = SgValue.Nil;
+            value = KnValue.Nil;
             return false;
         }
 
-        public void Set(string name, SgValue value, SourcePos pos) {
+        public void Set(string name, KnValue value, SourcePos pos) {
             for (var env = this; env != null; env = env._parent) {
                 if (env._vars.ContainsKey(name)) {
                     env._vars[name] = value;
                     return;
                 }
             }
-            throw new SgRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
+            throw new KnRuntimeError(pos, $"internal error: unresolved identifier '{name}'");
         }
     }
 
@@ -209,22 +209,22 @@ public sealed class Interpreter {
         InitializeGlobals();
 
         if (!_info.Functions.TryGetValue("main", out var main)) {
-            throw new SgRuntimeError(SourcePos.None, "no 'main' function found: Knot programs start at func main()");
+            throw new KnRuntimeError(SourcePos.None, "no 'main' function found: Knot programs start at func main()");
         }
         if (main.ParamNames.Length != 0) {
-            throw new SgRuntimeError(main.Pos, "'main' must not take parameters");
+            throw new KnRuntimeError(main.Pos, "'main' must not take parameters");
         }
         if (main.ReturnType.Kind != TypeKind.Void) {
-            throw new SgRuntimeError(main.Pos, "'main' must not return a value");
+            throw new KnRuntimeError(main.Pos, "'main' must not return a value");
         }
-        CallFunction(main, Array.Empty<SgValue>(), main.Pos);
+        CallFunction(main, Array.Empty<KnValue>(), main.Pos);
 
     }
 
     private void InitializeGlobals() {
         foreach (var g in _info.GlobalOrder) {
             Enter(g.File);
-            SgValue value = g.Init != null ? Eval(g.Init, _root) : SgValue.Zero(g.Type);
+            KnValue value = g.Init != null ? Eval(g.Init, _root) : KnValue.Zero(g.Type);
             _root.Define(g.Name, value);
         }
     }
@@ -258,14 +258,14 @@ public sealed class Interpreter {
                 return ExecBlock(b, env);
 
             case ErrorStmt:
-                throw new SgRuntimeError(stmt.Pos, "internal error: a statement failed to parse");
+                throw new KnRuntimeError(stmt.Pos, "internal error: a statement failed to parse");
 
             case LocalVarDecl v: {
-                SgValue value;
+                KnValue value;
                 if (v.Init != null) {
                     value = Eval(v.Init, env);
                 } else {
-                    value = _info.Types.TryGetValue(v, out var t) ? SgValue.Zero(t) : SgValue.Nil;
+                    value = _info.Types.TryGetValue(v, out var t) ? KnValue.Zero(t) : KnValue.Nil;
                 }
                 env.Define(v.Name, value);
                 break;
@@ -289,13 +289,13 @@ public sealed class Interpreter {
 
             case IncDecStmt id: {
                 ReadModifyWrite(id.Target, env, current => {
-                    if (current.Kind == SgKind.Int) {
-                        return SgValue.Int(id.IsIncrement ? unchecked(current.IntValue + 1) : unchecked(current.IntValue - 1));
+                    if (current.Kind == KnKind.Int) {
+                        return KnValue.Int(id.IsIncrement ? unchecked(current.IntValue + 1) : unchecked(current.IntValue - 1));
                     }
-                    if (current.Kind == SgKind.Float) {
-                        return SgValue.Float(id.IsIncrement ? current.FloatValue + 1 : current.FloatValue - 1);
+                    if (current.Kind == KnKind.Float) {
+                        return KnValue.Float(id.IsIncrement ? current.FloatValue + 1 : current.FloatValue - 1);
                     }
-                    throw new SgRuntimeError(id.Pos, $"internal error: '{(id.IsIncrement ? "++" : "--")}' on a non-numeric value");
+                    throw new KnRuntimeError(id.Pos, $"internal error: '{(id.IsIncrement ? "++" : "--")}' on a non-numeric value");
                 });
                 break;
             }
@@ -355,8 +355,8 @@ public sealed class Interpreter {
 
             case MultiAssignStmt m: {
                 var value = Eval(m.Value, env);
-                if (value.Kind != SgKind.Tuple) {
-                    throw new SgRuntimeError(m.Pos, "internal error: tuple deconstruction of a non-tuple");
+                if (value.Kind != KnKind.Tuple) {
+                    throw new KnRuntimeError(m.Pos, "internal error: tuple deconstruction of a non-tuple");
                 }
                 var items = value.TupleItems!;
                 for (int i = 0; i < m.Names.Count && i < items.Length; i++) {
@@ -375,7 +375,7 @@ public sealed class Interpreter {
                 return Flow.Continue;
 
             default:
-                throw new SgRuntimeError(stmt.Pos, "internal error: cannot execute this statement");
+                throw new KnRuntimeError(stmt.Pos, "internal error: cannot execute this statement");
         }
         return Flow.Normal;
     }
@@ -388,12 +388,12 @@ public sealed class Interpreter {
         bool perIteration = MayCaptureLoopVariable(range);
         var loopEnv = new Env(env);
 
-        if (subject.Kind == SgKind.List) {
+        if (subject.Kind == KnKind.List) {
             var items = subject.ListValue!;
             int count = items.Count; // the length is captured once, like Go's range over a slice
             for (int i = 0; i < count; i++) {
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
-                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(i));
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, KnValue.Int(i));
                 if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, items[i]);
                 var flow = ExecBlock(range.Body, iterationEnv);
                 if (flow == Flow.Break) break;
@@ -402,9 +402,9 @@ public sealed class Interpreter {
             return Flow.Normal;
         }
 
-        if (subject.Kind == SgKind.Map) {
+        if (subject.Kind == KnKind.Map) {
             var map = subject.MapValue!;
-            foreach (var key in SgValue.SortedKeys(map)) {
+            foreach (var key in KnValue.SortedKeys(map)) {
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
                 if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, key.ToValue());
                 if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, map[key]);
@@ -416,11 +416,11 @@ public sealed class Interpreter {
         }
 
         // 'for i := range n': n counts 0..n-1
-        if (subject.Kind == SgKind.Int) {
+        if (subject.Kind == KnKind.Int) {
             for (long i = 0; i < subject.IntValue; i++) {
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
-                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(i));
-                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, SgValue.Int(i));
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, KnValue.Int(i));
+                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, KnValue.Int(i));
                 var flow = ExecBlock(range.Body, iterationEnv);
                 if (flow == Flow.Break) break;
                 if (flow == Flow.Return) return Flow.Return;
@@ -430,7 +430,7 @@ public sealed class Interpreter {
 
         // 'for i, ch := range s': one iteration per UTF-8 code point. The index is the byte
         // offset, and the character is a one-character string - Knot has no rune type.
-        if (subject.Kind == SgKind.String) {
+        if (subject.Kind == KnKind.String) {
             string text = subject.StringValue ?? "";
             int at = 0;
             long byteOffset = 0;
@@ -438,8 +438,8 @@ public sealed class Interpreter {
                 int width = char.IsHighSurrogate(text[at]) && at + 1 < text.Length ? 2 : 1;
                 string character = text.Substring(at, width);
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
-                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, SgValue.Int(byteOffset));
-                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, SgValue.String(character));
+                if (range.KeyName is not null and not "_") iterationEnv.Define(range.KeyName, KnValue.Int(byteOffset));
+                if (range.ValueName is not null and not "_") iterationEnv.Define(range.ValueName, KnValue.String(character));
                 at += width;
                 byteOffset += Encoding.UTF8.GetByteCount(character);
                 var flow = ExecBlock(range.Body, iterationEnv);
@@ -454,18 +454,18 @@ public sealed class Interpreter {
         if (_info.RangeIterators.TryGetValue(range, out var iterator)) {
             string subjectName = _info.Types.TryGetValue(range.Subject, out var subjectStatic)
                 ? subjectStatic.Display : "value";
-            if (subject.Kind == SgKind.Nil) {
-                throw new SgRuntimeError(range.Pos,
+            if (subject.Kind == KnKind.Nil) {
+                throw new KnRuntimeError(range.Pos,
                     $"nil pointer dereference: cannot call method 'Next' on a nil {subjectName}");
             }
             var obj = subject.ObjectValue!;
             if (!obj.Class.Methods.TryGetValue("Next", out var next)) {
-                throw new SgRuntimeError(range.Pos, $"internal error: class '{obj.Class.Name}' has no method 'Next'");
+                throw new KnRuntimeError(range.Pos, $"internal error: class '{obj.Class.Name}' has no method 'Next'");
             }
             while (true) {
-                var step = CallMethod(next, obj, Array.Empty<SgValue>(), range.Pos);
-                if (step.Kind != SgKind.Tuple || step.TupleItems!.Length != 2) {
-                    throw new SgRuntimeError(range.Pos, "internal error: 'Next' did not return a (value, bool) tuple");
+                var step = CallMethod(next, obj, Array.Empty<KnValue>(), range.Pos);
+                if (step.Kind != KnKind.Tuple || step.TupleItems!.Length != 2) {
+                    throw new KnRuntimeError(range.Pos, "internal error: 'Next' did not return a (value, bool) tuple");
                 }
                 if (!step.TupleItems[1].BoolValue) break;
                 var iterationEnv = perIteration ? new Env(env) : loopEnv;
@@ -539,14 +539,14 @@ public sealed class Interpreter {
     /// Reads and writes the same place: <c>p.x += 1</c>, <c>p.x++</c>. The receiver expression is
     /// evaluated once, so a computed property's getter and setter run against the same object.
     /// </summary>
-    private void ReadModifyWrite(Expr target, Env env, Func<SgValue, SgValue> next) {
+    private void ReadModifyWrite(Expr target, Env env, Func<KnValue, KnValue> next) {
         if (target is SelectorExpr sel) {
             var receiver = Eval(sel.Target, env);
-            if (receiver.Kind == SgKind.Nil) {
-                throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot write property '{sel.Name}' of a nil {TypeName(sel.Target)}");
+            if (receiver.Kind == KnKind.Nil) {
+                throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot write property '{sel.Name}' of a nil {TypeName(sel.Target)}");
             }
-            if (receiver.Kind != SgKind.Object) {
-                throw new SgRuntimeError(sel.Pos, $"internal error: cannot write property '{sel.Name}' of a non-class value");
+            if (receiver.Kind != KnKind.Object) {
+                throw new KnRuntimeError(sel.Pos, $"internal error: cannot write property '{sel.Name}' of a non-class value");
             }
             var obj = receiver.ObjectValue!;
             var current = ReadProperty(obj, sel.Name, sel.Pos);
@@ -556,15 +556,15 @@ public sealed class Interpreter {
         if (target is IndexExpr idx) {
             // the container and the indexes are evaluated once, then read, changed and written back
             var container = Eval(idx.Target, env);
-            if (container.Kind == SgKind.Object) {
+            if (container.Kind == KnKind.Object) {
                 var instance = container.ObjectValue!;
                 var indexer = instance.Class.Indexer;
                 if (indexer?.Getter == null || indexer.Setter == null) {
-                    throw new SgRuntimeError(idx.Pos, $"class '{instance.Class.Name}' has no readable and writable indexer");
+                    throw new KnRuntimeError(idx.Pos, $"class '{instance.Class.Name}' has no readable and writable indexer");
                 }
                 var indices = IndexValues(instance, idx, env);
                 var updated = next(CallMethod(indexer.Getter, instance, indices, idx.Pos));
-                var setArgs = new SgValue[indices.Length + 1];
+                var setArgs = new KnValue[indices.Length + 1];
                 Array.Copy(indices, setArgs, indices.Length);
                 setArgs[indices.Length] = updated;
                 CallMethod(indexer.Setter, instance, setArgs, idx.Pos);
@@ -577,33 +577,33 @@ public sealed class Interpreter {
     }
 
     /// <summary>An auto-property reads its backing slot, a computed one calls its hidden getter.</summary>
-    private SgValue ReadProperty(SgObject obj, string name, SourcePos pos) {
+    private KnValue ReadProperty(KnObject obj, string name, SourcePos pos) {
         if (!obj.Class.PropertyByName.TryGetValue(name, out var property)) {
-            throw new SgRuntimeError(pos, $"internal error: class '{obj.Class.Name}' has no property '{name}'");
+            throw new KnRuntimeError(pos, $"internal error: class '{obj.Class.Name}' has no property '{name}'");
         }
         if (property.BackingIndex >= 0) return obj.Fields[property.BackingIndex];
         if (property.Getter == null) {
-            throw new SgRuntimeError(pos, $"property '{name}' of class '{obj.Class.Name}' has no getter");
+            throw new KnRuntimeError(pos, $"property '{name}' of class '{obj.Class.Name}' has no getter");
         }
-        return CallMethod(property.Getter, obj, Array.Empty<SgValue>(), pos);
+        return CallMethod(property.Getter, obj, Array.Empty<KnValue>(), pos);
     }
 
     /// <summary>An auto-property writes its backing slot, a computed one calls its hidden setter.</summary>
-    private void WriteProperty(SgObject obj, string name, SgValue value, SourcePos pos) {
+    private void WriteProperty(KnObject obj, string name, KnValue value, SourcePos pos) {
         if (!obj.Class.PropertyByName.TryGetValue(name, out var property)) {
-            throw new SgRuntimeError(pos, $"internal error: class '{obj.Class.Name}' has no property '{name}'");
+            throw new KnRuntimeError(pos, $"internal error: class '{obj.Class.Name}' has no property '{name}'");
         }
         if (property.BackingIndex >= 0) {
             obj.Fields[property.BackingIndex] = value;
             return;
         }
         if (property.Setter == null) {
-            throw new SgRuntimeError(pos, $"property '{name}' of class '{obj.Class.Name}' has no setter");
+            throw new KnRuntimeError(pos, $"property '{name}' of class '{obj.Class.Name}' has no setter");
         }
         CallMethod(property.Setter, obj, new[] { value }, pos);
     }
 
-    private void AssignTo(Expr target, SgValue value, Env env) {
+    private void AssignTo(Expr target, KnValue value, Env env) {
         switch (target) {
             case IdentExpr id:
                 env.Set(id.Name, value, id.Pos);
@@ -611,11 +611,11 @@ public sealed class Interpreter {
 
             case SelectorExpr sel: {
                 var obj = Eval(sel.Target, env);
-                if (obj.Kind == SgKind.Nil) {
-                    throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot write property '{sel.Name}' of a nil {TypeName(sel.Target)}");
+                if (obj.Kind == KnKind.Nil) {
+                    throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot write property '{sel.Name}' of a nil {TypeName(sel.Target)}");
                 }
-                if (obj.Kind != SgKind.Object) {
-                    throw new SgRuntimeError(sel.Pos, $"internal error: cannot write property '{sel.Name}' of a non-class value");
+                if (obj.Kind != KnKind.Object) {
+                    throw new KnRuntimeError(sel.Pos, $"internal error: cannot write property '{sel.Name}' of a non-class value");
                 }
                 WriteProperty(obj.ObjectValue!, sel.Name, value, sel.Pos);
                 break;
@@ -624,98 +624,98 @@ public sealed class Interpreter {
             case IndexExpr idx: {
                 var container = Eval(idx.Target, env);
                 // a class with an indexer: the write goes through its setter
-                if (container.Kind == SgKind.Object) {
+                if (container.Kind == KnKind.Object) {
                     CallIndexer(container.ObjectValue!, idx, env, value, idx.Pos);
                     break;
                 }
-                if (container.Kind == SgKind.Nil && _info.Types.TryGetValue(idx.Target, out var classType) && classType.IsClass) {
-                    throw new SgRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {classType.Display}");
+                if (container.Kind == KnKind.Nil && _info.Types.TryGetValue(idx.Target, out var classType) && classType.IsClass) {
+                    throw new KnRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {classType.Display}");
                 }
                 var index = Eval(idx.Indices[0], env);
-                if (container.Kind == SgKind.List) {
+                if (container.Kind == KnKind.List) {
                     var items = container.ListValue!;
-                    if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: list index must be int64");
+                    if (index.Kind != KnKind.Int) throw new KnRuntimeError(idx.Pos, "internal error: list index must be int64");
                     long i = index.IntValue;
                     if (i < 0 || i >= items.Count) {
-                        throw new SgRuntimeError(idx.Pos, $"index out of range [{i}] with length {items.Count}");
+                        throw new KnRuntimeError(idx.Pos, $"index out of range [{i}] with length {items.Count}");
                     }
                     items[(int)i] = value;
                     break;
                 }
-                if (container.Kind == SgKind.Map) {
-                    container.MapValue![SgMapKey.Of(index, idx.Pos)] = value;
+                if (container.Kind == KnKind.Map) {
+                    container.MapValue![KnMapKey.Of(index, idx.Pos)] = value;
                     break;
                 }
-                if (container.Kind == SgKind.Nil) {
+                if (container.Kind == KnKind.Nil) {
                     if (_info.Types.TryGetValue(idx.Target, out var targetType) && targetType.Kind == TypeKind.Map) {
-                        throw new SgRuntimeError(idx.Pos, "assignment to entry in a nil map (create one with Map[K, V]{})");
+                        throw new KnRuntimeError(idx.Pos, "assignment to entry in a nil map (create one with Map[K, V]{})");
                     }
-                    throw new SgRuntimeError(idx.Pos, "index out of range: cannot assign into a nil list");
+                    throw new KnRuntimeError(idx.Pos, "index out of range: cannot assign into a nil list");
                 }
-                throw new SgRuntimeError(idx.Pos, $"internal error: cannot assign into {TypeWords.Describe(container.Kind)}");
+                throw new KnRuntimeError(idx.Pos, $"internal error: cannot assign into {TypeWords.Describe(container.Kind)}");
             }
 
             default:
-                throw new SgRuntimeError(target.Pos, "internal error: invalid assignment target");
+                throw new KnRuntimeError(target.Pos, "internal error: invalid assignment target");
         }
     }
 
-    private SgValue ApplyCompound(string op, SgValue left, SgValue right, SourcePos pos) {
+    private KnValue ApplyCompound(string op, KnValue left, KnValue right, SourcePos pos) {
         switch (op) {
             case "+=":
-                if (left.Kind == SgKind.String) return SgValue.String(left.StringValue + right.StringValue);
-                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) return SgValue.Int(unchecked(left.IntValue + right.IntValue));
-                return SgValue.Float(AsDouble(left, pos) + AsDouble(right, pos));
+                if (left.Kind == KnKind.String) return KnValue.String(left.StringValue + right.StringValue);
+                if (left.Kind == KnKind.Int && right.Kind == KnKind.Int) return KnValue.Int(unchecked(left.IntValue + right.IntValue));
+                return KnValue.Float(AsDouble(left, pos) + AsDouble(right, pos));
             case "-=":
-                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) return SgValue.Int(unchecked(left.IntValue - right.IntValue));
-                return SgValue.Float(AsDouble(left, pos) - AsDouble(right, pos));
+                if (left.Kind == KnKind.Int && right.Kind == KnKind.Int) return KnValue.Int(unchecked(left.IntValue - right.IntValue));
+                return KnValue.Float(AsDouble(left, pos) - AsDouble(right, pos));
             case "*=":
-                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) return SgValue.Int(unchecked(left.IntValue * right.IntValue));
-                return SgValue.Float(AsDouble(left, pos) * AsDouble(right, pos));
+                if (left.Kind == KnKind.Int && right.Kind == KnKind.Int) return KnValue.Int(unchecked(left.IntValue * right.IntValue));
+                return KnValue.Float(AsDouble(left, pos) * AsDouble(right, pos));
             case "/=":
-                if (left.Kind == SgKind.Int && right.Kind == SgKind.Int) {
-                    if (right.IntValue == 0) throw new SgRuntimeError(pos, "integer division by zero");
-                    return SgValue.Int(left.IntValue / right.IntValue);
+                if (left.Kind == KnKind.Int && right.Kind == KnKind.Int) {
+                    if (right.IntValue == 0) throw new KnRuntimeError(pos, "integer division by zero");
+                    return KnValue.Int(left.IntValue / right.IntValue);
                 }
-                return SgValue.Float(AsDouble(left, pos) / AsDouble(right, pos));
+                return KnValue.Float(AsDouble(left, pos) / AsDouble(right, pos));
             default:
-                throw new SgRuntimeError(pos, $"internal error: unknown assignment operator '{op}'");
+                throw new KnRuntimeError(pos, $"internal error: unknown assignment operator '{op}'");
         }
     }
 
     // ------------------------------------------------------------- expressions
 
-    private SgValue Eval(Expr expr, Env env) {
+    private KnValue Eval(Expr expr, Env env) {
         var value = EvalRaw(expr, env);
         // what the node's static type asks of the value, worked out once (see PrepareAst): most
         // expressions ask for nothing, and asking should cost a field read, not a lookup
         switch (expr.Coercion) {
             case CoerceKind.Int32:
                 return value.Kind switch {
-                    SgKind.Float => SgValue.Int(Wrap32((long)value.FloatValue)),
-                    SgKind.Int => SgValue.Int(Wrap32(value.IntValue)),
+                    KnKind.Float => KnValue.Int(Wrap32((long)value.FloatValue)),
+                    KnKind.Int => KnValue.Int(Wrap32(value.IntValue)),
                     _ => value,
                 };
             case CoerceKind.Int:
-                return value.Kind == SgKind.Float ? SgValue.Int((long)value.FloatValue) : value;
+                return value.Kind == KnKind.Float ? KnValue.Int((long)value.FloatValue) : value;
             case CoerceKind.Float:
-                return value.Kind == SgKind.Int ? SgValue.Float(value.IntValue) : value;
+                return value.Kind == KnKind.Int ? KnValue.Float(value.IntValue) : value;
             default:
                 return value;
         }
     }
 
-    private SgValue EvalRaw(Expr expr, Env env) {
+    private KnValue EvalRaw(Expr expr, Env env) {
         Step();
         switch (expr) {
-            case IntLit i: return SgValue.Int(i.Value);
-            case FloatLit f: return SgValue.Float(f.Value);
-            case RuneLit r: return SgValue.Int(r.Value);      // a code point, held as an int32
-            case StringLit s: return SgValue.String(s.Value);
-            case BoolLit b: return SgValue.Bool(b.Value);
-            case NilLit: return SgValue.Nil;
+            case IntLit i: return KnValue.Int(i.Value);
+            case FloatLit f: return KnValue.Float(f.Value);
+            case RuneLit r: return KnValue.Int(r.Value);      // a code point, held as an int32
+            case StringLit s: return KnValue.String(s.Value);
+            case BoolLit b: return KnValue.Bool(b.Value);
+            case NilLit: return KnValue.Nil;
             case ErrorExpr:
-                throw new SgRuntimeError(expr.Pos, "internal error: an expression failed to parse");
+                throw new KnRuntimeError(expr.Pos, "internal error: an expression failed to parse");
             case IdentExpr id: return LookupIdent(id, env);
             case UnaryExpr u: return EvalUnary(u, env);
             case BinaryExpr b: return EvalBinary(b, env);
@@ -730,33 +730,33 @@ public sealed class Interpreter {
             case MapLitExpr lit: return EvalMapLiteral(lit, env);
             case TupleLitExpr lit: return EvalTupleLiteral(lit, env);
             case ComptimeExpr ce:
-                throw new SgRuntimeError(ce.Pos, "internal error: a comptime expression survived expansion");
+                throw new KnRuntimeError(ce.Pos, "internal error: a comptime expression survived expansion");
             default:
-                throw new SgRuntimeError(expr.Pos, "internal error: cannot evaluate this expression");
+                throw new KnRuntimeError(expr.Pos, "internal error: cannot evaluate this expression");
         }
     }
 
-    private SgValue EvalUnary(UnaryExpr u, Env env) {
+    private KnValue EvalUnary(UnaryExpr u, Env env) {
         var operand = Eval(u.Operand, env);
-        if (operand.Kind == SgKind.Nil) return SgValue.Nil; // lifted negation of an empty Nullable
-        if (u.Op == "!") return SgValue.Bool(!operand.BoolValue);
-        if (operand.Kind == SgKind.Int) return SgValue.Int(unchecked(-operand.IntValue));
-        return SgValue.Float(-operand.FloatValue);
+        if (operand.Kind == KnKind.Nil) return KnValue.Nil; // lifted negation of an empty Nullable
+        if (u.Op == "!") return KnValue.Bool(!operand.BoolValue);
+        if (operand.Kind == KnKind.Int) return KnValue.Int(unchecked(-operand.IntValue));
+        return KnValue.Float(-operand.FloatValue);
     }
 
-    private SgValue EvalBinary(BinaryExpr b, Env env) {
+    private KnValue EvalBinary(BinaryExpr b, Env env) {
         // '??' evaluates its right side only when the left one is nil
         if (b.Op == "??") {
             var coalesceLeft = Eval(b.Left, env);
-            return coalesceLeft.Kind == SgKind.Nil ? Eval(b.Right, env) : coalesceLeft;
+            return coalesceLeft.Kind == KnKind.Nil ? Eval(b.Right, env) : coalesceLeft;
         }
         if (b.Op == "&&") {
             var left = Eval(b.Left, env);
-            return SgValue.Bool(left.BoolValue && Eval(b.Right, env).BoolValue);
+            return KnValue.Bool(left.BoolValue && Eval(b.Right, env).BoolValue);
         }
         if (b.Op == "||") {
             var left = Eval(b.Left, env);
-            return SgValue.Bool(left.BoolValue || Eval(b.Right, env).BoolValue);
+            return KnValue.Bool(left.BoolValue || Eval(b.Right, env).BoolValue);
         }
 
         var l = Eval(b.Left, env);
@@ -764,51 +764,51 @@ public sealed class Interpreter {
 
         // lifted operators: an operand without a value turns arithmetic into "no value" and a
         // relational comparison into false (C# semantics). Non-nullable operands are never nil.
-        if (l.Kind == SgKind.Nil || r.Kind == SgKind.Nil) {
+        if (l.Kind == KnKind.Nil || r.Kind == KnKind.Nil) {
             switch (b.Op) {
-                case "==": return SgValue.Bool(l.Kind == SgKind.Nil && r.Kind == SgKind.Nil);
-                case "!=": return SgValue.Bool(!(l.Kind == SgKind.Nil && r.Kind == SgKind.Nil));
+                case "==": return KnValue.Bool(l.Kind == KnKind.Nil && r.Kind == KnKind.Nil);
+                case "!=": return KnValue.Bool(!(l.Kind == KnKind.Nil && r.Kind == KnKind.Nil));
                 case "+":
                 case "-":
                 case "*":
                 case "/":
                 case "%":
-                    return SgValue.Nil;
+                    return KnValue.Nil;
                 case "<":
                 case "<=":
                 case ">":
                 case ">=":
-                    return SgValue.False;
+                    return KnValue.False;
             }
         }
 
         switch (b.Op) {
             case "+":
-                if (l.Kind == SgKind.String) return SgValue.String(l.StringValue + r.StringValue);
-                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) return SgValue.Int(unchecked(l.IntValue + r.IntValue));
-                return SgValue.Float(AsDouble(l, b.Pos) + AsDouble(r, b.Pos));
+                if (l.Kind == KnKind.String) return KnValue.String(l.StringValue + r.StringValue);
+                if (l.Kind == KnKind.Int && r.Kind == KnKind.Int) return KnValue.Int(unchecked(l.IntValue + r.IntValue));
+                return KnValue.Float(AsDouble(l, b.Pos) + AsDouble(r, b.Pos));
 
             case "-":
-                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) return SgValue.Int(unchecked(l.IntValue - r.IntValue));
-                return SgValue.Float(AsDouble(l, b.Pos) - AsDouble(r, b.Pos));
+                if (l.Kind == KnKind.Int && r.Kind == KnKind.Int) return KnValue.Int(unchecked(l.IntValue - r.IntValue));
+                return KnValue.Float(AsDouble(l, b.Pos) - AsDouble(r, b.Pos));
 
             case "*":
-                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) return SgValue.Int(unchecked(l.IntValue * r.IntValue));
-                return SgValue.Float(AsDouble(l, b.Pos) * AsDouble(r, b.Pos));
+                if (l.Kind == KnKind.Int && r.Kind == KnKind.Int) return KnValue.Int(unchecked(l.IntValue * r.IntValue));
+                return KnValue.Float(AsDouble(l, b.Pos) * AsDouble(r, b.Pos));
 
             case "/":
-                if (l.Kind == SgKind.Int && r.Kind == SgKind.Int) {
-                    if (r.IntValue == 0) throw new SgRuntimeError(b.Pos, "integer division by zero");
-                    return SgValue.Int(l.IntValue / r.IntValue);
+                if (l.Kind == KnKind.Int && r.Kind == KnKind.Int) {
+                    if (r.IntValue == 0) throw new KnRuntimeError(b.Pos, "integer division by zero");
+                    return KnValue.Int(l.IntValue / r.IntValue);
                 }
-                return SgValue.Float(AsDouble(l, b.Pos) / AsDouble(r, b.Pos));
+                return KnValue.Float(AsDouble(l, b.Pos) / AsDouble(r, b.Pos));
 
             case "%":
-                if (r.IntValue == 0) throw new SgRuntimeError(b.Pos, "integer division by zero");
-                return SgValue.Int(l.IntValue % r.IntValue);
+                if (r.IntValue == 0) throw new KnRuntimeError(b.Pos, "integer division by zero");
+                return KnValue.Int(l.IntValue % r.IntValue);
 
-            case "==": return SgValue.Bool(AreEqual(l, r));
-            case "!=": return SgValue.Bool(!AreEqual(l, r));
+            case "==": return KnValue.Bool(AreEqual(l, r));
+            case "!=": return KnValue.Bool(!AreEqual(l, r));
 
             case "<":
             case "<=":
@@ -816,14 +816,14 @@ public sealed class Interpreter {
             case ">=": {
                 int cmp = Compare(l, r, b.Pos);
                 return b.Op switch {
-                    "<" => SgValue.Bool(cmp < 0),
-                    "<=" => SgValue.Bool(cmp <= 0),
-                    ">" => SgValue.Bool(cmp > 0),
-                    _ => SgValue.Bool(cmp >= 0),
+                    "<" => KnValue.Bool(cmp < 0),
+                    "<=" => KnValue.Bool(cmp <= 0),
+                    ">" => KnValue.Bool(cmp > 0),
+                    _ => KnValue.Bool(cmp >= 0),
                 };
             }
         }
-        throw new SgRuntimeError(b.Pos, $"internal error: unknown operator '{b.Op}'");
+        throw new KnRuntimeError(b.Pos, $"internal error: unknown operator '{b.Op}'");
     }
 
     /// <summary>
@@ -835,46 +835,46 @@ public sealed class Interpreter {
     /// Capture is by reference: the Env objects are shared, so a closure that assigns a captured
     /// variable changes the variable the enclosing function sees.
     /// </summary>
-    private SgValue EvalFuncLiteral(FuncLitExpr lit, Env env) {
+    private KnValue EvalFuncLiteral(FuncLitExpr lit, Env env) {
         if (!_info.Literals.TryGetValue(lit, out var info)) {
-            throw new SgRuntimeError(lit.Pos, "internal error: a function literal was not checked");
+            throw new KnRuntimeError(lit.Pos, "internal error: a function literal was not checked");
         }
-        return SgValue.Closure(info, env);
+        return KnValue.Closure(info, env);
     }
 
     /// <summary>Runs a closure: the parameters go into a fresh scope whose parent is the capture.</summary>
-    private SgValue CallClosure(SgValue closure, SgValue[] args, SourcePos callPos) {
+    private KnValue CallClosure(KnValue closure, KnValue[] args, SourcePos callPos) {
         var fn = closure.FunctionValue!;
         var captured = (Env)closure.ClosureEnv!;
         var env = new Env(captured);
         for (int i = 0; i < fn.ParamNames.Length; i++) env.Define(fn.ParamNames[i], args[i]);
         return ExecuteBody(fn, env, callPos);
     }
-    private SgValue EvalIs(IsExpr isExpr, Env env) {
-        if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return SgValue.Bool(false);
-        if (check.Static) return SgValue.Bool(check.Result);
-        return SgValue.Bool(MatchesType(Eval(isExpr.Target, env), check.Type));
+    private KnValue EvalIs(IsExpr isExpr, Env env) {
+        if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return KnValue.Bool(false);
+        if (check.Static) return KnValue.Bool(check.Result);
+        return KnValue.Bool(MatchesType(Eval(isExpr.Target, env), check.Type));
     }
 
-    private static bool MatchesType(SgValue value, SgType type) {
+    private static bool MatchesType(KnValue value, KnType type) {
         switch (type.Kind) {
-            case TypeKind.Int: return value.Kind == SgKind.Int;
-            case TypeKind.Float: return value.Kind == SgKind.Float;
-            case TypeKind.Bool: return value.Kind == SgKind.Bool;
-            case TypeKind.String: return value.Kind == SgKind.String;
+            case TypeKind.Int: return value.Kind == KnKind.Int;
+            case TypeKind.Float: return value.Kind == KnKind.Float;
+            case TypeKind.Bool: return value.Kind == KnKind.Bool;
+            case TypeKind.String: return value.Kind == KnKind.String;
             case TypeKind.Class:
-                return value.Kind == SgKind.Object && value.ObjectValue!.Class.Name == type.ClassName;
+                return value.Kind == KnKind.Object && value.ObjectValue!.Class.Name == type.ClassName;
             case TypeKind.Trait:
-                return value.Kind == SgKind.Object && value.ObjectValue!.Class.ImplOf(type.TraitName!) != null;
+                return value.Kind == KnKind.Object && value.ObjectValue!.Class.ImplOf(type.TraitName!) != null;
             default: return false;
         }
     }
-    private SgValue EvalSelector(SelectorExpr sel, Env env) {
+    private KnValue EvalSelector(SelectorExpr sel, Env env) {
         // 'shapes.Limit': the package name is not a value, the checker recorded what it resolved to
         if (_info.PackageRefs.TryGetValue(sel, out var packageGlobal)) {
             // 'Point.new' / 'shapes.Distance' as a value is a function, everything else is a global
             if (_info.Functions.TryGetValue(packageGlobal, out var resolvedFunction)) {
-                return SgValue.Function(resolvedFunction);
+                return KnValue.Function(resolvedFunction);
             }
             return _root.Get(packageGlobal, sel.Pos);
         }
@@ -882,48 +882,48 @@ public sealed class Interpreter {
         var target = Eval(sel.Target, env);
 
         // tuple element access: the checker recorded which element this selector means
-        if (target.Kind == SgKind.Tuple) {
+        if (target.Kind == KnKind.Tuple) {
             if (_info.TupleIndices.TryGetValue(sel, out int tupleIndex)) {
                 return target.TupleItems![tupleIndex];
             }
-            throw new SgRuntimeError(sel.Pos, $"internal error: unresolved tuple element '{sel.Name}'");
+            throw new KnRuntimeError(sel.Pos, $"internal error: unresolved tuple element '{sel.Name}'");
         }
 
         // Nullable[T] members (C# aligned): a Nullable value is either nil or the inner value
         if (_info.Types.TryGetValue(sel.Target, out var targetType) && targetType.IsNullableType) {
             switch (sel.Name) {
-                case "HasValue": return SgValue.Bool(target.Kind != SgKind.Nil);
+                case "HasValue": return KnValue.Bool(target.Kind != KnKind.Nil);
                 case "Value":
-                    if (target.Kind == SgKind.Nil) {
-                        throw new SgRuntimeError(sel.Pos, $"Nullable[{targetType.Underlying!.Display}] has no value: check '.HasValue' or use '??'");
+                    if (target.Kind == KnKind.Nil) {
+                        throw new KnRuntimeError(sel.Pos, $"Nullable[{targetType.Underlying!.Display}] has no value: check '.HasValue' or use '??'");
                     }
                     return target;
             }
         }
 
-        if (target.Kind == SgKind.Nil) {
+        if (target.Kind == KnKind.Nil) {
             // '?.' starts a null-safe chain; the rest of a chain is skipped once it produced nil
-            if (sel.IsNullSafe || _info.Nullable.Contains(sel)) return SgValue.Nil;
-            throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot read property '{sel.Name}' of a nil {TypeName(sel.Target)}");
+            if (sel.IsNullSafe || _info.Nullable.Contains(sel)) return KnValue.Nil;
+            throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot read property '{sel.Name}' of a nil {TypeName(sel.Target)}");
         }
-        if (target.Kind != SgKind.Object) {
-            throw new SgRuntimeError(sel.Pos, $"internal error: cannot read property '{sel.Name}' of a non-class value");
+        if (target.Kind != KnKind.Object) {
+            throw new KnRuntimeError(sel.Pos, $"internal error: cannot read property '{sel.Name}' of a non-class value");
         }
         var obj = target.ObjectValue!;
         return ReadProperty(obj, sel.Name, sel.Pos);
     }
 
-    private SgValue EvalClassLiteral(ClassLitExpr cl, Env env) {
+    private KnValue EvalClassLiteral(ClassLitExpr cl, Env env) {
         // the checker recorded which class the literal builds (its name may be package-qualified)
         string className = _info.PackageRefs.TryGetValue(cl, out var resolved) ? resolved : MapName(cl.ClassName);
         if (!_info.Classes.TryGetValue(className, out var cls)) {
-            throw new SgRuntimeError(cl.Pos, $"internal error: unknown class '{className}'");
+            throw new KnRuntimeError(cl.Pos, $"internal error: unknown class '{className}'");
         }
-        var slots = new SgValue[cls.Fields.Count];
-        for (int i = 0; i < slots.Length; i++) slots[i] = SgValue.Zero(cls.Fields[i].Type);
+        var slots = new KnValue[cls.Fields.Count];
+        for (int i = 0; i < slots.Length; i++) slots[i] = KnValue.Zero(cls.Fields[i].Type);
 
         // computed properties are set through their setter, after the object exists
-        var deferred = new List<(FuncInfo Setter, SgValue Value)>();
+        var deferred = new List<(FuncInfo Setter, KnValue Value)>();
         int positional = 0;
         foreach (var init in cl.Inits) {
             PropertyInfo? property;
@@ -945,64 +945,64 @@ public sealed class Interpreter {
             }
         }
 
-        var instance = new SgObject(cls, slots);
+        var instance = new KnObject(cls, slots);
         foreach (var (setter, value) in deferred) {
             CallMethod(setter, instance, new[] { value }, cl.Pos);
         }
-        return SgValue.Object(instance);
+        return KnValue.Object(instance);
     }
 
-    private SgValue EvalIndex(IndexExpr idx, Env env) {
+    private KnValue EvalIndex(IndexExpr idx, Env env) {
         var target = Eval(idx.Target, env);
 
         // a class with an indexer: its getter is a normal method
-        if (target.Kind == SgKind.Object) {
+        if (target.Kind == KnKind.Object) {
             var obj = target.ObjectValue!;
             return CallIndexer(obj, idx, env, null, idx.Pos);
         }
-        if (target.Kind == SgKind.Nil && _info.Types.TryGetValue(idx.Target, out var nullType) && nullType.IsClass) {
-            throw new SgRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {nullType.Display}");
+        if (target.Kind == KnKind.Nil && _info.Types.TryGetValue(idx.Target, out var nullType) && nullType.IsClass) {
+            throw new KnRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {nullType.Display}");
         }
 
         var index = Eval(idx.Indices[0], env);
 
-        if (target.Kind == SgKind.List) {
+        if (target.Kind == KnKind.List) {
             var items = target.ListValue!;
-            if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: list index must be int64");
+            if (index.Kind != KnKind.Int) throw new KnRuntimeError(idx.Pos, "internal error: list index must be int64");
             long i = index.IntValue;
             if (i < 0 || i >= items.Count) {
-                throw new SgRuntimeError(idx.Pos, $"index out of range [{i}] with length {items.Count}");
+                throw new KnRuntimeError(idx.Pos, $"index out of range [{i}] with length {items.Count}");
             }
             return items[(int)i];
         }
 
-        if (target.Kind == SgKind.String) {
+        if (target.Kind == KnKind.String) {
             // s[i] is the byte at offset i, as a number: the index is a byte offset, like the one
             // a range loop over a string hands out and like len() counts
-            if (index.Kind != SgKind.Int) throw new SgRuntimeError(idx.Pos, "internal error: string index must be int64");
+            if (index.Kind != KnKind.Int) throw new KnRuntimeError(idx.Pos, "internal error: string index must be int64");
             var bytes = Encoding.UTF8.GetBytes(target.StringValue ?? "");
             long i = index.IntValue;
             if (i < 0 || i >= bytes.Length) {
-                throw new SgRuntimeError(idx.Pos, $"index out of range [{i}] with length {bytes.Length}");
+                throw new KnRuntimeError(idx.Pos, $"index out of range [{i}] with length {bytes.Length}");
             }
-            return SgValue.Int(bytes[(int)i]);
+            return KnValue.Int(bytes[(int)i]);
         }
 
-        if (target.Kind == SgKind.Map) {            var key = SgMapKey.Of(index, idx.Pos);
+        if (target.Kind == KnKind.Map) {            var key = KnMapKey.Of(index, idx.Pos);
             if (target.MapValue!.TryGetValue(key, out var value)) return value;
             // a missing key reads as the zero value of the map's value type
-            return _info.Types.TryGetValue(idx, out var elemType) ? SgValue.Zero(elemType) : SgValue.Nil;
+            return _info.Types.TryGetValue(idx, out var elemType) ? KnValue.Zero(elemType) : KnValue.Nil;
         }
 
-        if (target.Kind == SgKind.Nil) {
+        if (target.Kind == KnKind.Nil) {
             // reading from a nil map yields the zero value; indexing a nil list is an error
             if (_info.Types.TryGetValue(idx.Target, out var targetType) && targetType.Kind != TypeKind.Map) {
-                throw new SgRuntimeError(idx.Pos, $"index out of range: cannot index a nil {targetType.Display}");
+                throw new KnRuntimeError(idx.Pos, $"index out of range: cannot index a nil {targetType.Display}");
             }
-            return _info.Types.TryGetValue(idx, out var nilElem) ? SgValue.Zero(nilElem) : SgValue.Nil;
+            return _info.Types.TryGetValue(idx, out var nilElem) ? KnValue.Zero(nilElem) : KnValue.Nil;
         }
 
-        throw new SgRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
+        throw new KnRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
     }
 
     /// <summary>
@@ -1010,35 +1010,35 @@ public sealed class Interpreter {
     /// and both have to fall between two characters; the C++ runtime checks the same two things and
     /// says the same words, so a bad slice fails identically on both sides.
     /// </summary>
-    private SgValue EvalSlice(SliceExpr slice, Env env) {
+    private KnValue EvalSlice(SliceExpr slice, Env env) {
         var target = Eval(slice.Target, env);
-        if (target.Kind != SgKind.String) {
-            throw new SgRuntimeError(slice.Pos, $"internal error: cannot slice {TypeWords.Describe(target.Kind)}");
+        if (target.Kind != KnKind.String) {
+            throw new KnRuntimeError(slice.Pos, $"internal error: cannot slice {TypeWords.Describe(target.Kind)}");
         }
         var bytes = Encoding.UTF8.GetBytes(target.StringValue ?? "");
         long from = 0;
         if (slice.From != null) {
             var fromValue = Eval(slice.From, env);
-            if (fromValue.Kind != SgKind.Int) throw new SgRuntimeError(slice.Pos, "internal error: a substring start must be int64");
+            if (fromValue.Kind != KnKind.Int) throw new KnRuntimeError(slice.Pos, "internal error: a substring start must be int64");
             from = fromValue.IntValue;
         }
         long to = bytes.Length;
         if (slice.To != null) {
             var toValue = Eval(slice.To, env);
-            if (toValue.Kind != SgKind.Int) throw new SgRuntimeError(slice.Pos, "internal error: a substring end must be int64");
+            if (toValue.Kind != KnKind.Int) throw new KnRuntimeError(slice.Pos, "internal error: a substring end must be int64");
             to = toValue.IntValue;
         }
         if (from < 0 || to > bytes.Length || from > to) {
-            throw new SgRuntimeError(slice.Pos,
+            throw new KnRuntimeError(slice.Pos,
                 $"slice bounds out of range [{from}:{to}] with length {bytes.Length}");
         }
         foreach (long offset in new[] { from, to }) {
             if (!IsByteBoundary(target.StringValue ?? "", offset)) {
-                throw new SgRuntimeError(slice.Pos,
+                throw new KnRuntimeError(slice.Pos,
                     $"slice bounds are not on a character boundary: offset {offset} of a {bytes.Length}-byte string");
             }
         }
-        return SgValue.String(Encoding.UTF8.GetString(bytes, (int)from, (int)(to - from)));
+        return KnValue.String(Encoding.UTF8.GetString(bytes, (int)from, (int)(to - from)));
     }
 
     /// <summary>True when a byte offset lands on the start of a character (0 and len included).</summary>
@@ -1059,45 +1059,45 @@ public sealed class Interpreter {
     /// Calls a class indexer: the getter for a read, the setter (with the new value as its last
     /// argument) for a write. The index expressions are evaluated once, in source order.
     /// </summary>
-    private SgValue CallIndexer(SgObject obj, IndexExpr idx, Env env, SgValue? assigned, SourcePos pos) {
+    private KnValue CallIndexer(KnObject obj, IndexExpr idx, Env env, KnValue? assigned, SourcePos pos) {
         var indexer = obj.Class.Indexer;
         var method = assigned == null ? indexer?.Getter : indexer?.Setter;
         if (indexer == null || method == null) {
             string what = assigned == null ? "read" : "assign";
-            throw new SgRuntimeError(pos, $"class '{obj.Class.Name}' cannot be indexed: it has no indexer to {what} from");
+            throw new KnRuntimeError(pos, $"class '{obj.Class.Name}' cannot be indexed: it has no indexer to {what} from");
         }
         var indices = IndexValues(obj, idx, env);
         if (assigned == null) return CallMethod(method, obj, indices, pos);
 
-        var args = new SgValue[indices.Length + 1];
+        var args = new KnValue[indices.Length + 1];
         Array.Copy(indices, args, indices.Length);
         args[indices.Length] = assigned;
         return CallMethod(method, obj, args, pos);
     }
 
     /// <summary>The index expressions of <c>g[i]</c> / <c>g[row, col]</c>, evaluated in order.</summary>
-    private SgValue[] IndexValues(SgObject obj, IndexExpr idx, Env env) {
+    private KnValue[] IndexValues(KnObject obj, IndexExpr idx, Env env) {
         int arity = obj.Class.Indexer?.Arity ?? 0;
-        var values = new SgValue[Math.Min(arity, idx.Indices.Count)];
+        var values = new KnValue[Math.Min(arity, idx.Indices.Count)];
         for (int i = 0; i < values.Length; i++) values[i] = Eval(idx.Indices[i], env);
         return values;
     }
 
     /// <summary>Evaluates the values of a <c>return</c> statement into one value (a tuple when several).</summary>
-    private SgValue EvalReturnValues(ReturnStmt r, Env env) {
-        if (r.Values.Count == 0) return SgValue.Nil;
+    private KnValue EvalReturnValues(ReturnStmt r, Env env) {
+        if (r.Values.Count == 0) return KnValue.Nil;
         if (r.Values.Count == 1) return Eval(r.Values[0], env);
-        var items = new SgValue[r.Values.Count];
+        var items = new KnValue[r.Values.Count];
         for (int i = 0; i < items.Length; i++) items[i] = Eval(r.Values[i], env);
-        return SgValue.Tuple(items);
+        return KnValue.Tuple(items);
     }
 
-    private SgValue EvalTupleLiteral(TupleLitExpr lit, Env env) {
+    private KnValue EvalTupleLiteral(TupleLitExpr lit, Env env) {
         if (!_info.Types.TryGetValue(lit, out var type) || !type.IsTuple) {
-            throw new SgRuntimeError(lit.Pos, "internal error: tuple literal without a tuple type");
+            throw new KnRuntimeError(lit.Pos, "internal error: tuple literal without a tuple type");
         }
         var names = type.ElementNames;
-        var items = new SgValue[type.Elements!.Count];
+        var items = new KnValue[type.Elements!.Count];
         int positional = 0;
         foreach (var init in lit.Items) {
             int index;
@@ -1116,25 +1116,25 @@ public sealed class Interpreter {
             }
             items[index] = Eval(init.Value, env);
         }
-        return SgValue.Tuple(items);
+        return KnValue.Tuple(items);
     }
 
-    private SgValue EvalListLiteral(ListLitExpr lit, Env env) {
-        var items = new List<SgValue>(lit.Items.Count);
+    private KnValue EvalListLiteral(ListLitExpr lit, Env env) {
+        var items = new List<KnValue>(lit.Items.Count);
         foreach (var item in lit.Items) items.Add(Eval(item, env));
-        return SgValue.List(items);
+        return KnValue.List(items);
     }
 
-    private SgValue EvalMapLiteral(MapLitExpr lit, Env env) {
-        var entries = new Dictionary<SgMapKey, SgValue>();
+    private KnValue EvalMapLiteral(MapLitExpr lit, Env env) {
+        var entries = new Dictionary<KnMapKey, KnValue>();
         foreach (var entry in lit.Entries) {
-            var key = SgMapKey.Of(Eval(entry.Key, env), entry.Key.Pos);
+            var key = KnMapKey.Of(Eval(entry.Key, env), entry.Key.Pos);
             entries[key] = Eval(entry.Value, env);
         }
-        return SgValue.Map(entries);
+        return KnValue.Map(entries);
     }
 
-    private SgValue EvalCall(CallExpr call, Env env) {
+    private KnValue EvalCall(CallExpr call, Env env) {
         // the function this call names, if the checker could name one: no lookup, no name
         // building, no instantiation name - the call is a table read and an argument list
         if (call.CalleeIndex >= 0) {
@@ -1166,20 +1166,20 @@ public sealed class Interpreter {
                 if (_info.Functions.TryGetValue(instanceName, out var instance)) {
                     return CallFunction(instance, EvalArgs(call.Args, env), call.Pos);
                 }
-                throw new SgRuntimeError(call.Pos, $"internal error: no instantiation '{instanceName}'");
+                throw new KnRuntimeError(call.Pos, $"internal error: no instantiation '{instanceName}'");
             }
             // a function value in a variable: 'f(1)' where f is func(int64) int64
             var calleeValue = Eval(call.Callee, env);
-            if (calleeValue.Kind == SgKind.Function) {
+            if (calleeValue.Kind == KnKind.Function) {
                 return CallFunction(calleeValue.FunctionValue!, EvalArgs(call.Args, env), call.Pos);
             }
-            if (calleeValue.Kind == SgKind.Closure) {
+            if (calleeValue.Kind == KnKind.Closure) {
                 return CallClosure(calleeValue, EvalArgs(call.Args, env), call.Pos);
             }
-            if (calleeValue.Kind == SgKind.Nil) {
-                throw new SgRuntimeError(call.Pos, $"nil function value: '{id.Name}' is nil");
+            if (calleeValue.Kind == KnKind.Nil) {
+                throw new KnRuntimeError(call.Pos, $"nil function value: '{id.Name}' is nil");
             }
-            throw new SgRuntimeError(call.Pos, $"internal error: unresolved function '{id.Name}'");
+            throw new KnRuntimeError(call.Pos, $"internal error: unresolved function '{id.Name}'");
         }
 
         if (call.Callee is SelectorExpr sel) {
@@ -1188,66 +1188,66 @@ public sealed class Interpreter {
                 if (_info.Functions.TryGetValue(packageFunction, out var imported)) {
                     return CallFunction(imported, EvalArgs(call.Args, env), call.Pos);
                 }
-                throw new SgRuntimeError(call.Pos, $"internal error: no function '{packageFunction}'");
+                throw new KnRuntimeError(call.Pos, $"internal error: no function '{packageFunction}'");
             }
 
             var target = Eval(sel.Target, env);
-            if (target.Kind == SgKind.Nil) {
-                if (sel.IsNullSafe || _info.Nullable.Contains(call)) return SgValue.Nil;
-                throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
+            if (target.Kind == KnKind.Nil) {
+                if (sel.IsNullSafe || _info.Nullable.Contains(call)) return KnValue.Nil;
+                throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
             }
-            if (target.Kind != SgKind.Object) {
-                throw new SgRuntimeError(sel.Pos, $"internal error: cannot call method '{sel.Name}' on a non-class value");
+            if (target.Kind != KnKind.Object) {
+                throw new KnRuntimeError(sel.Pos, $"internal error: cannot call method '{sel.Name}' on a non-class value");
             }
             var obj = target.ObjectValue!;
             if (!obj.Class.Methods.TryGetValue(sel.Name, out var method)) {
-                throw new SgRuntimeError(sel.Pos, $"internal error: class '{obj.Class.Name}' has no method '{sel.Name}'");
+                throw new KnRuntimeError(sel.Pos, $"internal error: class '{obj.Class.Name}' has no method '{sel.Name}'");
             }
             return CallMethod(method, obj, EvalArgs(call.Args, env), call.Pos);
         }
 
         // any other callee: an expression that has to evaluate to a function value
         var anyCallee = Eval(call.Callee, env);
-        if (anyCallee.Kind == SgKind.Function) {
+        if (anyCallee.Kind == KnKind.Function) {
             return CallFunction(anyCallee.FunctionValue!, EvalArgs(call.Args, env), call.Pos);
         }
-        if (anyCallee.Kind == SgKind.Closure) {
+        if (anyCallee.Kind == KnKind.Closure) {
             return CallClosure(anyCallee, EvalArgs(call.Args, env), call.Pos);
         }
-        if (anyCallee.Kind == SgKind.Nil) {
-            throw new SgRuntimeError(call.Pos, "nil function value: cannot call a nil function");
+        if (anyCallee.Kind == KnKind.Nil) {
+            throw new KnRuntimeError(call.Pos, "nil function value: cannot call a nil function");
         }
-        throw new SgRuntimeError(call.Pos, "internal error: expression is not callable");
+        throw new KnRuntimeError(call.Pos, "internal error: expression is not callable");
     }
 
     /// <summary>
     /// Evaluates the arguments of a call, left to right. The array is exact: a builtin counts its
     /// arguments by its length, so a buffer with room to spare would change what println prints.
     /// </summary>
-    private SgValue[] EvalArgs(List<Expr> args, Env env) {
-        var values = new SgValue[args.Count];
+    private KnValue[] EvalArgs(List<Expr> args, Env env) {
+        var values = new KnValue[args.Count];
         for (int i = 0; i < args.Count; i++) values[i] = Eval(args[i], env);
         return values;
     }
 
-    private SgValue CallFunction(FuncInfo fn, SgValue[] args, SourcePos callPos) {
+    private KnValue CallFunction(FuncInfo fn, KnValue[] args, SourcePos callPos) {
         var env = new Env(_root);
         for (int i = 0; i < fn.ParamNames.Length; i++) env.Define(fn.ParamNames[i], args[i]);
         return ExecuteBody(fn, env, callPos);
     }
 
-    private SgValue CallMethod(FuncInfo method, SgObject self, SgValue[] args, SourcePos callPos) {
+    private KnValue CallMethod(FuncInfo method, KnObject self, KnValue[] args, SourcePos callPos) {
         var env = new Env(_root);
-        env.Define(method.ReceiverName!, SgValue.Object(self));
+        env.Define(method.ReceiverName!, KnValue.Object(self));
         // 'this' always names the receiver inside a method (accessors rely on it)
-        if (method.ReceiverName != "this") env.Define("this", SgValue.Object(self));
+        if (method.ReceiverName != "this") env.Define("this", KnValue.Object(self));
         for (int i = 0; i < method.ParamNames.Length; i++) env.Define(method.ParamNames[i], args[i]);
         return ExecuteBody(method, env, callPos);
     }
 
-    private SgValue ExecuteBody(FuncInfo fn, Env env, SourcePos callPos) {
+    private KnValue ExecuteBody(FuncInfo fn, Env env, SourcePos callPos) {
         if (_depth >= MaxDepth) {
-            throw new SgRuntimeError(callPos, $"stack overflow: call depth limit of {MaxDepth} exceeded in '{fn.DisplayName}'");
+            throw new KnRuntimeError(callPos, $"stack overflow: call depth limit of {MaxDepth} exceeded in '{fn.DisplayName}'");
         }
         _depth++;
         _frames.Add(new Frame(fn.DisplayName, callPos));
@@ -1261,7 +1261,7 @@ public sealed class Interpreter {
             var flow = ExecBlock(fn.Decl.Body, env);
             // the value is read before the finally runs: a defer may call a function of its own,
             // and that call has a return value to carry
-            return flow == Flow.Return ? _returnValue : SgValue.Nil;
+            return flow == Flow.Return ? _returnValue : KnValue.Nil;
         } finally {
             // Go's defer: runs on every return path - and while a panic or a runtime error unwinds,
             // which is why it lives in a finally and not next to the return
@@ -1317,14 +1317,14 @@ public sealed class Interpreter {
                 return pending;
             }
             var receiver = Eval(sel.Target, env);
-            if (receiver.Kind == SgKind.Nil) {
-                throw new SgRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
+            if (receiver.Kind == KnKind.Nil) {
+                throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
             }
-            if (receiver.Kind == SgKind.Object &&
+            if (receiver.Kind == KnKind.Object &&
                 receiver.ObjectValue!.Class.Methods.TryGetValue(sel.Name, out var method)) {
                 pending.Method = method;
                 var tail = EvalArgs(call.Args, env);
-                var withReceiver = new SgValue[tail.Length + 1];
+                var withReceiver = new KnValue[tail.Length + 1];
                 withReceiver[0] = receiver;
                 Array.Copy(tail, 0, withReceiver, 1, tail.Length);
                 pending.Args = withReceiver;
@@ -1348,15 +1348,15 @@ public sealed class Interpreter {
                 CallFunction(pending.Function, pending.Args, pending.Position);
             } else if (pending.Method != null) {
                 var receiver = pending.Args[0];
-                var rest = new SgValue[pending.Args.Length - 1];
+                var rest = new KnValue[pending.Args.Length - 1];
                 Array.Copy(pending.Args, 1, rest, 0, rest.Length);
                 CallMethod(pending.Method, receiver.ObjectValue!, rest, pending.Position);
-            } else if (pending.Callee.Kind == SgKind.Closure) {
+            } else if (pending.Callee.Kind == KnKind.Closure) {
                 CallClosure(pending.Callee, pending.Args, pending.Position);
-            } else if (pending.Callee.Kind == SgKind.Function) {
+            } else if (pending.Callee.Kind == KnKind.Function) {
                 CallFunction(pending.Callee.FunctionValue!, pending.Args, pending.Position);
             } else {
-                throw new SgRuntimeError(pending.Position, "nil function value: the deferred call has no function");
+                throw new KnRuntimeError(pending.Position, "nil function value: the deferred call has no function");
             }
         }
     }
@@ -1372,7 +1372,7 @@ public sealed class Interpreter {
     /// Applies a builtin to arguments that have already been evaluated. Keeping the two steps
     /// separate is what lets <c>defer println(x)</c> evaluate <c>x</c> now and print it later.
     /// </summary>
-    private SgValue ApplyBuiltin(string name, SgValue[] args, SourcePos pos, CallExpr? call = null) {
+    private KnValue ApplyBuiltin(string name, KnValue[] args, SourcePos pos, CallExpr? call = null) {
         switch (name) {
             case "print":
             case "println": {
@@ -1383,7 +1383,7 @@ public sealed class Interpreter {
                 }
                 if (name == "println") sb.Append('\n');
                 _out.Write(sb.ToString());
-                return SgValue.Nil;
+                return KnValue.Nil;
             }
 
             case "len": {
@@ -1392,16 +1392,16 @@ public sealed class Interpreter {
                     // a string is UTF-8: len is the number of bytes, which is also the unit the
                 // index of 'for i, ch := range s' is in. (A .NET string counts UTF-16 code
                 // units, which would be a different number for anything non-ASCII.)
-                case SgKind.String: return SgValue.Int(Encoding.UTF8.GetByteCount(target.StringValue!));
-                    case SgKind.List: return SgValue.Int(target.ListValue!.Count);
-                    case SgKind.Map: return SgValue.Int(target.MapValue!.Count);
-                    case SgKind.Nil: return SgValue.Int(0);
-                    default: throw new SgRuntimeError(pos, $"internal error: len on {TypeWords.Describe(target.Kind)}");
+                case KnKind.String: return KnValue.Int(Encoding.UTF8.GetByteCount(target.StringValue!));
+                    case KnKind.List: return KnValue.Int(target.ListValue!.Count);
+                    case KnKind.Map: return KnValue.Int(target.MapValue!.Count);
+                    case KnKind.Nil: return KnValue.Int(0);
+                    default: throw new KnRuntimeError(pos, $"internal error: len on {TypeWords.Describe(target.Kind)}");
                 }
             }
 
             case "str":
-                return SgValue.String(args[0].Display());
+                return KnValue.String(args[0].Display());
 
             case "parseFloat": {
                 // The one native step of strconv.ParseFloat: the text has already been checked to
@@ -1409,25 +1409,25 @@ public sealed class Interpreter {
                 // same thing the C++ side gets from strtod, and therefore the same value.
                 string text = args[0].StringValue ?? "";
                 if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)) {
-                    throw new SgRuntimeError(pos, $"internal error: parseFloat cannot read '{text}'");
+                    throw new KnRuntimeError(pos, $"internal error: parseFloat cannot read '{text}'");
                 }
-                return SgValue.Float(value);
+                return KnValue.Float(value);
             }
 
             case "panic":
                 // the trace is taken now: by the time the exception reaches the top, the frames
                 // have been unwound
-                throw new SgPanic(pos, args[0].Display(), Trace());
+                throw new KnPanic(pos, args[0].Display(), Trace());
 
             case "append": {
                 var list = args[0];
                 var value = args[1];
-                if (list.Kind == SgKind.Nil) {
+                if (list.Kind == KnKind.Nil) {
                     // appending to a nil list creates one
-                    return SgValue.List(new List<SgValue> { value });
+                    return KnValue.List(new List<KnValue> { value });
                 }
-                if (list.Kind != SgKind.List) {
-                    throw new SgRuntimeError(pos, "internal error: append expects a List");
+                if (list.Kind != KnKind.List) {
+                    throw new KnRuntimeError(pos, "internal error: append expects a List");
                 }
                 list.ListValue!.Add(value);
                 return list;
@@ -1435,33 +1435,33 @@ public sealed class Interpreter {
 
             case "has": {
                 var map = args[0];
-                var key = SgMapKey.Of(args[1], pos);
-                if (map.Kind == SgKind.Nil) return SgValue.False;
-                if (map.Kind != SgKind.Map) throw new SgRuntimeError(pos, "internal error: has expects a Map");
-                return SgValue.Bool(map.MapValue!.ContainsKey(key));
+                var key = KnMapKey.Of(args[1], pos);
+                if (map.Kind == KnKind.Nil) return KnValue.False;
+                if (map.Kind != KnKind.Map) throw new KnRuntimeError(pos, "internal error: has expects a Map");
+                return KnValue.Bool(map.MapValue!.ContainsKey(key));
             }
 
             case "delete": {
                 var map = args[0];
-                var key = SgMapKey.Of(args[1], pos);
-                if (map.Kind == SgKind.Nil) return SgValue.Nil;
-                if (map.Kind != SgKind.Map) throw new SgRuntimeError(pos, "internal error: delete expects a Map");
+                var key = KnMapKey.Of(args[1], pos);
+                if (map.Kind == KnKind.Nil) return KnValue.Nil;
+                if (map.Kind != KnKind.Map) throw new KnRuntimeError(pos, "internal error: delete expects a Map");
                 map.MapValue!.Remove(key);
-                return SgValue.Nil;
+                return KnValue.Nil;
             }
 
             case "keys":
             case "values": {
                 var map = args[0];
-                var items = new List<SgValue>();
-                if (map.Kind == SgKind.Map) {
-                    foreach (var key in SgValue.SortedKeys(map.MapValue!)) {
+                var items = new List<KnValue>();
+                if (map.Kind == KnKind.Map) {
+                    foreach (var key in KnValue.SortedKeys(map.MapValue!)) {
                         items.Add(name == "keys" ? key.ToValue() : map.MapValue![key]);
                     }
-                } else if (map.Kind != SgKind.Nil) {
-                    throw new SgRuntimeError(pos, $"internal error: {name} expects a Map");
+                } else if (map.Kind != KnKind.Nil) {
+                    throw new KnRuntimeError(pos, $"internal error: {name} expects a Map");
                 }
-                return SgValue.List(items);
+                return KnValue.List(items);
             }
         }
 
@@ -1469,7 +1469,7 @@ public sealed class Interpreter {
             // The conversion itself is performed by the type recorded on this call node.
             return args[0];
         }
-        throw new SgRuntimeError(pos, $"internal error: unknown builtin '{name}'");
+        throw new KnRuntimeError(pos, $"internal error: unknown builtin '{name}'");
     }
 
     // ---------------------------------------------------------------- helpers
@@ -1477,7 +1477,7 @@ public sealed class Interpreter {
     private void Step() {
         Steps++;
         if (Steps > MaxSteps) {
-            throw new SgRuntimeError(SourcePos.None, $"execution step limit of {MaxSteps} exceeded (infinite loop?)");
+            throw new KnRuntimeError(SourcePos.None, $"execution step limit of {MaxSteps} exceeded (infinite loop?)");
         }
     }
 
@@ -1488,46 +1488,46 @@ public sealed class Interpreter {
     /// <summary>Keeps only the low 32 bits, sign-extended - what an int32 operation does.</summary>
     private static long Wrap32(long value) => (int)(uint)value;
 
-    private static double AsDouble(SgValue v, SourcePos pos) {
+    private static double AsDouble(KnValue v, SourcePos pos) {
         return v.Kind switch {
-            SgKind.Int => v.IntValue,
-            SgKind.Float => v.FloatValue,
-            _ => throw new SgRuntimeError(pos, "internal error: numeric operand expected"),
+            KnKind.Int => v.IntValue,
+            KnKind.Float => v.FloatValue,
+            _ => throw new KnRuntimeError(pos, "internal error: numeric operand expected"),
         };
     }
 
-    private static bool AreEqual(SgValue a, SgValue b) {
-        if (a.Kind == SgKind.Nil || b.Kind == SgKind.Nil) return a.Kind == b.Kind;
+    private static bool AreEqual(KnValue a, KnValue b) {
+        if (a.Kind == KnKind.Nil || b.Kind == KnKind.Nil) return a.Kind == b.Kind;
         switch (a.Kind) {
-            case SgKind.Int:
-                if (b.Kind == SgKind.Int) return a.IntValue == b.IntValue;
-                if (b.Kind == SgKind.Float) return a.IntValue == b.FloatValue;
+            case KnKind.Int:
+                if (b.Kind == KnKind.Int) return a.IntValue == b.IntValue;
+                if (b.Kind == KnKind.Float) return a.IntValue == b.FloatValue;
                 return false;
-            case SgKind.Float:
-                if (b.Kind == SgKind.Float) return a.FloatValue == b.FloatValue;
-                if (b.Kind == SgKind.Int) return a.FloatValue == b.IntValue;
+            case KnKind.Float:
+                if (b.Kind == KnKind.Float) return a.FloatValue == b.FloatValue;
+                if (b.Kind == KnKind.Int) return a.FloatValue == b.IntValue;
                 return false;
-            case SgKind.Bool:
-                return b.Kind == SgKind.Bool && a.BoolValue == b.BoolValue;
-            case SgKind.String:
-                return b.Kind == SgKind.String && a.StringValue == b.StringValue;
-            case SgKind.Object:
+            case KnKind.Bool:
+                return b.Kind == KnKind.Bool && a.BoolValue == b.BoolValue;
+            case KnKind.String:
+                return b.Kind == KnKind.String && a.StringValue == b.StringValue;
+            case KnKind.Object:
                 // Reference identity: two class variables are == only when they point at the same object.
                 return ReferenceEquals(a.ObjectValue, b.ObjectValue);
-            case SgKind.List:
+            case KnKind.List:
                 return ReferenceEquals(a.ListValue, b.ListValue);
-            case SgKind.Map:
+            case KnKind.Map:
                 return ReferenceEquals(a.MapValue, b.MapValue);
-            case SgKind.Function:
+            case KnKind.Function:
                 // two function values are equal when they name the same function
                 return ReferenceEquals(a.FunctionValue, b.FunctionValue);
-            case SgKind.Closure:
+            case KnKind.Closure:
                 // a closure is only equal to the same closure: same literal, same captured scope
                 return ReferenceEquals(a.FunctionValue, b.FunctionValue) &&
                        ReferenceEquals(a.ClosureEnv, b.ClosureEnv);
-            case SgKind.Tuple: {
+            case KnKind.Tuple: {
                 // tuples are values: compared element by element (like C# ValueTuple)
-                if (b.Kind != SgKind.Tuple) return false;
+                if (b.Kind != KnKind.Tuple) return false;
                 var x = a.TupleItems!;
                 var y = b.TupleItems!;
                 if (x.Length != y.Length) return false;
@@ -1540,11 +1540,11 @@ public sealed class Interpreter {
         return false;
     }
 
-    private static int Compare(SgValue a, SgValue b, SourcePos pos) {
-        if (a.Kind == SgKind.String && b.Kind == SgKind.String) {
+    private static int Compare(KnValue a, KnValue b, SourcePos pos) {
+        if (a.Kind == KnKind.String && b.Kind == KnKind.String) {
             return string.CompareOrdinal(a.StringValue, b.StringValue);
         }
-        if (a.Kind == SgKind.Int && b.Kind == SgKind.Int) {
+        if (a.Kind == KnKind.Int && b.Kind == KnKind.Int) {
             return a.IntValue.CompareTo(b.IntValue);
         }
         return AsDouble(a, pos).CompareTo(AsDouble(b, pos));

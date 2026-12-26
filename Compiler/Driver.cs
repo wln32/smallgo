@@ -193,7 +193,7 @@ public static class Driver {
         try {
             interpreter.Run();
             return 0;
-        } catch (SgPanic panic) {
+        } catch (KnPanic panic) {
             // 'knot run' is the debugging path, so the trace is always printed here (a native build
             // decides with --debug: a release build prints the message alone)
             opts.Err.WriteLine($"{panic.Pos}: panic: {panic.Message}");
@@ -204,7 +204,7 @@ public static class Driver {
                 }
             }
             return 2;
-        } catch (SgRuntimeError err) {
+        } catch (KnRuntimeError err) {
             opts.Err.WriteLine($"{err.Pos}: runtime error: {err.Message}");
             if (interpreter.CallStack.Length > 0) {
                 opts.Err.WriteLine($"  in {interpreter.CallStack}");

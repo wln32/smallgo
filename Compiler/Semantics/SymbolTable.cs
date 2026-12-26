@@ -21,7 +21,7 @@ public enum SymbolKind {
 public sealed class Symbol {
     public string Name { get; }
     public SymbolKind Kind { get; }
-    public SgType Type { get; set; } = SgType.Error;
+    public KnType Type { get; set; } = KnType.Error;
 
     /// <summary>Position of the declared identifier itself (not the whole declaration).</summary>
     public SourcePos Declaration { get; }

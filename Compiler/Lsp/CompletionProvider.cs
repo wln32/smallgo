@@ -244,7 +244,7 @@ public static class CompletionProvider {
     /// checker never saw that receiver, so scan the identifier in front of the dot and look up the
     /// visible symbol with that name.
     /// </summary>
-    private static SgType? ReceiverTypeFromName(Compilation compilation, string path, string source, int dotOffset, int offset) {
+    private static KnType? ReceiverTypeFromName(Compilation compilation, string path, string source, int dotOffset, int offset) {
         int end = dotOffset;
         if (end > 0 && source[end - 1] == '?') end--;          // "p?." → the name is "p"
         int start = end;
@@ -270,7 +270,7 @@ public static class CompletionProvider {
     /// The type of the expression that ends at <paramref name="dotOffset"/> (the dot of a member
     /// access). Nodes carry end positions, so the tightest node ending there is the receiver.
     /// </summary>
-    public static SgType? ReceiverTypeAt(Compilation compilation, string path, int dotOffset) {
+    public static KnType? ReceiverTypeAt(Compilation compilation, string path, int dotOffset) {
         var result = compilation.Result;
         Node? best = null;
         foreach (var node in result.Types.Keys) {
@@ -306,7 +306,7 @@ public static class CompletionProvider {
         return dot >= 0 ? qualified.Substring(dot + 1) : qualified;
     }
 
-    private static void AddMembers(JsonArray items, CheckResult result, SgType receiver) {
+    private static void AddMembers(JsonArray items, CheckResult result, KnType receiver) {
         if (receiver.Kind == TypeKind.Class && receiver.ClassName != null &&
             result.Classes.TryGetValue(receiver.ClassName, out var cls)) {
             foreach (var property in cls.Properties) {

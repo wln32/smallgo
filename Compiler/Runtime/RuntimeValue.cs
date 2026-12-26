@@ -5,7 +5,7 @@ using Knot.Semantics;
 
 namespace Knot.Runtime;
 
-public enum SgKind {
+public enum KnKind {
     Int,
     Float,
     Bool,
@@ -22,94 +22,94 @@ public enum SgKind {
 }
 
 /// <summary>A map key: int64, string or bool. Ordered so that <c>keys</c> is deterministic.</summary>
-public readonly struct SgMapKey : IEquatable<SgMapKey>, IComparable<SgMapKey> {
-    public readonly SgKind Kind;
+public readonly struct KnMapKey : IEquatable<KnMapKey>, IComparable<KnMapKey> {
+    public readonly KnKind Kind;
     public readonly long IntValue;
     public readonly bool BoolValue;
     public readonly string StringValue;
 
-    private SgMapKey(SgKind kind, long i, bool b, string s) {
+    private KnMapKey(KnKind kind, long i, bool b, string s) {
         Kind = kind;
         IntValue = i;
         BoolValue = b;
         StringValue = s;
     }
 
-    public static SgMapKey Of(SgValue value, SourcePos pos) {
+    public static KnMapKey Of(KnValue value, SourcePos pos) {
         switch (value.Kind) {
-            case SgKind.Int: return new SgMapKey(SgKind.Int, value.IntValue, false, "");
-            case SgKind.Bool: return new SgMapKey(SgKind.Bool, 0, value.BoolValue, "");
-            case SgKind.String: return new SgMapKey(SgKind.String, 0, false, value.StringValue!);
+            case KnKind.Int: return new KnMapKey(KnKind.Int, value.IntValue, false, "");
+            case KnKind.Bool: return new KnMapKey(KnKind.Bool, 0, value.BoolValue, "");
+            case KnKind.String: return new KnMapKey(KnKind.String, 0, false, value.StringValue!);
             default:
-                throw new SgRuntimeError(pos, $"map keys must be int64, string or bool, got {TypeWords.Describe(value.Kind)}");
+                throw new KnRuntimeError(pos, $"map keys must be int64, string or bool, got {TypeWords.Describe(value.Kind)}");
         }
     }
 
-    public bool Equals(SgMapKey other) =>
+    public bool Equals(KnMapKey other) =>
         Kind == other.Kind && IntValue == other.IntValue && BoolValue == other.BoolValue && StringValue == other.StringValue;
 
-    public override bool Equals(object? obj) => obj is SgMapKey other && Equals(other);
+    public override bool Equals(object? obj) => obj is KnMapKey other && Equals(other);
 
     public override int GetHashCode() => Kind switch {
-        SgKind.Int => IntValue.GetHashCode(),
-        SgKind.Bool => BoolValue.GetHashCode(),
+        KnKind.Int => IntValue.GetHashCode(),
+        KnKind.Bool => BoolValue.GetHashCode(),
         _ => StringValue.GetHashCode(StringComparison.Ordinal),
     };
 
-    public int CompareTo(SgMapKey other) {
+    public int CompareTo(KnMapKey other) {
         if (Kind != other.Kind) return ((int)Kind).CompareTo((int)other.Kind);
         switch (Kind) {
-            case SgKind.Int: return IntValue.CompareTo(other.IntValue);
-            case SgKind.Bool: return BoolValue.CompareTo(other.BoolValue);
+            case KnKind.Int: return IntValue.CompareTo(other.IntValue);
+            case KnKind.Bool: return BoolValue.CompareTo(other.BoolValue);
             default: return string.CompareOrdinal(StringValue, other.StringValue);
         }
     }
 
-    public SgValue ToValue() => Kind switch {
-        SgKind.Int => SgValue.Int(IntValue),
-        SgKind.Bool => SgValue.Bool(BoolValue),
-        _ => SgValue.String(StringValue),
+    public KnValue ToValue() => Kind switch {
+        KnKind.Int => KnValue.Int(IntValue),
+        KnKind.Bool => KnValue.Bool(BoolValue),
+        _ => KnValue.String(StringValue),
     };
 }
 
 internal static class TypeWords {
-    public static string Describe(SgKind kind) => kind switch {
-        SgKind.Int => "int64",
-        SgKind.Float => "float64",
-        SgKind.Bool => "bool",
-        SgKind.String => "string",
-        SgKind.Nil => "nil",
-        SgKind.Object => "a class value",
-        SgKind.List => "a List",
-        SgKind.Map => "a Map",
+    public static string Describe(KnKind kind) => kind switch {
+        KnKind.Int => "int64",
+        KnKind.Float => "float64",
+        KnKind.Bool => "bool",
+        KnKind.String => "string",
+        KnKind.Nil => "nil",
+        KnKind.Object => "a class value",
+        KnKind.List => "a List",
+        KnKind.Map => "a Map",
         _ => "a value",
     };
 }
 
 /// <summary>A class instance. Every variable of a class type holds a reference to one of these.</summary>
-public sealed class SgObject {
+public sealed class KnObject {
     public ClassInfo Class { get; }
-    public SgValue[] Fields { get; }
+    public KnValue[] Fields { get; }
 
-    public SgObject(ClassInfo cls, SgValue[] fields) {
+    public KnObject(ClassInfo cls, KnValue[] fields) {
         Class = cls;
         Fields = fields;
     }
 }
 
 /// <summary>A runtime value of Knot v1. Reference semantics for class instances, lists and maps.</summary>
-public sealed class SgValue {
-    public readonly SgKind Kind;
+public sealed class KnValue {
+    public readonly KnKind Kind;
     public readonly long IntValue;
     public readonly double FloatValue;
     public readonly bool BoolValue;
     public readonly string? StringValue;
-    public readonly SgObject? ObjectValue;
-    public readonly List<SgValue>? ListValue;
-    public readonly Dictionary<SgMapKey, SgValue>? MapValue;
+    public readonly KnObject? ObjectValue;
+    public readonly List<KnValue>? ListValue;
+    public readonly Dictionary<KnMapKey, KnValue>? MapValue;
 
     /// <summary>Elements of a tuple value (immutable: a tuple is a value).</summary>
-    public readonly SgValue[]? TupleItems;
+    public readonly KnValue[]? TupleItems;
 
     /// <summary>The function a function value names, and its printed name.</summary>
     public readonly Knot.Semantics.FuncInfo? FunctionValue;
@@ -120,8 +120,8 @@ public sealed class SgValue {
     /// </summary>
     public readonly object? ClosureEnv;
 
-    private SgValue(SgKind kind, long i, double f, bool b, string? s, SgObject? o,
-        List<SgValue>? list = null, Dictionary<SgMapKey, SgValue>? map = null, SgValue[]? tuple = null,
+    private KnValue(KnKind kind, long i, double f, bool b, string? s, KnObject? o,
+        List<KnValue>? list = null, Dictionary<KnMapKey, KnValue>? map = null, KnValue[]? tuple = null,
         Knot.Semantics.FuncInfo? function = null, object? closureEnv = null) {
         Kind = kind;
         IntValue = i;
@@ -136,35 +136,35 @@ public sealed class SgValue {
         ClosureEnv = closureEnv;
     }
 
-    public static readonly SgValue Nil = new(SgKind.Nil, 0, 0, false, null, null);
-    public static readonly SgValue True = new(SgKind.Bool, 0, 0, true, null, null);
-    public static readonly SgValue False = new(SgKind.Bool, 0, 0, false, null, null);
+    public static readonly KnValue Nil = new(KnKind.Nil, 0, 0, false, null, null);
+    public static readonly KnValue True = new(KnKind.Bool, 0, 0, true, null, null);
+    public static readonly KnValue False = new(KnKind.Bool, 0, 0, false, null, null);
 
-    public static SgValue Int(long value) => new(SgKind.Int, value, 0, false, null, null);
+    public static KnValue Int(long value) => new(KnKind.Int, value, 0, false, null, null);
 
-    public static SgValue Float(double value) => new(SgKind.Float, 0, value, false, null, null);
+    public static KnValue Float(double value) => new(KnKind.Float, 0, value, false, null, null);
 
-    public static SgValue Bool(bool value) => value ? True : False;
+    public static KnValue Bool(bool value) => value ? True : False;
 
-    public static SgValue String(string value) => new(SgKind.String, 0, 0, false, value, null);
+    public static KnValue String(string value) => new(KnKind.String, 0, 0, false, value, null);
 
-    public static SgValue Object(SgObject obj) => new(SgKind.Object, 0, 0, false, null, obj);
+    public static KnValue Object(KnObject obj) => new(KnKind.Object, 0, 0, false, null, obj);
 
-    public static SgValue List(List<SgValue> items) => new(SgKind.List, 0, 0, false, null, null, list: items);
+    public static KnValue List(List<KnValue> items) => new(KnKind.List, 0, 0, false, null, null, list: items);
 
-    public static SgValue Map(Dictionary<SgMapKey, SgValue> entries) =>
-        new(SgKind.Map, 0, 0, false, null, null, map: entries);
+    public static KnValue Map(Dictionary<KnMapKey, KnValue> entries) =>
+        new(KnKind.Map, 0, 0, false, null, null, map: entries);
 
-    public static SgValue Tuple(SgValue[] items) =>
-        new(SgKind.Tuple, 0, 0, false, null, null, tuple: items);
+    public static KnValue Tuple(KnValue[] items) =>
+        new(KnKind.Tuple, 0, 0, false, null, null, tuple: items);
 
-    public static SgValue Function(Knot.Semantics.FuncInfo function) =>
-        new(SgKind.Function, 0, 0, false, null, null, function: function);
+    public static KnValue Function(Knot.Semantics.FuncInfo function) =>
+        new(KnKind.Function, 0, 0, false, null, null, function: function);
 
-    public static SgValue Closure(Knot.Semantics.FuncInfo function, object env) =>
-        new(SgKind.Closure, 0, 0, false, null, null, function: function, closureEnv: env);
+    public static KnValue Closure(Knot.Semantics.FuncInfo function, object env) =>
+        new(KnKind.Closure, 0, 0, false, null, null, function: function, closureEnv: env);
 
-    public static SgValue Zero(SgType type) {
+    public static KnValue Zero(KnType type) {
         switch (type.Kind) {
             case TypeKind.Int: return Int(0);
             case TypeKind.Int32: return Int(0);
@@ -179,14 +179,14 @@ public sealed class SgValue {
 
     private string Display(int depth) {
         switch (Kind) {
-            case SgKind.Int: return IntValue.ToString(CultureInfo.InvariantCulture);
-            case SgKind.Float: return FloatValue.ToString("R", CultureInfo.InvariantCulture);
-            case SgKind.Bool: return BoolValue ? "true" : "false";
-            case SgKind.String: return StringValue ?? "";
-            case SgKind.Nil: return "nil";
-            case SgKind.Function:
-            case SgKind.Closure: return $"<func {FunctionValue!.Name}>";
-            case SgKind.Object: {
+            case KnKind.Int: return IntValue.ToString(CultureInfo.InvariantCulture);
+            case KnKind.Float: return FloatValue.ToString("R", CultureInfo.InvariantCulture);
+            case KnKind.Bool: return BoolValue ? "true" : "false";
+            case KnKind.String: return StringValue ?? "";
+            case KnKind.Nil: return "nil";
+            case KnKind.Function:
+            case KnKind.Closure: return $"<func {FunctionValue!.Name}>";
+            case KnKind.Object: {
                 var obj = ObjectValue!;
                 if (depth > 8) return obj.Class.Name + "{...}";
                 var sb = new StringBuilder(obj.Class.Name);
@@ -198,7 +198,7 @@ public sealed class SgValue {
                 sb.Append('}');
                 return sb.ToString();
             }
-            case SgKind.List: {
+            case KnKind.List: {
                 if (depth > 8) return "[...]";
                 var items = ListValue!;
                 var sb = new StringBuilder("[");
@@ -209,7 +209,7 @@ public sealed class SgValue {
                 sb.Append(']');
                 return sb.ToString();
             }
-            case SgKind.Map: {
+            case KnKind.Map: {
                 if (depth > 8) return "{...}";
                 var map = MapValue!;
                 var sb = new StringBuilder("{");
@@ -222,7 +222,7 @@ public sealed class SgValue {
                 sb.Append('}');
                 return sb.ToString();
             }
-            case SgKind.Tuple: {
+            case KnKind.Tuple: {
                 if (depth > 8) return "(...)";
                 var items = TupleItems!;
                 var sb = new StringBuilder("(");
@@ -238,8 +238,8 @@ public sealed class SgValue {
     }
 
     /// <summary>Keys in a deterministic order (int64 ascending, then bool, then string by ordinal).</summary>
-    public static List<SgMapKey> SortedKeys(Dictionary<SgMapKey, SgValue> map) {
-        var keys = new List<SgMapKey>(map.Keys);
+    public static List<KnMapKey> SortedKeys(Dictionary<KnMapKey, KnValue> map) {
+        var keys = new List<KnMapKey>(map.Keys);
         keys.Sort();
         return keys;
     }
@@ -248,10 +248,10 @@ public sealed class SgValue {
 }
 
 /// <summary>A runtime error, carrying the source position where it happened.</summary>
-public sealed class SgRuntimeError : Exception {
+public sealed class KnRuntimeError : Exception {
     public SourcePos Pos { get; }
 
-    public SgRuntimeError(SourcePos pos, string message) : base(message) {
+    public KnRuntimeError(SourcePos pos, string message) : base(message) {
         Pos = pos;
     }
 }
@@ -261,13 +261,13 @@ public sealed class SgRuntimeError : Exception {
 /// not a bug in the program or in the compiler, it is the program saying so - which is why it has
 /// its own message ("panic:") and its own exit code (2).
 /// </summary>
-public sealed class SgPanic : Exception {
+public sealed class KnPanic : Exception {
     public SourcePos Pos { get; }
 
     /// <summary>The frames that were running when the panic was raised, innermost first.</summary>
     public List<(string Name, SourcePos Position)> Trace { get; }
 
-    public SgPanic(SourcePos pos, string message, List<(string Name, SourcePos Position)> trace) : base(message) {
+    public KnPanic(SourcePos pos, string message, List<(string Name, SourcePos Position)> trace) : base(message) {
         Pos = pos;
         Trace = trace;
     }
