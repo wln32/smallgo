@@ -670,6 +670,15 @@ public sealed class Parser {
     /// class without promising a trait. A member may say <c>public</c> (visible to other packages)
     /// and <c>static</c> (no receiver: called as <c>Circle.new(...)</c>).
     /// </summary>
+    /// <summary>
+    /// True for a name that can only be a type parameter: not one of the builtin type names. Used
+    /// to tell 'impl List[T]' (a block that declares its own parameters) from 'impl List[int64]'
+    /// (which would be naming one instance).
+    /// </summary>
+    private static bool IsTypeParameterName(string name) =>
+        name.Length > 0 && !char.IsLower(name[0]) &&
+        name is not ("int64" or "int32" or "float64" or "bool" or "string" or "List" or "Map" or "Nullable" or "Tuple");
+
     private ImplDecl ParseImpl(SourcePos start) {
         Expect(TokenKind.Impl, "'impl'");
         var head = ParseTypeRef("for the trait or class being implemented");
@@ -684,9 +693,13 @@ public sealed class Parser {
             }
         } else {
             // 'impl Circle { … }': no trait, just the class - and a class template cannot be
-            // extended this way (its instances are what would need the methods)
-            if (head.Args.Count > 0) {
-                Fail(head.Pos, "an impl block is for a plain class, not a generic instance like Box[int64]");
+            // extended this way (its instances are what would need the methods). Type arguments
+            // are allowed when they are plain names: 'impl List[T] { … }' declares the parameters
+            // its methods work for rather than naming one instance, so 'impl Box[int64]' stays a
+            // mistake.
+            bool named = head.Args.Count > 0 && head.Args.All(arg => arg.Args.Count == 0 && IsTypeParameterName(arg.Name));
+            if (head.Args.Count > 0 && !named) {
+                Fail(head.Pos, "an impl block is for a plain class or a builtin container (impl List[T]), not a generic instance like Box[int64]");
             }
             receiver = head;
         }

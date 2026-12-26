@@ -1283,15 +1283,40 @@ character boundary: offset 2 of a 7-byte string`），两个后端逐字一致�
 都是 false），最后一次"文本 → 最近 float64"用原语（C++ `strtod` / .NET `double.Parse`，两边都是
 正确舍入，因此值相同）：`str(f)` 写出来的，`ParseFloat` 读回来是同一个 `float64`。
 
-### `std/list` 与 `std/map`
+### `std/list` 与 `std/map`：内建容器上的方法
 
-`std/list`：`Contains` `IndexOf` `FindIndex` `Any` `All` `Count` `Copy` `Map` `Filter` `Fold`
-`Concat` `Slice` `Reverse` `Repeat` `Range` `Insert` `RemoveAt` `SortBy` `SortInts` `SortStrings`
-`Unique` `Chunk` `Flatten` `Zip` `Sum` `Average` `Min` `Max`（排序是稳定的插入排序，`Slice` 越界 panic）。
+两个包用 `impl List[T] { … }` / `impl Map[K, V] { … }` 声明方法。`impl` 块里的方法会被改写成
+**以容器为第一个参数的泛型函数**，`xs.Contains(3)` 解析成对它的调用——解释器和 C++ 后端看到的是一次
+普通调用，两边不可能不一致。容器自己的类型实参填进函数开头的类型参数，所以方法调用**不用写类型实参**：
 
-`std/map`：`Get`（带默认值，能区分"没有这个键"和"值是零值"）`Copy` `Merge` `Entries`
-`FromEntries` `Filter` `Count` `Keys` `Values`。基础的读、写、`has`、`delete`、`keys`、`values`、
-`len` 仍然是语言内建。
+```go
+import "std/list"
+
+xs := List[int64]{5, 3, 9, 1, 3}
+xs.Contains(9)                                   // true
+xs.Filter(func(v int64) bool { return v > 3 })
+xs.SortBy(func(a int64, b int64) bool { return a > b })     // 稳定的插入排序
+xs.Chunk(2).Reverse()                            // 方法可以链式调用
+```
+
+**只有标准库能这么写**：`List` / `Map` 没有声明它们的包，孤儿规则就把它们归给 `std/`——
+`impl List[T]` 写在别的包里会报错（`the builtin containers belong to the standard library`）。
+
+方法（`std/list`）：`Contains` `IndexOf` `FindIndex` `Any` `All` `Count` `Copy` `Filter` `Concat`
+`Slice` `Reverse` `Insert` `RemoveAt` `SortBy` `Unique` `Chunk`。
+方法（`std/map`）：`Get`（带默认值，能区分"没有这个键"和"值是零值"）`Copy` `Merge` `Entries`
+`Filter` `Count` `Keys` `Values`。
+
+仍然是**包函数**的是「方法做不到」的那些：
+
+- 需要新类型参数的——方法只能用到接收者声明的类型参数，所以 `Map` / `Fold` / `Zip` 还是函数：
+  `list.Map[int64, string](xs, f)`、`list.Zip[int64, string](a, b)`；
+- 没有容器可当接收者的：`list.Range(2, 6)`、`list.Repeat[string]("ha", 3)`；
+- 接收者不是 `List[T]` 而是 `List[List[T]]` 的：`list.Flatten[int64](rows)`；
+- 只对 `int64` 有意义的：`list.Sum` `list.Average` `list.Min` `list.Max` `list.SortInts`，
+  以及 `list.SortStrings`（它们要在 `impl` 上加约束，还没有）。
+
+基础的读、写、`has`、`delete`、`keys`、`values`、`len` 仍然是语言内建。
 
 ---
 

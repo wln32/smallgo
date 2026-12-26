@@ -1,0 +1,3 @@
+cannot add methods to 'List[T]': the builtin containers belong to the standard library
+'impl List[T]' can only be written in a package under std/ (import "std/list" or "std/map" and use the methods they declare)
+type List[int64] has no method 'Shout'

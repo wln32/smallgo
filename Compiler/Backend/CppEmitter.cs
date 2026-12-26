@@ -1846,6 +1846,14 @@ public sealed class CppEmitter {
 
     /// <summary>The call itself; the arguments have already landed in temporaries by the time it returns.</summary>
     private string CallText(CallExpr call) {
+        // The checker resolved this call to one function instance: a function of an imported
+        // package, or a method of a builtin container, which is the same thing once it has been
+        // turned into a call of the generic function that implements it. Either way the instance
+        // name is the answer, whatever the call looks like.
+        if (_info.PackageRefs.TryGetValue(call, out string? exact)) {
+            var exactFn = FindFunction(exact, call);
+            if (exactFn != null) return CallFunction(exactFn, call);
+        }
         if (call.Callee is IdentExpr ident) {
             var local = Lookup(ident.Name);
             if (local != null) return InvokeValue(local.Value.Read, call);

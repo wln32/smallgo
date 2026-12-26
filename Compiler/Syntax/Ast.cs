@@ -53,6 +53,14 @@ public sealed class TypeRef : Node {
     /// </summary>
     public TypeRef? ReturnType { get; set; }
 
+    /// <summary>
+    /// True for a type reference the checker built itself when it monomorphized a generic: it
+    /// names a type that was already resolved - and already checked for visibility - where the
+    /// instantiation was requested. Reading it again in the package that declares the generic must
+    /// not re-report it as a private name of that package.
+    /// </summary>
+    public bool IsSubstituted { get; set; }
+
     public TypeRef(SourcePos pos, string name, List<TypeRef> args, List<string?>? argNames = null) : base(pos) {
         Name = name;
         Args = args;

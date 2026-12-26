@@ -467,7 +467,7 @@ public sealed class Checker {
         string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Traits.TryGetValue(instanceName, out var existing)) return existing.Name;
 
-        var substitution = BuildSubstitution(generic.TypeParams, argRefs);
+        var substitution = BuildSubstitution(generic.TypeParams, argTypes, usePos);
         var specialized = new Specializer(substitution).Trait(generic, instanceName);
         var info = new TraitInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
         // the instance is the template as far as an editor is concerned: same declaration, same
@@ -816,6 +816,77 @@ public sealed class Checker {
     /// no receiver and are called through the class name - so a constructor is just a static function
     /// called <c>new</c>, and a factory is any other name.
     /// </summary>
+    /// <summary>True for an impl block on one of the builtin containers: <c>impl List[T]</c>.</summary>
+    private static bool IsContainerType(TypeRef receiver) =>
+        receiver.Args.Count > 0 && receiver.Name is "List" or "Map";
+
+    /// <summary>
+    /// Methods on the builtin containers. <c>impl List[T] { func Contains(v T) bool }</c> becomes a
+    /// generic function <c>Contains[T](this List[T], v T) bool</c>, and <c>xs.Contains(3)</c> is
+    /// resolved to a call of it with the container as the first argument (see CheckCall). Nothing
+    /// in the interpreter or the C++ backend has to know that a method was involved: after the
+    /// resolution it is an ordinary call, which is why the two backends cannot disagree about it.
+    ///
+    /// Only the standard library may do this. The containers are not declared by any package, so
+    /// the orphan rule needs an owner for them: 'std/...' is it.
+    /// </summary>
+    private void RegisterContainerImpl(ImplDecl impl) {
+        var receiver = impl.Receiver;
+        if (!Knot.Stdlib.Stdlib.IsStdPath(impl.File)) {
+            Error(impl.Pos,
+                $"cannot add methods to '{receiver}': the builtin containers belong to the standard library\n" +
+                $"  'impl {receiver.Name}[{string.Join(", ", receiver.Args.Select(a => a.Name))}]' can only be written in a " +
+                "package under std/ (import \"std/list\" or \"std/map\" and use the methods they declare)");
+            return;
+        }
+        foreach (var arg in receiver.Args) {
+            if (arg.Args.Count > 0 || !char.IsUpper(arg.Name[0]) || arg.Name.Length > 2) {
+                Error(arg.Pos, $"'{arg}' is not a type parameter name: write the receiver as impl {receiver.Name}[T] " +
+                               "(or [K, V]) so the block declares the parameters its methods work for");
+            }
+        }
+        foreach (var method in impl.Methods) {
+            if (method.IsStatic || method.IsGeneric) {
+                Error(method.Pos, $"'{method.Name}' cannot be a static or generic method of '{receiver.Name}': " +
+                                  "write it as a plain function in the package instead");
+                continue;
+            }
+            RegisterContainerMethod(impl, receiver, method);
+        }
+    }
+
+    private void RegisterContainerMethod(ImplDecl impl, TypeRef receiver, FuncDecl method) {
+        string storedName = LocalRef(method.Name);
+        if (_genericFunctions.TryGetValue(storedName, out var clash)) {
+            Error(method.NamePos, $"package '{PackageOf(impl.File)}' already declares '{method.Name}' at {clash.Pos}: " +
+                                  $"a method of '{receiver.Name}' would take the same name");
+            return;
+        }
+        if (_containerMethods.TryGetValue((receiver.Name, method.Name), out var taken)) {
+            Error(method.NamePos, $"'{receiver.Name}' already has a method named '{method.Name}' ({taken})");
+            return;
+        }
+
+        // the method as a generic function: the container is the first parameter, the receiver's
+        // type arguments are the function's type parameters
+        var parameters = new List<Param> { new(receiver.Pos, "this", receiver) };
+        parameters.AddRange(method.Params);
+        var decl = new FuncDecl(method.Pos, method.Name, method.IsPublic, impl.File, null, parameters,
+            method.ReturnType, method.Body) {
+            NamePos = method.NamePos,
+        };
+        foreach (var arg in receiver.Args) decl.TypeParams.Add(new TypeParamDecl(arg.Pos, arg.Name));
+
+        _genericFunctions[storedName] = decl;
+        _containerMethods[(receiver.Name, method.Name)] = storedName;
+        var symbol = DeclareSymbol(method.Name, SymbolKind.Method,
+            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos, SgType.Error, method.IsPublic, null, method.End);
+        _genericFunctionSymbols[storedName] = symbol;
+        // the block's own type parameters are named by the receiver, so the editor has something to
+        // hover and complete inside it
+        DeclareTypeParameters(decl, decl.TypeParams, symbol);
+    }
+
     /// <summary>
     /// The trait an impl names, qualified ('traits.Show') or not. Null after reporting when the
     /// name is not a trait. The trait of an impl is resolved the same way a type is, so
@@ -890,6 +961,14 @@ public sealed class Checker {
     }
 
     private void RegisterInherentImpl(ImplDecl impl) {
+        // 'impl List[T] { … }' / 'impl Map[K, V] { … }': an impl block on a builtin container.
+        // The receiver's type arguments are the block's own parameters, exactly like the ones a
+        // generic function declares, so every method becomes a generic function that takes the
+        // container as its first parameter (see RegisterContainerMethod).
+        if (IsContainerType(impl.Receiver)) {
+            RegisterContainerImpl(impl);
+            return;
+        }
         string? className = ImplClassName(impl.Receiver, inherent: true);
         if (className == null) return;
         var cls = _result.Classes[className];
@@ -1122,9 +1201,22 @@ public sealed class Checker {
             storedName = LocalRef(type.Name);
         }
 
+        // A type that arrives through a substitution is already resolved: 'Point' is the entry
+        // package's class, 'shapes.Point' is stored-qualified. It is being read here in the package
+        // that declares the generic - where the caller's own spelling means something else
+        // ('Point' in package 'list' would be list.Point, which does not exist) - so a name that is
+        // already stored is taken as it stands. The import route above has precedence: when this
+        // file does import a package of that name, that is what the name means.
+        if (dot > 0 && ImportBinding(type.Name.Substring(0, dot)) != null) { /* resolved above */ }
+        else if (!IsKnownTypeName(storedName) && IsKnownTypeName(type.Name)) {
+            storedName = type.Name;
+            int cut = type.Name.LastIndexOf('.');
+            simpleName = cut >= 0 ? type.Name.Substring(cut + 1) : type.Name;
+        }
+
         if (_genericClasses.TryGetValue(storedName, out var generic)) {
-            UseSymbol(simpleName, type.Pos, _genericClassSymbols.TryGetValue(storedName, out var gsym) ? gsym : null);
-            if (!Visible(generic.IsPublic, generic.File)) {
+            if (!type.IsSubstituted) UseSymbol(simpleName, type.Pos, _genericClassSymbols.TryGetValue(storedName, out var gsym) ? gsym : null);
+            if (!type.IsSubstituted && !Visible(generic.IsPublic, generic.File)) {
                 Error(type.Pos, $"class '{simpleName}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
             }
             if (type.Args.Count != generic.TypeParams.Count) {
@@ -1138,12 +1230,12 @@ public sealed class Checker {
         }
 
         if (_result.Classes.TryGetValue(storedName, out var namedClass)) {
-            UseSymbol(simpleName, type.Pos, namedClass.Symbol);
+            if (!type.IsSubstituted) UseSymbol(simpleName, type.Pos, namedClass.Symbol);
             if (type.Args.Count > 0) {
                 Error(type.Pos, $"'{simpleName}' takes no type arguments");
                 return SgType.Error;
             }
-            if (!Visible(namedClass.IsPublic, namedClass.File)) {
+            if (!type.IsSubstituted && !Visible(namedClass.IsPublic, namedClass.File)) {
                 Error(type.Pos, $"class '{simpleName}' is private to package '{PackageOf(namedClass.File)}' (declared in {namedClass.File})");
             }
             return SgType.Class(storedName);
@@ -1152,8 +1244,8 @@ public sealed class Checker {
         // a generic trait: 'Iterator[int64]' names one instantiation of the template, exactly the
         // way a generic class is named
         if (_genericTraits.TryGetValue(storedName, out var genericTrait)) {
-            UseSymbol(simpleName, type.Pos, _genericTraitSymbols.TryGetValue(storedName, out var traitSymbol) ? traitSymbol : null);
-            if (!Visible(genericTrait.IsPublic, genericTrait.File)) {
+            if (!type.IsSubstituted) UseSymbol(simpleName, type.Pos, _genericTraitSymbols.TryGetValue(storedName, out var traitSymbol) ? traitSymbol : null);
+            if (!type.IsSubstituted && !Visible(genericTrait.IsPublic, genericTrait.File)) {
                 Error(type.Pos, $"trait '{simpleName}' is private to package '{PackageOf(genericTrait.File)}' (declared in {genericTrait.File})");
             }
             if (type.Args.Count != genericTrait.TypeParams.Count) {
@@ -1169,12 +1261,12 @@ public sealed class Checker {
         // a trait used as a type: 'var s Show = …' holds any class that implements it, and a call
         // through it is dispatched on the value's own class at run time (T3)
         if (_result.Traits.TryGetValue(storedName, out var namedTrait)) {
-            UseSymbol(simpleName, type.Pos, namedTrait.Symbol);
+            if (!type.IsSubstituted) UseSymbol(simpleName, type.Pos, namedTrait.Symbol);
             if (type.Args.Count > 0) {
                 Error(type.Pos, $"trait '{simpleName}' takes no type arguments");
                 return SgType.Error;
             }
-            if (!Visible(namedTrait.IsPublic, namedTrait.File)) {
+            if (!type.IsSubstituted && !Visible(namedTrait.IsPublic, namedTrait.File)) {
                 Error(type.Pos, $"trait '{simpleName}' is private to package '{PackageOf(namedTrait.File)}' (declared in {namedTrait.File})");
             }
             return SgType.Trait(storedName);
@@ -1199,12 +1291,60 @@ public sealed class Checker {
         return new TypeRef(type.Pos, type.Name, type.Args.Select(Substitute).ToList());
     }
 
-    private static Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<TypeRef> args) {
+    /// <summary>
+    /// The map a monomorphized copy is made with: type parameter name → the type it stands for.
+    ///
+    /// The replacement is rebuilt from the resolved type, not from what was written at the call
+    /// site: the copy is checked in the package that declares the generic, where the caller's
+    /// spelling ('Point', 'shapes.Point', 's.Point') means nothing. A stored name
+    /// ('shapes.Point', 'List[shapes.Point]') means the same thing in every package.
+    /// </summary>
+    private static Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<SgType> argTypes, SourcePos pos) {
         var map = new Dictionary<string, TypeRef>();
-        for (int i = 0; i < typeParams.Count && i < args.Count; i++) {
-            map[typeParams[i].Name] = args[i];
+        for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
+            map[typeParams[i].Name] = ToTypeRef(argTypes[i], pos);
         }
         return map;
+    }
+
+    /// <summary>The type reference a resolved type spells, in stored names.</summary>
+    private static TypeRef ToTypeRef(SgType type, SourcePos pos) {
+        var spelled = Spell(type, pos);
+        spelled.IsSubstituted = true;
+        return spelled;
+    }
+
+    private static TypeRef Spell(SgType type, SourcePos pos) {
+        switch (type.Kind) {
+            case TypeKind.Int: return new TypeRef(pos, "int64", new List<TypeRef>());
+            case TypeKind.Int32: return new TypeRef(pos, "int32", new List<TypeRef>());
+            case TypeKind.Float: return new TypeRef(pos, "float64", new List<TypeRef>());
+            case TypeKind.Bool: return new TypeRef(pos, "bool", new List<TypeRef>());
+            case TypeKind.String: return new TypeRef(pos, "string", new List<TypeRef>());
+            case TypeKind.List:
+                return new TypeRef(pos, "List", new List<TypeRef> { ToTypeRef(type.ElemType ?? SgType.Error, pos) });
+            case TypeKind.Map:
+                return new TypeRef(pos, "Map", new List<TypeRef> {
+                    ToTypeRef(type.KeyType ?? SgType.Error, pos),
+                    ToTypeRef(type.ElemType ?? SgType.Error, pos),
+                });
+            case TypeKind.Nullable:
+                return new TypeRef(pos, "Nullable", new List<TypeRef> { ToTypeRef(type.Underlying ?? SgType.Error, pos) });
+            case TypeKind.Tuple: {
+                var args = (type.Elements ?? new List<SgType>()).Select(e => ToTypeRef(e, pos)).ToList();
+                var tuple = new TypeRef(pos, "Tuple", args);
+                tuple.ArgNames.AddRange(Enumerable.Repeat<string?>(null, args.Count));
+                return tuple;
+            }
+            case TypeKind.Function:
+                // a function type is a type like any other: it can be a type argument
+                return TypeRef.Function(pos,
+                    (type.FunctionParams ?? Array.Empty<SgType>()).Select(p => ToTypeRef(p, pos)).ToList(),
+                    type.FunctionReturn is { Kind: not TypeKind.Void } r ? ToTypeRef(r, pos) : null);
+            case TypeKind.Class: return new TypeRef(pos, type.ClassName ?? type.Display, new List<TypeRef>());
+            case TypeKind.Trait: return new TypeRef(pos, type.TraitName ?? type.Display, new List<TypeRef>());
+            default: return new TypeRef(pos, type.Display, new List<TypeRef>());
+        }
     }
 
     public static string InstanceName(string name, IEnumerable<SgType> argTypes) =>
@@ -1298,7 +1438,7 @@ public sealed class Checker {
         }
         _instanceCount++;
 
-        var substitution = BuildSubstitution(generic.TypeParams, argRefs);
+        var substitution = BuildSubstitution(generic.TypeParams, argTypes, usePos);
         var info = new ClassInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
         _result.Classes[instanceName] = info;
         _result.ClassOrder.Add(info);
@@ -1425,7 +1565,7 @@ public sealed class Checker {
         }
         _instanceCount++;
 
-        var substitution = BuildSubstitution(generic.TypeParams, argRefs);
+        var substitution = BuildSubstitution(generic.TypeParams, argTypes, usePos);
         var specialized = new Specializer(substitution).Func(generic, instanceName);
         _expander?.ExpandFunctionBody(specialized, TypeParamValues(generic.TypeParams, argTypes));
         var info = new FuncInfo(instanceName, generic.IsPublic, generic.File, generic.Pos, specialized);
@@ -1463,6 +1603,11 @@ public sealed class Checker {
     private static bool IsTypeName(string name) =>
         name is "int64" or "int32" or "float64" or "bool" or "string";
 
+    /// <summary>True when a stored name is a class or a trait of this program.</summary>
+    private bool IsKnownTypeName(string name) =>
+        _result.Classes.ContainsKey(name) || _genericClasses.ContainsKey(name) ||
+        _result.Traits.ContainsKey(name) || _genericTraits.ContainsKey(name);
+
     // -------------------------------------------------------------- symbol table
 
     /// <summary>Declarations already registered, keyed by position (monomorphized copies share them).</summary>
@@ -1471,6 +1616,12 @@ public sealed class Checker {
     /// <summary>Symbols of generic templates, which have no ClassInfo/FuncInfo of their own.</summary>
     private readonly Dictionary<string, Symbol> _genericClassSymbols = new();
     private readonly Dictionary<string, Symbol> _genericFunctionSymbols = new();
+
+    /// <summary>
+    /// Methods on the builtin containers: ('List' | 'Map', method name) → the stored name of the
+    /// generic function the impl block's method became.
+    /// </summary>
+    private readonly Dictionary<(string Container, string Method), string> _containerMethods = new();
 
     /// <summary>Registers a declared name and returns its symbol.</summary>
     private Symbol DeclareSymbol(string name, SymbolKind kind, SourcePos declaration, SourcePos scope,
@@ -3150,6 +3301,79 @@ public sealed class Checker {
         }
     }
 
+    /// <summary>
+    /// <c>xs.Contains(3)</c> on a container that has a method of that name. The method is a generic
+    /// function whose first parameter is the container, so this resolves the call to that function
+    /// and puts the receiver in front of the arguments: what the interpreter and the C++ backend
+    /// see afterwards is an ordinary call, and neither of them needs to know a method was involved.
+    ///
+    /// The container's own type arguments fill the function's leading type parameters, so only the
+    /// ones the receiver cannot supply are written: <c>xs.Map[string](f)</c>.
+    /// </summary>
+    private SgType? CheckContainerMethodCall(CallExpr c, SelectorExpr sel, SgType receiver) {
+        string container = receiver.Kind == TypeKind.List ? "List" : "Map";
+        if (!_containerMethods.TryGetValue((container, sel.Name), out var storedName)) return null;
+        var generic = _genericFunctions[storedName];
+
+        var argTypes = new List<SgType>();
+        var argRefs = new List<TypeRef>();
+        if (receiver.Kind == TypeKind.List) {
+            argTypes.Add(receiver.ElemType ?? SgType.Error);
+            argRefs.Add(ToTypeRef(receiver.ElemType ?? SgType.Error, sel.Pos));
+        } else {
+            argTypes.Add(receiver.KeyType ?? SgType.Error);
+            argRefs.Add(ToTypeRef(receiver.KeyType ?? SgType.Error, sel.Pos));
+            argTypes.Add(receiver.ElemType ?? SgType.Error);
+            argRefs.Add(ToTypeRef(receiver.ElemType ?? SgType.Error, sel.Pos));
+        }
+        // anything written in brackets is the rest of the type arguments: 'xs.Map[string](f)'
+        foreach (var written in c.TypeArgs) {
+            var resolved = ResolveType(written);
+            if (resolved.Kind == TypeKind.Error) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return SgType.Error;
+            }
+            argTypes.Add(resolved);
+            argRefs.Add(written);
+        }
+        if (argTypes.Count != generic.TypeParams.Count) {
+            string example = $"{sel.Name}[" + string.Join(", ", generic.TypeParams.Skip(1).Select(_ => "int64")) + "]";
+            Error(c.Pos, argTypes.Count > generic.TypeParams.Count
+                ? $"'{container}.{sel.Name}' takes {generic.TypeParams.Count - 1} type argument(s) besides the " +
+                  $"container's own, got {c.TypeArgs.Count}"
+                : $"'{container}.{sel.Name}' needs the type parameters the container cannot supply: " +
+                  $"write {example}(...) where the last one is the container's");
+            foreach (var a in c.Args) CheckExpr(a);
+            return SgType.Error;
+        }
+
+        if (!Visible(generic.IsPublic, generic.File)) {
+            Error(sel.Pos, $"method '{sel.Name}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
+        }
+        var instance = InstantiateFunction(generic, argTypes, argRefs, c.Pos);
+        if (instance == null) {
+            foreach (var a in c.Args) CheckExpr(a);
+            return SgType.Error;
+        }
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol);
+
+        // the receiver becomes the first argument. It has already been checked, so only the
+        // arguments that were written are checked here.
+        int expected = instance.ParamTypes.Length - 1;
+        if (c.Args.Count != expected) {
+            Error(c.Pos, $"'{sel.Name}' expects {expected} argument(s), got {c.Args.Count}");
+            foreach (var a in c.Args) CheckExpr(a);
+            return SgType.Error;
+        }
+        c.Args.Insert(0, sel.Target);
+        for (int i = 1; i < c.Args.Count; i++) {
+            CheckExpr(c.Args[i]);
+            Pin(c.Args[i], instance.ParamTypes[i], c.Args[i].Pos, $"argument {i} of '{sel.Name}'");
+        }
+        _result.PackageRefs[c] = instance.Name;
+        return instance.ReturnType;
+    }
+
     private SgType CheckMethodCall(CallExpr c, SelectorExpr sel) {
         // 'shapes.Distance(a, b)': calling a function of an imported package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
@@ -3184,6 +3408,12 @@ public sealed class Checker {
                 return Lifted(signature.ReturnType);
             }
             return signature.ReturnType;
+        }
+        // a method of a builtin container: the standard library's 'impl List[T]' turned it into a
+        // generic function, and the container becomes that function's first argument
+        if (targetType.Kind is TypeKind.List or TypeKind.Map &&
+            CheckContainerMethodCall(c, sel, targetType) is { } fromContainer) {
+            return fromContainer;
         }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no method '{sel.Name}'");

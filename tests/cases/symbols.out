@@ -100,8 +100,6 @@ names:
   tests/cases/symbols.knot:54:5 decl box -> Variable box
   tests/cases/symbols.knot:54:12 use  Box -> Class Box
   tests/cases/symbols.knot:54:16 use  Point -> Class Point
-  tests/cases/symbols.knot:54:16 use  Point -> Class Point
-  tests/cases/symbols.knot:54:16 use  Point -> Class Point
   tests/cases/symbols.knot:54:30 use  p -> Variable p
   tests/cases/symbols.knot:55:13 use  box -> Variable box
   tests/cases/symbols.knot:55:17 use  Get -> Method Get

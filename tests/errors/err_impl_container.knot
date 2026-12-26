@@ -1,0 +1,9 @@
+// The builtin containers have no declaring package, so the orphan rule gives them to the standard
+// library: a program cannot add methods to List or Map.
+impl List[T] {
+    public func Shout() string { return "!" }
+}
+
+public func main() {
+    println(List[int64]{1}.Shout())
+}

@@ -1,98 +1,245 @@
 // std/list - working with List[T].
 //
-// A list has reference semantics, so nothing here changes one: every function that produces a
-// list produces a new one and leaves its arguments alone. What can fail returns (value, false).
+// The methods are an `impl List[T]` block: the standard library is the only package that may add
+// them (no package declares List, so the orphan rule gives the builtin containers to std/). The
+// block's type parameters are the ones the receiver declares: every method below works for any T,
+// so the container fills T in and the call writes no type argument of its own.
 //
-// Type arguments are always written out (`list.Map[int64, string](xs, f)`): Knot instantiates a
-// generic function when it is called, and does not guess the arguments.
+// A list has reference semantics, so nothing here changes one: every function that produces a
+// list produces a new one and leaves its argument alone. What can fail answers (value, false).
+//
+// What stays a package function is what has no list to be a method of (Range, Repeat) and what
+// needs a type parameter the receiver cannot supply (Map, Fold, Zip), plus the int64-only helpers
+// (Sum, Min, Max, SortInts), which would need a constraint on the block.
 
 package list
 
-// --------------------------------------------------------------------- looking
+impl List[T] {
+    // ----------------------------------------------------------------- looking
 
-/// Contains: true when xs holds a value equal to v.
-public func Contains[T](xs List[T], v T) bool {
-    for _, x := range xs {
-        if x == v {
-            return true
+    /// Contains: true when the list holds a value equal to v.
+    public func Contains(v T) bool {
+        for _, x := range this {
+            if x == v {
+                return true
+            }
         }
+        return false
     }
-    return false
-}
 
-/// IndexOf: the position of the first value equal to v, or -1.
-public func IndexOf[T](xs List[T], v T) int64 {
-    for i, x := range xs {
-        if x == v {
-            return i
+    /// IndexOf: the position of the first value equal to v, or -1.
+    public func IndexOf(v T) int64 {
+        for i, x := range this {
+            if x == v {
+                return i
+            }
         }
+        return -1
     }
-    return -1
-}
 
-/// FindIndex: the position of the first value the predicate likes, or -1.
-public func FindIndex[T](xs List[T], pred func(T) bool) int64 {
-    for i, x := range xs {
-        if pred(x) {
-            return i
+    /// FindIndex: the position of the first value the predicate likes, or -1.
+    public func FindIndex(pred func(T) bool) int64 {
+        for i, x := range this {
+            if pred(x) {
+                return i
+            }
         }
+        return -1
     }
-    return -1
-}
 
-/// Any: true when the predicate likes at least one value.
-public func Any[T](xs List[T], pred func(T) bool) bool {
-    return FindIndex[T](xs, pred) >= 0
-}
-
-/// All: true when the predicate likes every value (and for an empty list).
-public func All[T](xs List[T], pred func(T) bool) bool {
-    for _, x := range xs {
-        if !pred(x) {
-            return false
+    /// Any: true when the predicate likes at least one value.
+    public func Any(pred func(T) bool) bool {
+        for _, x := range this {
+            if pred(x) {
+                return true
+            }
         }
+        return false
     }
-    return true
-}
 
-/// Count: how many values the predicate likes.
-public func Count[T](xs List[T], pred func(T) bool) int64 {
-    var n int64 = 0
-    for _, x := range xs {
-        if pred(x) {
-            n++
+    /// All: true when the predicate likes every value (and for an empty list).
+    public func All(pred func(T) bool) bool {
+        for _, x := range this {
+            if !pred(x) {
+                return false
+            }
         }
+        return true
     }
-    return n
+
+    /// Count: how many values the predicate likes.
+    public func Count(pred func(T) bool) int64 {
+        var n int64 = 0
+        for _, x := range this {
+            if pred(x) {
+                n++
+            }
+        }
+        return n
+    }
+
+    // ---------------------------------------------------------------- building
+
+    /// Copy: a new list with the same elements.
+    public func Copy() List[T] {
+        var out List[T] = List[T]{}
+        for _, x := range this {
+            out = append(out, x)
+        }
+        return out
+    }
+
+    /// Filter: a new list with the values the predicate likes, in order.
+    public func Filter(keep func(T) bool) List[T] {
+        var out List[T] = List[T]{}
+        for _, x := range this {
+            if keep(x) {
+                out = append(out, x)
+            }
+        }
+        return out
+    }
+
+    /// Concat: a new list with this list's elements followed by the other's.
+    public func Concat(other List[T]) List[T] {
+        var out List[T] = List[T]{}
+        for _, x := range this {
+            out = append(out, x)
+        }
+        for _, x := range other {
+            out = append(out, x)
+        }
+        return out
+    }
+
+    /// Slice: the elements in [from, to), as a new list. Out-of-range bounds panic, like s[from:to].
+    public func Slice(from int64, to int64) List[T] {
+        if from < 0 || to > len(this) || from > to {
+            panic("list.Slice bounds out of range [" + str(from) + ":" + str(to) + "] with length " + str(len(this)))
+        }
+        var out List[T] = List[T]{}
+        for i := from; i < to; i++ {
+            out = append(out, this[i])
+        }
+        return out
+    }
+
+    /// Reverse: a new list with the elements in the other order.
+    public func Reverse() List[T] {
+        var out List[T] = List[T]{}
+        i := len(this) - 1
+        for i >= 0 {
+            out = append(out, this[i])
+            i--
+        }
+        return out
+    }
+
+    /// Insert: a new list with v at position i. False when i is outside 0..len.
+    public func Insert(i int64, v T) (List[T], bool) {
+        if i < 0 || i > len(this) {
+            return this, false
+        }
+        var out List[T] = List[T]{}
+        for at, x := range this {
+            if at == i {
+                out = append(out, v)
+            }
+            out = append(out, x)
+        }
+        if i == len(this) {
+            out = append(out, v)
+        }
+        return out, true
+    }
+
+    /// RemoveAt: a new list without the element at position i. False when i is out of range.
+    public func RemoveAt(i int64) (List[T], bool) {
+        if i < 0 || i >= len(this) {
+            return this, false
+        }
+        var out List[T] = List[T]{}
+        for at, x := range this {
+            if at != i {
+                out = append(out, x)
+            }
+        }
+        return out, true
+    }
+
+    // ---------------------------------------------------------------- ordering
+
+    /// SortBy: a new list, sorted with less as the order (a stable insertion sort: equal elements
+    /// keep the order they had).
+    public func SortBy(less func(T, T) bool) List[T] {
+        out := this.Copy()
+        n := len(out)
+        for i := 1; i < n; i++ {
+            v := out[i]
+            j := i - 1
+            for j >= 0 && less(v, out[j]) {
+                out[j + 1] = out[j]
+                j--
+            }
+            out[j + 1] = v
+        }
+        return out
+    }
+
+    /// Unique: a new list with the repeated values removed, keeping the first of each.
+    public func Unique() List[T] {
+        var out List[T] = List[T]{}
+        for _, x := range this {
+            if !out.Contains(x) {
+                out = append(out, x)
+            }
+        }
+        return out
+    }
+
+    // ---------------------------------------------------------------- grouping
+
+    /// Chunk: the elements cut into lists of at most size. An empty list when size <= 0.
+    public func Chunk(size int64) List[List[T]] {
+        var out List[List[T]] = List[List[T]]{}
+        if size <= 0 {
+            return out
+        }
+        var current List[T] = List[T]{}
+        for _, x := range this {
+            current = append(current, x)
+            if len(current) == size {
+                out = append(out, current)
+                current = List[T]{}
+            }
+        }
+        if len(current) > 0 {
+            out = append(out, current)
+        }
+        return out
+    }
 }
 
-// ------------------------------------------------------------------ building
-
-/// Copy: a new list with the same elements.
-public func Copy[T](xs List[T]) List[T] {
+/// Flatten: one list out of a list of lists. It cannot be a method of List[T]: its receiver would
+/// have to be a List[List[T]], which is a different type from the one the block declares.
+public func Flatten[T](xs List[List[T]]) List[T] {
     var out List[T] = List[T]{}
-    for _, x := range xs {
-        out = append(out, x)
+    for _, inner := range xs {
+        for _, x := range inner {
+            out = append(out, x)
+        }
     }
     return out
 }
 
-/// Map: a new list holding f(x) for every x.
+// ------------------------------------------------------- functions, not methods
+
+/// Map: a new list holding f(x) for every x. A method cannot introduce a type parameter, so this
+/// one is a function: list.Map[int64, string](xs, f).
 public func Map[T, U](xs List[T], f func(T) U) List[U] {
     var out List[U] = List[U]{}
     for _, x := range xs {
         out = append(out, f(x))
-    }
-    return out
-}
-
-/// Filter: a new list with the values the predicate likes, in order.
-public func Filter[T](xs List[T], keep func(T) bool) List[T] {
-    var out List[T] = List[T]{}
-    for _, x := range xs {
-        if keep(x) {
-            out = append(out, x)
-        }
     }
     return out
 }
@@ -104,164 +251,6 @@ public func Fold[T, U](xs List[T], init U, f func(U, T) U) U {
         acc = f(acc, x)
     }
     return acc
-}
-
-/// Concat: a new list with a's elements followed by b's.
-public func Concat[T](a List[T], b List[T]) List[T] {
-    var out List[T] = List[T]{}
-    for _, x := range a {
-        out = append(out, x)
-    }
-    for _, x := range b {
-        out = append(out, x)
-    }
-    return out
-}
-
-/// Slice: the elements in [from, to), as a new list. Out-of-range bounds panic, like s[from:to].
-public func Slice[T](xs List[T], from int64, to int64) List[T] {
-    if from < 0 || to > len(xs) || from > to {
-        panic("list.Slice bounds out of range [" + str(from) + ":" + str(to) + "] with length " + str(len(xs)))
-    }
-    var out List[T] = List[T]{}
-    for i := from; i < to; i++ {
-        out = append(out, xs[i])
-    }
-    return out
-}
-
-/// Reverse: a new list with the elements in the other order.
-public func Reverse[T](xs List[T]) List[T] {
-    var out List[T] = List[T]{}
-    i := len(xs) - 1
-    for i >= 0 {
-        out = append(out, xs[i])
-        i--
-    }
-    return out
-}
-
-/// Repeat: a new list holding v, n times.
-public func Repeat[T](v T, n int64) List[T] {
-    var out List[T] = List[T]{}
-    for i := 0; i < n; i++ {
-        out = append(out, v)
-    }
-    return out
-}
-
-/// Range: the numbers from..to-1. An empty list when to <= from.
-public func Range(from int64, to int64) List[int64] {
-    var out List[int64] = List[int64]{}
-    for i := from; i < to; i++ {
-        out = append(out, i)
-    }
-    return out
-}
-
-/// Insert: a new list with v at position i. False when i is outside 0..len(xs).
-public func Insert[T](xs List[T], i int64, v T) (List[T], bool) {
-    if i < 0 || i > len(xs) {
-        return xs, false
-    }
-    var out List[T] = List[T]{}
-    for at, x := range xs {
-        if at == i {
-            out = append(out, v)
-        }
-        out = append(out, x)
-    }
-    if i == len(xs) {
-        out = append(out, v)
-    }
-    return out, true
-}
-
-/// RemoveAt: a new list without the element at position i. False when i is out of range.
-public func RemoveAt[T](xs List[T], i int64) (List[T], bool) {
-    if i < 0 || i >= len(xs) {
-        return xs, false
-    }
-    var out List[T] = List[T]{}
-    for at, x := range xs {
-        if at != i {
-            out = append(out, x)
-        }
-    }
-    return out, true
-}
-
-// ------------------------------------------------------------------ ordering
-
-/// SortBy: a new list, sorted with less as the order (a stable insertion sort: equal elements
-/// keep the order they had).
-public func SortBy[T](xs List[T], less func(T, T) bool) List[T] {
-    out := Copy[T](xs)
-    n := len(out)
-    for i := 1; i < n; i++ {
-        v := out[i]
-        j := i - 1
-        for j >= 0 && less(v, out[j]) {
-            out[j + 1] = out[j]
-            j--
-        }
-        out[j + 1] = v
-    }
-    return out
-}
-
-/// SortInts: a new list, ascending.
-public func SortInts(xs List[int64]) List[int64] {
-    return SortBy[int64](xs, func(a int64, b int64) bool { return a < b })
-}
-
-/// SortStrings: a new list, ascending by byte (i.e. by code point).
-public func SortStrings(xs List[string]) List[string] {
-    return SortBy[string](xs, func(a string, b string) bool { return a < b })
-}
-
-/// Unique: a new list with the repeated values removed, keeping the first of each.
-public func Unique[T](xs List[T]) List[T] {
-    var out List[T] = List[T]{}
-    for _, x := range xs {
-        if !Contains[T](out, x) {
-            out = append(out, x)
-        }
-    }
-    return out
-}
-
-// ------------------------------------------------------------------- grouping
-
-/// Chunk: the elements cut into lists of at most size. An empty list when size <= 0.
-public func Chunk[T](xs List[T], size int64) List[List[T]] {
-    var out List[List[T]] = List[List[T]]{}
-    if size <= 0 {
-        return out
-    }
-    var current List[T] = List[T]{}
-    for _, x := range xs {
-        current = append(current, x)
-        if len(current) == size {
-            out = append(out, current)
-            current = List[T]{}
-        }
-    }
-    if len(current) > 0 {
-        out = append(out, current)
-    }
-    return out
-}
-
-/// Flatten: one list out of a list of lists.
-public func Flatten[T](xs List[List[T]]) List[T] {
-    var out List[T] = List[T]{}
-    for _, inner := range xs {
-        for _, x := range inner {
-            out = append(out, x)
-        }
-    }
-    return out
 }
 
 /// Zip: pairs of the two lists, up to the shorter one.
@@ -277,7 +266,35 @@ public func Zip[A, B](a List[A], b List[B]) List[Tuple[A, B]] {
     return out
 }
 
-// ------------------------------------------------------------------- numbers
+/// Range: the numbers from..to-1. An empty list when to <= from.
+public func Range(from int64, to int64) List[int64] {
+    var out List[int64] = List[int64]{}
+    for i := from; i < to; i++ {
+        out = append(out, i)
+    }
+    return out
+}
+
+/// Repeat: a new list holding v, n times.
+public func Repeat[T](v T, n int64) List[T] {
+    var out List[T] = List[T]{}
+    for i := 0; i < n; i++ {
+        out = append(out, v)
+    }
+    return out
+}
+
+// -------------------------------------------------- int64 lists: numbers
+
+/// SortInts: a new list, ascending.
+public func SortInts(xs List[int64]) List[int64] {
+    return xs.SortBy(func(a int64, b int64) bool { return a < b })
+}
+
+/// SortStrings: a new list, ascending by byte (i.e. by code point).
+public func SortStrings(xs List[string]) List[string] {
+    return xs.SortBy(func(a string, b string) bool { return a < b })
+}
 
 /// Sum: the total of the numbers (0 for an empty list).
 public func Sum(xs List[int64]) int64 {
