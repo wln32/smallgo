@@ -200,8 +200,8 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 `0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
-再和同一个 `.out` 逐字节比。当前 **34/34 通过**（4 个 `.mode` 是 dump 用例不适用，闭包用例有
-`.cskip`）。解释器套件 129 用例、LSP 138 条断言不受影响。
+再和同一个 `.out` 逐字节比。当前 **36/36 通过**（4 个 `.mode` 是 dump 用例，不适用）。
+解释器套件 129 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -240,6 +240,44 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 顺带这个后端还查出一个**检查器 bug 并修好了**：`CheckSingleIndex` 在"只有一个下标"时直接返回，
 **从来没对下标表达式调用 `CheckExpr`**——所以 `xs[不存在的名字]` 以前能编译通过（运行期才炸），
 下标里的符号也没有类型/跳转。现在 `tests/errors/err_index_expr.knot` 钉住了它。
+
+#### 闭包（C3）：把被捕获的变量搬到堆上
+
+C 里没有 `Env` 这种对象，所以按引用捕获要**造**出来：被捕获的变量不再是一个栈上的
+`sg_value`，而是一个堆上的 `sg_value*` **cell**，外层函数和闭包都指着同一个 cell，
+所有读写都经过它。于是"闭包改了捕获变量，外层也看见"和"同一份变量被两个闭包共享"都自然成立。
+
+```c
+sg_value* v1_i = sg_cell(sg_int(0LL));            /* i 被捕获：改成 cell */
+sg_value* env4[1] = { v1_i };
+sg_value t5 = sg_closure_value(cl_1, "closure@13", 1, env4);   /* 闭包记住 cell 的地址 */
+...
+v1_i = sg_cell(*v1_i);                            /* 每轮迭代换一个新 cell（Go 1.22） */
+```
+
+**发射前先扫一遍（`AnalyzeClosures`）**：模拟发射器自己的作用域（声明顺序、一个块一帧），
+对每个函数体和每个字面量体记下两件事——
+
+- 每个**字面量**需要哪些外层名字（按出现顺序）→ 它们是这个闭包的 `env` 槽位；
+- 每个**函数/字面量体**里有哪些自己声明的变量被某个字面量捕获 → 它们要变成 cell。
+
+嵌套字面量会把同一个外层名字沿着捕获链一路传下去（`env` 的槽位就是"父作用域指针"），
+和解释器的 `Env` 父链一一对应。所以一个闭包嵌套两层还能改到外层函数的变量。
+
+**闭包本身**：`static sg_value cl_3(sg_value** env, sg_value* args)`——返回值统一是装箱的
+`sg_value`（因为它只能通过 `sg_call_value` 被调用），捕获的变量在函数头从 `env` 里取出来当 cell
+用，其余部分和普通函数体一模一样。同一段代码生成的 C，`makeCounter()` 的计数器就是一个
+`sg_cell`；`sg_equal` 比较两个函数值是比较"同一段代码 + 同一批 cell"，所以同一个作用域里
+两次求值同一个字面量相等，两个不同字面量不相等——和解释器逐条对齐。
+
+**循环变量**：`for i := 0; …` 的变量如果被捕获，cell 在循环头建一次，然后在 `cont:` 标签
+（`continue` 落点）之后、post 语句之前换成**新 cell**：`v1_i = sg_cell(*v1_i);`。
+闭包记的是 cell 的地址，所以上一轮的闭包留在旧的 cell 上——这就是 Go 1.22 的每轮迭代新变量。
+`for … range` 的键/值本来就在循环体内声明，天生每轮一个新 cell，不用额外处理。
+没被捕获的循环变量还是普通的 `int64_t`/`sg_value`，一次分配都不会多。
+
+**内存**：cell 用 `sg_alloc` 分配，所以默认跟其他东西一样不回收（程序跑完就退出），
+加 `--gc` 就跟着 Boehm 收集器走。
 
 #### 可选：Boehm GC（`--gc`）
 
@@ -491,10 +529,10 @@ println(fns[0]())        // 0 —— Go 1.21 及之前这里和下面两个全�
 `Env`"的引用，调用时新开一个 `Env(captured)` 当父作用域——读写自然穿过引用链，所以捕获就是
 共享，不需要额外的 cell 机制。
 
-**C 后端这一档不支持**（`knot build` 会直接报
-`closures are not supported by the C backend yet - run the program with 'knot run'`）：按引用捕获
-要求把被捕获的局部变量改成堆上的 cell，那是 C3 的活；`tests/cases/closures.cskip` 让 C 后端
-的用例脚本跳过它并说明原因。
+**C 后端（C3）**：做了同一件事，只是没有 `Env` 这种对象，而是把**被捕获的变量本身搬到堆上**——
+一个 `sg_value*` 单元（cell），外层函数和闭包都指着它，读写都经过它，所以捕获仍然是按引用。
+细节见下面「C 后端：`knot build`」里的「闭包（C3）」。`tests/cases/closures.knot` 与
+`tests/cases/loop_capture.knot` 现在两个后端都跑，输出逐字节相同。
 
 ### 函数值（C1 一等函数）
 
@@ -522,10 +560,10 @@ var ops List[func(int64) int64] = List[func(int64) int64]{double, square}
 - 打印是 `<func double>`（不含地址，golden 用例可移植）。
 
 **两个后端怎么存的**：解释器的值就是 `SgKind.Function` + 那个 `FuncInfo`；C 后端给每个"被当值用"
-的函数生成一个统一签名的 **thunk**（`sg_value f(sg_value* a)`，转发给强类型直调的那个函数），
-函数值本身是 `SG_FUNCTION`（thunk 指针 + 名字）——所以**直接调用的强类型快路径完全没动**，
-只有通过函数值的调用走 `sg_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST 决定的
-（`CollectFunctionValues`），没被当值用的函数一行额外代码都不生成。
+的函数生成一个统一签名的 **thunk**（`sg_value f(sg_value** env, sg_value* a)`，转发给强类型直调的
+那个函数），函数值本身是 `SG_FUNCTION`（thunk 指针 + 名字 + 捕获的 cell）——所以**直接调用的强类型
+快路径完全没动**，只有通过函数值的调用走 `sg_call_value`。哪些函数需要 thunk 是发射前扫一遍 AST
+决定的（`CollectFunctionValues`），没被当值用的函数一行额外代码都不生成。
 
 ### 类型测试：`x is T`
 
@@ -1141,8 +1179,9 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 以及 89 个错误/诊断用例（共 129 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 34/34（`.mode` 的 dump 用例和 `.cskip` 的闭包用例不适用，会跳过）。
-加 `-Gc` 就是同一批 34 个用例在 Boehm 收集器下再跑一遍，一样 34/34。
+stdout 必须和同一个 `.out` 逐字节相等：当前 36/36（`.mode` 的 dump 用例不适用，会跳过；
+`.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
+加 `-Gc` 就是同一批 36 个用例在 Boehm 收集器下再跑一遍，一样 36/36。
 
 `tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
 **峰值工作集要小一个数量级以上**（本机 1220.6 MiB → 5.5 MiB）。工具链上没有 bdwgc 时脚本直接
@@ -1237,7 +1276,7 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
 （含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）
 + **包与模块**（`package` / `knot.mod` / `import`）+ **C 后端**（`knot build` → 原生 exe，
-可选 Boehm GC）。
+可选 Boehm GC，闭包 C3 与解释器逐字节一致）。
 
 **包与模块（已落地，Go 风格）**：
 
@@ -1320,7 +1359,6 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 3. 语言扩展：`switch`、可变参数、高阶泛型（`Map[T, U](xs, f)`——函数值 C1、闭包 C2 已经就位）。
 4. `where` 也支持 `var`/`const`；声明级 `where` 连带丢弃同类的全部方法。
 5. 增量编译 / 缓存编译期结果（实例化缓存 key 已经是 `Box[int64]`，可以持久化）。
-6. C 后端的闭包（C3：被捕获的局部变量搬到堆上的 cell——按引用捕获是唯一的难点，
-   GC 已经可以用 `--gc` 接管这些 cell 的生命周期）。
+6. C 后端还没跟上的：泛型函数当值、方法当值（`p.Sum`）；`--gc` 之外的精确内存回收。
 7. 包的加强（都还没做）：`comptime` 反射按"当前包视角"过滤（现在是整个程序 + 显式包名查询）、
    外部模块（`knot.mod` 里写依赖路径）、`import . "pkg"` 点导入、`knot.mod` 的版本/工具链字段。

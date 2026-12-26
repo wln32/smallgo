@@ -40,12 +40,8 @@ public static class CBackend {
     /// </summary>
     public static int Build(Compilation compilation, string outputPath, CBackendOptions options,
         TextWriter @out, TextWriter err) {
-        if (compilation.Result.HasClosures) {
-            // C2 taught the interpreter closures (a literal plus the scope it captured). A closure
-            // needs a heap cell per captured variable, which the C backend does not emit yet.
-            err.WriteLine("knot: closures are not supported by the C backend yet - run the program with 'knot run'");
-            return 1;
-        }
+        // Closures are fine here since C3: every captured variable becomes a heap cell that the
+        // closure and the enclosing function share, so capture stays by reference.
 
         // Where the generated C goes: --c-out names the file itself, --keep-c names a directory,
         // and with neither it lives in a temp directory that is removed once gcc is done.

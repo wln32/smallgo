@@ -1,1 +1,0 @@
-closures capture by reference - the C backend does not emit heap cells for them yet (C3)
