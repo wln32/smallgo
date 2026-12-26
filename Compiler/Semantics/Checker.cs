@@ -2121,6 +2121,10 @@ public sealed class Checker {
     }
 
     private SgType CheckCall(CallExpr c) {
+        if (!NormalizeExplicitTypeArgs(c)) {
+            foreach (var a in c.Args) CheckExpr(a);
+            return SgType.Error;
+        }
         // a function value: 'f(1)' where f is a variable of type func(int64) int64. The callee is
         // checked as an expression first only when it is not a name that resolves to a function.
         if (c.Callee is IdentExpr id) {
@@ -2139,6 +2143,90 @@ public sealed class Checker {
         if (CheckCallexprValue(c) is { } fromCallExpr) return fromCallExpr;
         Error(c.Pos, "this expression is not callable: it is not a function value");
         return SgType.Error;
+    }
+
+    /// <summary>
+    /// <c>First[int64](xs, 0)</c> and <c>fns[i](x)</c> are written the same way and the parser reads
+    /// them the same way - an expression followed by an argument list. What tells them apart is the
+    /// kind of the name, and only the checker knows that: a *generic function* takes the brackets
+    /// back as type arguments, anything else stays an index expression.
+    ///
+    /// The parser only commits to type arguments when the brackets cannot be anything else
+    /// (<c>twice[(int64, string)](x)</c>), so the ambiguity lands here. Returns false after
+    /// reporting when a bracket that should hold types holds an expression.
+    /// </summary>
+    private bool NormalizeExplicitTypeArgs(CallExpr c) {
+        if (c.TypeArgs.Count > 0) return true;              // the parser already read them as types
+        if (c.Callee is not IndexExpr index) return true;
+
+        switch (index.Target) {
+            case IdentExpr id:
+                if (!_genericFunctions.ContainsKey(LocalRef(id.Name))) return true;
+                break;
+            case SelectorExpr sel when sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null:
+                // 'shapes.First[int64](xs, 0)': the package decides
+                var import = ImportBinding(qualifier.Name);
+                if (import == null) return true;
+                string packageName = import.Target.Name ?? import.Target.DefaultName;
+                if (!_genericFunctions.ContainsKey(packageName + "." + sel.Name)) return true;
+                break;
+            default:
+                return true;                               // 'a.b[i](x)': a method value, never generic
+        }
+
+        var typeArgs = new List<TypeRef>();
+        foreach (var part in index.Indices) {
+            string callee = Describe(index.Target);
+            var typeRef = TypeRefFromExpr(part);
+            if (typeRef == null) {
+                Error(part.Pos, $"expected a type as a type argument of '{callee}', found an expression");
+                return false;
+            }
+            if (part is IdentExpr name && _scope.Lookup(name.Name) != null) {
+                Error(part.Pos, $"'{name.Name}' is a variable, not a type: '{callee}' is a generic function, so its brackets hold type arguments");
+                return false;
+            }
+            typeArgs.Add(typeRef);
+        }
+        // the call is a generic one after all: from here on it looks exactly like the written-out
+        // form, so instantiation, the interpreter and the C backend all take the same path
+        c.TypeArgs = typeArgs;
+        c.Callee = index.Target;
+        return true;
+    }
+
+    /// <summary>What a name looks like in a diagnostic (<c>a.b</c> for a selector).</summary>
+    private static string Describe(Expr expr) => expr switch {
+        IdentExpr id => id.Name,
+        SelectorExpr sel => Describe(sel.Target) + "." + sel.Name,
+        _ => "call",
+    };
+
+    /// <summary>
+    /// Reads an expression as the type it spells: <c>int64</c>, <c>shapes.Point</c>,
+    /// <c>List[int64]</c>. Null when the expression is not written like a type at all.
+    /// </summary>
+    private static TypeRef? TypeRefFromExpr(Expr expr) {
+        switch (expr) {
+            case IdentExpr id:
+                return new TypeRef(id.Pos, id.Name, new List<TypeRef>());
+            case SelectorExpr sel when sel.Target is IdentExpr qualifier:
+                return new TypeRef(sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, $"{qualifier.Name}.{sel.Name}",
+                    new List<TypeRef>()) { QualifierPos = qualifier.Pos };
+            case IndexExpr index: {
+                var target = TypeRefFromExpr(index.Target);
+                if (target == null || target.Args.Count > 0) return null;
+                var args = new List<TypeRef>();
+                foreach (var part in index.Indices) {
+                    var arg = TypeRefFromExpr(part);
+                    if (arg == null) return null;
+                    args.Add(arg);
+                }
+                return new TypeRef(target.Pos, target.Name, args) { QualifierPos = target.QualifierPos };
+            }
+            default:
+                return null;
+        }
     }
 
     /// <summary>Calls a value whose type is a function type; null when the callee is not one.</summary>

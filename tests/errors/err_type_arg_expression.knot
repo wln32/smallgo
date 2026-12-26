@@ -1,0 +1,7 @@
+// the brackets of a generic call hold types: a literal is an expression, not a type
+func First[T](xs List[T], fallback T) T { return fallback }
+
+public func main() {
+    println(First[0](List[int64]{}, 0))
+    println(First[int64, string](List[int64]{}, 0))
+}

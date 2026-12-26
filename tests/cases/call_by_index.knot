@@ -1,0 +1,61 @@
+// 'fns[i](x)' and 'First[int64](xs, 0)' are written the same way: a name, brackets, an argument
+// list. The parser reads both as an index expression and the checker decides - the brackets of a
+// *generic function* are type arguments, everything else is a real index.
+//
+// Everything here needs the two forms to coexist, so this case is the one that pins them down.
+
+package callbyindex
+
+func First[T](xs List[T], fallback T) T {
+    if len(xs) == 0 {
+        return fallback
+    }
+    return xs[0]
+}
+
+func Pair[A, B](a A, b B) string {
+    return str(a) + "/" + str(b)
+}
+
+func index() int64 {
+    return 1
+}
+
+public func main() {
+    // 1. a list of function values called through a variable index
+    var fns List[func(int64) int64] = List[func(int64) int64]{
+        func(x int64) int64 { return x + 1 },
+        func(x int64) int64 { return x * 10 },
+        func(x int64) int64 { return x - 3 },
+    }
+    i := 1
+    println(fns[i](4))              // 40
+
+    // 2. the same with the loop variable as the index
+    for k := 0; k < len(fns); k++ {
+        println(fns[k](5))          // 6, 50, 2
+    }
+
+    // 3. the index itself is an expression, not just a name
+    println(fns[index()](5))        // 50
+    println(fns[i - 1](5))          // 6
+
+    // 4. a Map of function values, keyed by a string
+    var ops Map[string, func(int64) int64] = Map[string, func(int64) int64]{
+        "double": func(x int64) int64 { return x * 2 },
+        "square": func(x int64) int64 { return x * x },
+    }
+    names := List[string]{"double", "square"}
+    for _, name := range names {
+        println(ops[name](7))       // 14, 49
+    }
+
+    // 5. explicit type arguments still work, including a nested type
+    println(First[int64](List[int64]{7, 8}, 0))                                  // 7
+    println(First[string](List[string]{"a"}, "z"))                               // a
+    println(First[List[int64]](List[List[int64]]{List[int64]{1, 2}}, List[int64]{}))   // [1, 2]
+
+    // 6. two type arguments, and a type that only a type list could hold
+    println(Pair[int64, string](1, "a"))                                         // 1/a
+    println(First[func(int64) int64](List[func(int64) int64]{fns[0]}, fns[2])(1)) // 2
+}

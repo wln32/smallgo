@@ -1,0 +1,8 @@
+// A generic function's brackets hold type arguments, so a variable cannot go there - and the
+// message has to say that, because 'fns[i](x)' is a perfectly good call for a *list* of functions
+func First[T](xs List[T], fallback T) T { return fallback }
+
+public func main() {
+    i := 0
+    println(First[i](List[int64]{}, 0))
+}

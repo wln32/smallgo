@@ -1065,10 +1065,14 @@ public sealed class Parser {
         while (true) {
             // generic function call with explicit type arguments: First[int64](xs, 0).
             // A qualified call (shapes.First[int64](xs, 0)) arrives here as a selector.
-            // 'fns[0](x)' is followed by '(' too, so the brackets themselves have to look like a
-            // list of types before they are read as type arguments.
+            //
+            // 'fns[i](x)' is followed by '(' too, and '[i]' reads like a type list just as well as
+            // '[int64]' does - the parser cannot tell a generic function's name from a variable's.
+            // So only the brackets that can ONLY be a type list (they hold 'func', '(' or ',') are
+            // taken here; every other one stays an index expression and the checker, which knows
+            // what the name is, turns it back into type arguments when it has to.
             if (Check(TokenKind.LBracket) && (expr is IdentExpr || expr is SelectorExpr) &&
-                BracketFollowedBy(_i, TokenKind.LParen) && LooksLikeTypeArgList(_i)) {
+                BracketFollowedBy(_i, TokenKind.LParen) && LooksLikeTypeArgList(_i) && BracketReadsOnlyAsTypes(_i)) {
                 var pos = Current.Pos;
                 var typeArgs = ParseTypeArgList();
                 var callArgs = ParseArgs();
@@ -1209,10 +1213,36 @@ public sealed class Parser {
     }
 
     /// <summary>
+    /// Whether the tokens between the '[' at <paramref name="openIndex"/> and its matching ']' are
+    /// something that can only be a list of types: it holds <c>func</c>, <c>(</c> or <c>,</c>.
+    /// <c>twice[(int64, string)](x)</c> and <c>First[func(int64) int64](f)</c> are read as type
+    /// arguments right here; <c>First[int64](xs, 0)</c> and <c>fns[i](x)</c> are both legal index
+    /// expressions, so they are parsed as one and left to the checker to sort out.
+    /// </summary>
+    private bool BracketReadsOnlyAsTypes(int openIndex) {
+        int depth = 0;
+        for (int k = openIndex + 1; k < _tokens.Count; k++) {
+            var kind = _tokens[k].Kind;
+            if (kind == TokenKind.EOF) return false;
+            if (kind == TokenKind.LBracket) {
+                depth++;
+                continue;
+            }
+            if (kind == TokenKind.RBracket) {
+                if (depth == 0) return false;   // the bracket closed without a type-only token
+                depth--;
+                continue;
+            }
+            if (kind == TokenKind.Func || kind == TokenKind.LParen || kind == TokenKind.Comma) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Whether the tokens between the '[' at <paramref name="openIndex"/> and its matching ']' can
-    /// be a list of types. <c>First[int64](xs, 0)</c> has one and <c>fns[0](x)</c> does not - both
-    /// are followed by '(', so the brackets themselves are the only thing to go on. A name is
-    /// deliberately allowed: <c>fns[i](x)</c> stays ambiguous here and reads as a generic call.
+    /// be a list of types at all. Together with <see cref="BracketReadsOnlyAsTypes"/> this keeps
+    /// <c>fns[g(1)](x)</c> an index expression (the integer inside is not a type) while still
+    /// letting <c>twice[(int64, string)](x)</c> through.
     /// </summary>
     private bool LooksLikeTypeArgList(int openIndex) {
         int depth = 1;
@@ -1229,6 +1259,15 @@ public sealed class Parser {
                 continue;
             }
             if (!CanAppearInType(kind)) return false;
+            // '(' opens a tuple type ('(int64, string)') or a function type ('func(int64) bool') -
+            // both at the start of an element. After a name it is a call: 'fns[idx()](x)'.
+            if (kind == TokenKind.LParen) {
+                var previous = _tokens[k - 1].Kind;
+                if (previous != TokenKind.LBracket && previous != TokenKind.Comma &&
+                    previous != TokenKind.Func) {
+                    return false;
+                }
+            }
         }
         return false;
     }
