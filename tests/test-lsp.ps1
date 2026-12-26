@@ -24,6 +24,21 @@ if (-not $exe -or -not (Test-Path $exe)) {
     Write-Host "knot-lsp.exe not found: run 'dotnet build' first (or publish: lsp\knot-lsp.csproj)" -ForegroundColor Red
     exit 1
 }
+# The editor runs the newest published binary, so that is what these tests have to run too - but a
+# publish is a snapshot: if it is older than the sources the compiler is built from, the session
+# below would be testing a language server that no longer exists in the tree. That is how a stale
+# publish went unnoticed: the tests ran against the Debug build while the editor got the old one.
+$sources = @(Get-ChildItem (Join-Path $repo 'Compiler'), (Join-Path $repo 'lsp') -Recurse -File -Include *.cs, *.knot, *.props, *.csproj |
+    Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } | Sort-Object LastWriteTime -Descending)
+if ($sources.Count -gt 0) {
+    $newest = $sources[0]
+    if ((Get-Item $exe).LastWriteTime -lt $newest.LastWriteTime) {
+        Write-Host ("FAIL: {0} is older than {1} (built {2:HH:mm}, source changed {3:HH:mm})" -f `
+            (Split-Path -Leaf $exe), $newest.Name, (Get-Item $exe).LastWriteTime, $newest.LastWriteTime) -ForegroundColor Red
+        Write-Host "  rebuild it: dotnet build lsp\knot-lsp.csproj   (or publish: dotnet publish -c Release -r win-x64 -p:KnotNative=true)"
+        exit 1
+    }
+}
 Write-Host "server: $exe" -ForegroundColor DarkGray
 
 $fixtureDir = Join-Path $PSScriptRoot 'lsp'
