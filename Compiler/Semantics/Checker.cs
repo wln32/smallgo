@@ -702,6 +702,7 @@ public sealed class Checker {
             info.Symbol = DeclareSymbol(signature.Name, SymbolKind.Method,
                 namePos.Line > 0 ? namePos : pos, pos,
                 info.ReturnType, trait.IsPublic, cls.Symbol, decl.End);
+            info.Symbol.Signature = SignatureOf("func", Enumerable.Empty<string>(), decl.Params, decl.ReturnType);
         }
 
         // the signature has to be the trait's, or the promise is not kept
@@ -1029,6 +1030,7 @@ public sealed class Checker {
         info.Symbol = DeclareSymbol($"{cls.Name}.{method.Name}", SymbolKind.Function,
             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
             info.ReturnType, method.IsPublic, cls.Symbol, method.End);
+        info.Symbol.Signature = SignatureOf("func", Enumerable.Empty<string>(), method.Params, method.ReturnType);
         _result.Functions[key] = info;
     }
 
@@ -1049,6 +1051,7 @@ public sealed class Checker {
         info.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
             info.ReturnType, method.IsPublic, cls.Symbol, decl.End);
+        info.Symbol.Signature = SignatureOf("func", Enumerable.Empty<string>(), decl.Params, decl.ReturnType);
         cls.Methods[method.Name] = info;
         cls.MethodOrder.Add(info);
         _result.Methods.Add(info);
@@ -1560,6 +1563,8 @@ public sealed class Checker {
                         method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
                         minfo.ReturnType, method.IsPublic,
                         _genericClassSymbols.TryGetValue(templateName, out var templateSymbol) ? templateSymbol : null, method.End);
+                    minfo.Symbol.Signature = SignatureOf("func",
+                        generic.TypeParams.Select(p => p.Name), method.Params, method.ReturnType);
                     info.Methods[method.Name] = minfo;
                     info.MethodOrder.Add(minfo);
                     _pendingInstances.Enqueue(() => CheckFunctionBody(minfo));
@@ -1964,6 +1969,7 @@ public sealed class Checker {
         info.ReturnType = returnType;
         info.Symbol = DeclareSymbol(ext.Name, SymbolKind.Function,
             ext.NamePos.Line > 0 ? ext.NamePos : ext.Pos, ext.Pos, returnType, ext.IsPublic, null, ext.End);
+        info.Symbol.Signature = SignatureOf("func", Enumerable.Empty<string>(), ext.Params, ext.ReturnType);
         _result.Functions[key] = info;
     }
 
@@ -2065,6 +2071,9 @@ public sealed class Checker {
                     }
                     info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Function,
                         fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, null, fn.End);
+                    // the signature as written, parameters and all: what an editor shows for a
+                    // function is the whole of it, not just what it returns
+                    info.Symbol.Signature = SignatureOf("func", Enumerable.Empty<string>(), fn.Params, fn.ReturnType);
                     for (int i = 0; i < fn.Params.Count && i < info.ParamTypes.Length; i++) {
                         var p = fn.Params[i];
                         info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,
@@ -2100,6 +2109,7 @@ public sealed class Checker {
                 UseSymbol(fn.Receiver.Type.Name, fn.Receiver.Type.Pos, owner.Symbol);
                 info.Symbol = DeclareSymbol(fn.Name, SymbolKind.Method,
                     fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, info.ReturnType, fn.IsPublic, owner.Symbol, fn.End);
+                info.Symbol.Signature = SignatureOf("func", Enumerable.Empty<string>(), fn.Params, fn.ReturnType);
                 for (int i = 0; i < fn.Params.Count && i < info.ParamTypes.Length; i++) {
                     var p = fn.Params[i];
                     info.ParameterSymbols.Add(DeclareSymbol(p.Name, SymbolKind.Parameter,

@@ -249,6 +249,8 @@ $session += Frame ('{"jsonrpc":"2.0","id":101,"method":"textDocument/completion"
 $session += Frame ('{"jsonrpc":"2.0","id":102,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":7,"character":17}}}')
 # line 9 (0-based 8): println(list.Range(0, 2)) - right after "list."
 $session += Frame ('{"jsonrpc":"2.0","id":103,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":8,"character":17}}}')
+# line 9 (0-based 8): println(list.Range(0, 2)) - a plain function, hovered for its parameters
+$session += Frame ('{"jsonrpc":"2.0","id":104,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":8,"character":20}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -587,7 +589,7 @@ Check (@($initialize.result.capabilities.semanticTokensProvider.legend.tokenType
 Write-Host ""
 # ---- extern func: hover, definition and the outline
 $externHover = $messages | Where-Object { $_.id -eq 70 } | Select-Object -First 1
-Check ($null -ne $externHover -and $externHover.result.contents.value -like '*sqrt : float64*') "extern: hover shows the signature"
+Check ($null -ne $externHover -and $externHover.result.contents.value.Contains('sqrt : func(x float64) float64')) "extern: hover shows the signature"
 Check ($externHover.result.contents.value -like '*extern: C provides it*') "extern: hover says C provides it"
 $externDefinition = $messages | Where-Object { $_.id -eq 71 } | Select-Object -First 1
 Check ($null -ne $externDefinition.result -and $externDefinition.result.range.start.line -eq 3) "extern: definition lands on the declaration"
@@ -662,7 +664,7 @@ Check ($stdMembers -contains 'Join') "stdlib: completion after 'strings.' offers
 Check ($stdMembers -contains 'Split') "stdlib: completion after 'strings.' offers all of them"
 
 $stdHoverText = ($messages | Where-Object { $_.id -eq 92 } | Select-Object -First 1).result.contents.value
-Check ($stdHoverText -like '*Join : string*') "stdlib: hover on strings.Join says what it is"
+Check ($stdHoverText.Contains('Join : func(parts List[string], sep string) string')) "stdlib: hover on strings.Join says what it is"
 Check ($stdHoverText -like '*standard library (std/strings/strings.knot)*') "stdlib: hover names the package the function comes from"
 
 $stdDefinition = ($messages | Where-Object { $_.id -eq 93 } | Select-Object -First 1).result
@@ -706,6 +708,9 @@ Check ($cmMapHover.Contains('Map : func[T, U](f func(T) U) List[U]')) "container
 $cmPackage = @(($messages | Where-Object { $_.id -eq 103 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
 Check ($cmPackage -contains 'Range') "container method: 'list.' still offers the package's own functions"
 Check ($cmPackage -notcontains 'Contains') "container method: 'list.' does not offer List's methods as if they were functions"
+
+$cmFunction = ($messages | Where-Object { $_.id -eq 104 } | Select-Object -First 1).result.contents.value
+Check ($cmFunction.Contains('Range : func(from int64, to int64) List[int64]')) "a plain function: hover shows its parameters, not just what it returns"
 
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
