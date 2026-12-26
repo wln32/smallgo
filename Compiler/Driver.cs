@@ -185,6 +185,17 @@ public static class Driver {
         try {
             interpreter.Run();
             return 0;
+        } catch (SgPanic panic) {
+            // 'knot run' is the debugging path, so the trace is always printed here (a native build
+            // decides with --debug: a release build prints the message alone)
+            opts.Err.WriteLine($"{panic.Pos}: panic: {panic.Message}");
+            if (panic.Trace.Count > 0) {
+                opts.Err.WriteLine("stack trace (most recent call first):");
+                foreach (var (name, position) in panic.Trace) {
+                    opts.Err.WriteLine($"  at {name} ({Describe(position)})");
+                }
+            }
+            return 2;
         } catch (SgRuntimeError err) {
             opts.Err.WriteLine($"{err.Pos}: runtime error: {err.Message}");
             if (interpreter.CallStack.Length > 0) {
@@ -192,6 +203,15 @@ public static class Driver {
             }
             return 1;
         }
+    }
+
+    /// <summary>A position as a stack trace spells it: <c>main.knot:12</c>, or just the file.</summary>
+    private static string Describe(SourcePos pos) {
+        string file = pos.File ?? "";
+        int slash = file.LastIndexOfAny(new[] { '/', '\\' });
+        if (slash >= 0) file = file.Substring(slash + 1);
+        if (file.Length == 0) file = "(generated)";
+        return pos.Line > 0 ? $"{file}:{pos.Line}" : file;
     }
 
     private static void DumpTokensFor(string path, string source, TextWriter writer) {

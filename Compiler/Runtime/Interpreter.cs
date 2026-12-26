@@ -16,6 +16,9 @@ public sealed class Interpreter {
     private readonly Env _root = new(null);
     private readonly List<string> _frames = new();
 
+    /// <summary>The call position of each frame in <see cref="_frames"/>, for the panic stack trace.</summary>
+    private readonly List<SourcePos> _framePositions = new();
+
     /// <summary>Per-loop answer to "could a closure here capture the loop variable?" - see <see cref="MayCaptureLoopVariable(ForStmt)"/>.</summary>
     private readonly Dictionary<Stmt, bool> _loopMayCapture = new();
 
@@ -113,6 +116,18 @@ public sealed class Interpreter {
     private sealed class ContinueSignal : Exception { }
 
     public string CallStack => string.Join(" -> ", _frames);
+
+    /// <summary>
+    /// The frames that are on the stack right now, innermost first, each with the position its call
+    /// was made from. A panic records this before it unwinds, so the trace is what was running.
+    /// </summary>
+    public List<(string Name, SourcePos Position)> Trace() {
+        var trace = new List<(string Name, SourcePos Position)>();
+        for (int i = _frames.Count - 1; i >= 0; i--) {
+            trace.Add((_frames[i], i < _framePositions.Count ? _framePositions[i] : SourcePos.None));
+        }
+        return trace;
+    }
 
     // ------------------------------------------------------------------ driver
 
@@ -911,6 +926,11 @@ public sealed class Interpreter {
                 case "str":
                     return SgValue.String(Eval(call.Args[0], env).Display());
 
+                case "panic":
+                    // the trace is taken now: by the time the exception reaches the top, the frames
+                    // have been unwound
+                    throw new SgPanic(call.Pos, Eval(call.Args[0], env).Display(), Trace());
+
                 case "append": {
                     var list = Eval(call.Args[0], env);
                     var value = Eval(call.Args[1], env);
@@ -1062,6 +1082,7 @@ public sealed class Interpreter {
         }
         _depth++;
         _frames.Add(fn.DisplayName);
+        _framePositions.Add(callPos);
         string savedPackage = _currentPackage;
         Enter(fn.File);
         try {
@@ -1071,6 +1092,7 @@ public sealed class Interpreter {
             return ret.Value;
         } finally {
             _frames.RemoveAt(_frames.Count - 1);
+            _framePositions.RemoveAt(_framePositions.Count - 1);
             _depth--;
             _currentPackage = savedPackage;
         }

@@ -138,9 +138,56 @@ internal static class KnotRuntimeC {
         extern int64_t sg_steps;
         extern int64_t sg_max_steps;
 
+        /* The call stack, for a panic's trace. Only a debug build keeps one (-DKNOT_DEBUG, which is
+           what 'knot build --debug' passes): SG_ENTER/SG_LEAVE then compile to nothing, so a release
+           binary has neither the array nor the calls in it. */
+        #ifdef KNOT_DEBUG
+        #define SG_MAX_FRAMES 512
+        static struct {
+            const char* cls;      /* owning class for a dynamically dispatched method, else NULL */
+            const char* name;
+            const char* file;
+            int line;
+        } sg_frames[SG_MAX_FRAMES];
+        static int sg_frame_count = 0;
+
+        static void sg_frame_push(const char* cls, const char* name, const char* file, int line) {
+            if (sg_frame_count >= SG_MAX_FRAMES) return;
+            sg_frames[sg_frame_count].cls = cls;
+            sg_frames[sg_frame_count].name = name;
+            sg_frames[sg_frame_count].file = file;
+            sg_frames[sg_frame_count].line = line;
+            sg_frame_count++;
+        }
+
+        static void sg_print_trace(void) {
+            if (sg_frame_count == 0) return;
+            fprintf(stderr, "stack trace (most recent call first):\n");
+            for (int i = sg_frame_count - 1; i >= 0; i--) {
+                if (sg_frames[i].cls != NULL) {
+                    fprintf(stderr, "  at %s.%s (%s:%d)\n", sg_frames[i].cls, sg_frames[i].name,
+                            sg_frames[i].file, sg_frames[i].line);
+                } else {
+                    fprintf(stderr, "  at %s (%s:%d)\n", sg_frames[i].name,
+                            sg_frames[i].file, sg_frames[i].line);
+                }
+            }
+        }
+
+        #define SG_ENTER(cls, name, file, line) sg_frame_push((cls), (name), (file), (line))
+        #define SG_LEAVE() do { if (sg_frame_count > 0) sg_frame_count--; } while (0)
+        #define SG_DYNAMIC_ENTER(cls, name, file, line) sg_frame_push((cls), (name), (file), (line))
+        #else
+        #define SG_ENTER(cls, name, file, line) ((void)0)
+        #define SG_LEAVE() ((void)0)
+        #define SG_DYNAMIC_ENTER(cls, name, file, line) ((void)0)
+        #define sg_print_trace() ((void)0)
+        #endif
+
         static void sg_panic(const char* file, int line, const char* message) {
             fflush(stdout);
             fprintf(stderr, "%s:%d: runtime error: %s\n", file, line, message);
+            sg_print_trace();
             exit(1);
         }
 
@@ -149,8 +196,18 @@ internal static class KnotRuntimeC {
                 fflush(stdout);
                 fprintf(stderr, "%s:%d: runtime error: execution step limit of %lld exceeded (infinite loop?)\n",
                         file, line, (long long)sg_max_steps);
+                sg_print_trace();
                 exit(1);
             }
+        }
+
+        /* panic(value): the program stopping on purpose, which is not a runtime error - it has its
+           own word ("panic:") and its own exit code (2) */
+        static void sg_panic_value(sg_value v, const char* file, int line) {
+            fflush(stdout);
+            fprintf(stderr, "%s:%d: panic: %s\n", file, line, sg_display(v));
+            sg_print_trace();
+            exit(2);
         }
 
         /* ---- allocation ---- */
@@ -763,7 +820,12 @@ internal static class KnotRuntimeC {
             sg_object* o = object.u.obj;
             for (int i = 0; i < o->cls->method_count; i++) {
                 if (strcmp(o->cls->methods[i].name, name) == 0) {
-                    return o->cls->methods[i].fn(o, args);
+                    /* the class is only known here, so the trace frame is named here too */
+                    sg_value result;
+                    SG_DYNAMIC_ENTER(o->cls->name, o->cls->methods[i].name, file, line);
+                    result = o->cls->methods[i].fn(o, args);
+                    SG_LEAVE();
+                    return result;
                 }
             }
             {
@@ -806,9 +868,14 @@ internal static class KnotRuntimeC {
         }
 
         static sg_value sg_call_value(sg_value f, sg_value* args, const char* file, int line) {
+            sg_value result;
             if (f.kind == SG_NIL) sg_panic(file, line, "nil function value: cannot call a nil function");
             if (f.kind != SG_FUNCTION) sg_panic(file, line, "internal error: this value is not callable");
-            return f.u.fn->thunk(f.u.fn->env, args);
+            /* the value knows its own name ('double', 'closure@12'), so the trace frame does too */
+            SG_DYNAMIC_ENTER(NULL, f.u.fn->name, file, line);
+            result = f.u.fn->thunk(f.u.fn->env, args);
+            SG_LEAVE();
+            return result;
         }
         /* ---- 'x is T' ---- */
         static inline sg_value sg_is_kind(sg_value v, sg_kind kind) {

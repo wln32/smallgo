@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 135 个编译器用例
+.\tests\run-tests.ps1                      # 136 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
@@ -201,7 +201,7 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
 再和同一个 `.out` 逐字节比。当前 **38/38 通过**（4 个 `.mode` 是 dump 用例，不适用）。
-解释器套件 135 用例、LSP 138 条断言不受影响。
+解释器套件 136 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -833,11 +833,44 @@ println(t.Item1)                   // 位置元素永远可用
 | `append(xs, v)` `has(m, k)` `delete(m, k)` `keys(m)` `values(m)` | 见上节 |
 | `str(v)` | 任意值 → `string` |
 | `int64(x)` `float64(x)` `string(x)` `bool(x)` | 类型转换 |
+| `panic(v)` | 终止程序并报出 `file:line: panic: <v>`，**退出码 2**（见下） |
+
+### panic 与堆栈
+
+`panic(value)` 是程序**自己**喊停，不是运行期错误：它的消息词是 `panic:`，退出码是 **2**；
+运行期错误（nil 解引用、下标越界、除零、步数超限）仍然是 `runtime error:` + 退出码 **1**。
+
+```
+main.knot:4: panic: boom 7
+stack trace (most recent call first):
+  at crash (main.knot:8)
+  at middle (main.knot:12)
+  at top (main.knot:16)
+  at main (main.knot:15)
+```
+
+**堆栈什么时候打印**：
+
+| | 消息 | 堆栈 | 退出码 |
+|---|---|---|---|
+| `knot run`（解释器本来就是调试路径） | ✅ | ✅ | 2 |
+| `knot build --debug` | ✅ | ✅ | 2 |
+| `knot build`（release，默认） | ✅ | ❌ | 2 |
+
+**C 后端怎么弄出堆栈**：一个**影子调用栈**，只在 `-DKNOT_DEBUG` 下编进去——发射器在每个调用点写
+`SG_ENTER(NULL, "fib", "main.knot", 12);` / `SG_LEAVE();`，两个宏在 release 里展开成 `((void)0)`，
+所以 release 二进制里既没有那个数组也没有那些调用（`--debug` 同时把 gcc 参数换成 `-O0 -g`）。
+通过函数值的调用由 `sg_call_value` 自己压帧（它知道值的名字，所以闭包显示成 `closure@12`），
+trait 动态分派由 `sg_call_method` 压帧（它才知道类名，所以显示成 `Cat.show`）——于是 debug 构建的
+堆栈和解释器**逐帧逐行相同**。
+
+`panic(...)` 还能让"函数以它结尾"通过返回检查：`func f() int64 { panic("x") }` 不需要再写 `return`。
+`.\tests\test-panic.ps1` 钉住 release/debug 的差别与两个退出码。
 
 ### v1 明确不做
 
 自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
-`defer`/`panic`/`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
+`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
 继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）、
 类型参数的自动推断（泛型调用必须显式写类型实参）、类型集合约束（`[T int64 | float64]`）。
 
@@ -1232,7 +1265,7 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 93 个错误/诊断用例（共 135 个用例）。
+以及 94 个错误/诊断用例（共 136 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
 stdout 必须和同一个 `.out` 逐字节相等：当前 38/38（`.mode` 的 dump 用例不适用，会跳过；

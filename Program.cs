@@ -151,6 +151,7 @@ internal static class Program {
         string? keep = null;
         string? cOut = null;
         bool gc = false;
+        bool debug = false;
         string? gcInclude = null;
         string? gcLib = null;
         var paths = new List<string>();
@@ -191,6 +192,12 @@ internal static class Program {
                     continue;
                 case "--gc":
                     gc = true;
+                    continue;
+                case "--debug":
+                    debug = true;
+                    continue;
+                case "--release":
+                    debug = false;
                     continue;
                 case "--gc-include":
                     if (i + 1 >= args.Count) {
@@ -256,6 +263,7 @@ internal static class Program {
             KeepDirectory = keep,
             COutputPath = cOut,
             Gc = gc,
+            Debug = debug,
             GcInclude = gcInclude,
             GcLib = gcLib,
         };

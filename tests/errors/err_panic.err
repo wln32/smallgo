@@ -1,0 +1,6 @@
+panic: boom 7
+stack trace (most recent call first):
+  at crash (err_panic.knot:8)
+  at middle (err_panic.knot:12)
+  at top (err_panic.knot:16)
+  at main (err_panic.knot:15)

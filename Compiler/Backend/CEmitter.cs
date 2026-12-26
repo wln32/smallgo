@@ -658,7 +658,10 @@ public sealed class CEmitter {
         _sb.Append("    sg_steps = 0;\n");
         if (_info.Functions.ContainsKey("main")) {
             var main = _info.Functions["main"];
+            // the outermost frame of a trace: 'main' is called by C, not by Knot
+            _sb.Append($"    SG_ENTER(NULL, {CString(main.Name)}, {CString(FileOf(main.Pos))}, {main.Pos.Line});\n");
             _sb.Append($"    (void){_funcId[main]}();\n");
+            _sb.Append("    SG_LEAVE();\n");
         } else {
             _sb.Append("    sg_panic(\"(program)\", 0, \"no 'main' function found\");\n");
         }
@@ -1321,6 +1324,12 @@ public sealed class CEmitter {
                     return Temp($"sg_str_of({arg})");
                 }
 
+                case "panic": {
+                    string arg = EmitExpr(c.Args[0]);
+                    Line($"sg_panic_value({arg}, {file}, {c.Pos.Line});");
+                    return Temp("sg_nil()");
+                }
+
                 case "append": {
                     string list = EmitExpr(c.Args[0]);
                     string value = EmitExpr(c.Args[1]);
@@ -1422,6 +1431,8 @@ public sealed class CEmitter {
         Line(values.Count == 0
             ? $"sg_value {args}[1]; (void){args};"
             : $"sg_value {args}[{values.Count}] = {{ {string.Join(", ", values)} }};");
+        // the callee's own name is inside the value, so sg_call_value is the one that names the
+        // stack frame (a closure shows up as 'closure@12', exactly like in the interpreter)
         return Temp($"sg_call_value({callee}, {args}, {CString(FileOf(c.Pos))}, {c.Pos.Line})");
     }
 
@@ -1432,6 +1443,7 @@ public sealed class CEmitter {
         string file = CString(FileOf(sel.Pos));
 
         // a trait-typed receiver: the class is only known at run time, so dispatch by name
+        // (sg_call_method names the frame itself, since it knows the class)
         if (targetType is { IsTrait: true }) {
             string args = EmitArgs(c, null);
             return Temp($"sg_call_method({target}, {CString(sel.Name)}, {args}, {file}, {sel.Pos.Line})");
@@ -1440,7 +1452,10 @@ public sealed class CEmitter {
         if (targetType is { IsClass: true } && _info.Classes.TryGetValue(targetType.ClassName!, out var cls) &&
             cls.Methods.TryGetValue(sel.Name, out var method)) {
             string args = EmitArgs(c, method.ParamTypes);
-            return Temp($"{_funcId[method]}({target}.u.obj, {args})");
+            Line($"SG_ENTER(NULL, {CString(method.DisplayName)}, {file}, {sel.Pos.Line});");
+            string result = Temp($"{_funcId[method]}({target}.u.obj, {args})");
+            Line("SG_LEAVE();");
+            return result;
         }
 
         // unknown at compile time (an error was already reported): fall back to a dynamic call
@@ -1478,13 +1493,21 @@ public sealed class CEmitter {
     private string EmitCallTo(FuncInfo fn, CallExpr c, string? receiver) {
         // a free function with an int64 return type hands back a C int64_t: box it here so every
         // EmitExpr result stays an sg_value. gcc folds sg_as_i64(sg_int(x)) back to x.
+        string enter = $"SG_ENTER(NULL, {CString(fn.DisplayName)}, {CString(FileOf(c.Pos))}, {c.Pos.Line});";
         if (receiver == null) {
-            string call = $"{_funcId[fn]}({EmitTypedArgs(c, fn.ParamTypes)})";
+            string args = EmitTypedArgs(c, fn.ParamTypes);      // arguments first: they may call
+            string call = $"{_funcId[fn]}({args})";
             bool typedInt = ReturnType(fn) == "int64_t";
-            return Temp(typedInt ? $"sg_int({call})" : call);
+            Line(enter);
+            string result = Temp(typedInt ? $"sg_int({call})" : call);
+            Line("SG_LEAVE();");
+            return result;
         }
-        string args = EmitArgs(c, fn.ParamTypes);
-        return Temp($"{_funcId[fn]}({receiver}.u.obj, {args})");
+        string methodArgs = EmitArgs(c, fn.ParamTypes);
+        Line(enter);
+        string methodResult = Temp($"{_funcId[fn]}({receiver}.u.obj, {methodArgs})");
+        Line("SG_LEAVE();");
+        return methodResult;
     }
 
     /// <summary>Evaluates the arguments into a C array and returns its name.</summary>

@@ -17,6 +17,12 @@ public sealed class CBackendOptions {
     /// <summary>Allocate through the Boehm collector (<c>-DKNOT_GC -lgc</c>).</summary>
     public bool Gc { get; set; }
 
+    /// <summary>
+    /// A debug build: <c>-O0 -g -DKNOT_DEBUG</c>, which keeps the call stack so a panic prints a
+    /// trace. The default is a release build - <c>-O2</c>, no stack, no symbols.
+    /// </summary>
+    public bool Debug { get; set; }
+
     /// <summary>Extra directory searched for <c>gc.h</c>.</summary>
     public string? GcInclude { get; set; }
 
@@ -66,11 +72,17 @@ public static class CBackend {
 
         string compiler = options.Cc ?? FindCCompiler() ?? "gcc";
         var arguments = new List<string> {
-            "-O2", "-std=c99", "-w",
+            options.Debug ? "-O0" : "-O2", "-std=c99", "-w",
             "-o", output,
             cFile,
             "-lm",
         };
+        if (options.Debug) {
+            // a debug build keeps the call stack so a panic can print a trace; a release build has
+            // neither the array nor the calls (SG_ENTER/SG_LEAVE compile to nothing)
+            arguments.Add("-g");
+            arguments.Add("-DKNOT_DEBUG");
+        }
         if (options.Gc) {
             // Boehm GC: the generated source switches sg_alloc/sg_grow over to GC_MALLOC/GC_REALLOC
             // and calls GC_INIT() first thing in main; -lgc is the static bdwgc library.

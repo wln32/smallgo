@@ -1,0 +1,17 @@
+// panic(value) stops the program: the message names the line, and the trace names the frames.
+// 'knot run' is the debugging path, so it always prints the trace.
+func crash(n int64) int64 {
+    panic("boom " + str(n))
+}
+
+func middle(n int64) int64 {
+    return crash(n + 1)
+}
+
+func top() int64 {
+    return middle(6)
+}
+
+public func main() {
+    println(top())
+}

@@ -32,6 +32,7 @@ public static class LanguageSurface {
         new("keys", "keys(map) : List[K]", "the Map's keys, in sorted order"),
         new("values", "values(map) : List[V]", "the Map's values, ordered by their keys"),
         new("str", "str(value) : string", "the printed form of any value"),
+        new("panic", "panic(value) : void", "stops the program with a message and a stack trace, exit code 2"),
     };
 
     private static readonly Dictionary<string, string> KeywordDocs = new(StringComparer.Ordinal) {

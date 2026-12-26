@@ -1640,6 +1640,8 @@ public sealed class Checker {
             case ReturnStmt: return true;
             case BlockStmt b: return b.Stmts.Count > 0 && DefinitelyReturns(b.Stmts[^1]);
             case IfStmt i: return i.Else != null && DefinitelyReturns(i.Then) && DefinitelyReturns(i.Else);
+            // 'panic(...)' never comes back, so it ends a function as surely as 'return' does
+            case ExprStmt { Value: CallExpr { Callee: IdentExpr { Name: "panic" } } }: return true;
             default: return false;
         }
     }
@@ -2546,6 +2548,16 @@ public sealed class Checker {
                 }
                 CheckExpr(c.Args[0]);
                 return SgType.String;
+            }
+
+            case "panic": {
+                if (c.Args.Count != 1) {
+                    Error(c.Pos, "'panic' takes exactly one argument (the value to report)");
+                    foreach (var a in c.Args) CheckExpr(a);
+                    return SgType.Error;
+                }
+                CheckExpr(c.Args[0]);
+                return SgType.Void;
             }
         }
 

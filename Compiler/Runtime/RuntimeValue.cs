@@ -254,3 +254,20 @@ public sealed class SgRuntimeError : Exception {
         Pos = pos;
     }
 }
+
+/// <summary>
+/// <c>panic(value)</c>: the program's own way of stopping. Different from a runtime error - it is
+/// not a bug in the program or in the compiler, it is the program saying so - which is why it has
+/// its own message ("panic:") and its own exit code (2).
+/// </summary>
+public sealed class SgPanic : Exception {
+    public SourcePos Pos { get; }
+
+    /// <summary>The frames that were running when the panic was raised, innermost first.</summary>
+    public List<(string Name, SourcePos Position)> Trace { get; }
+
+    public SgPanic(SourcePos pos, string message, List<(string Name, SourcePos Position)> trace) : base(message) {
+        Pos = pos;
+        Trace = trace;
+    }
+}
