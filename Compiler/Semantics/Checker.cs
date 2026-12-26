@@ -55,6 +55,12 @@ public sealed class Checker {
     /// </summary>
     private readonly Dictionary<string, TraitDecl> _genericTraits = new();
 
+    /// <summary>
+    /// The symbol of each trait template, so that every instantiation of it - and every
+    /// <c>Iterator[int64]</c> written anywhere - points at the one declaration the author wrote.
+    /// </summary>
+    private readonly Dictionary<string, Symbol> _genericTraitSymbols = new();
+
     /// <summary>Type parameters currently in scope (set while instantiating).</summary>
     private Dictionary<string, TypeRef>? _typeSubstitution;
 
@@ -239,6 +245,19 @@ public sealed class Checker {
                     // a template is not a type: it is instantiated wherever it is named with type
                     // arguments, so only the declaration is kept here
                     _genericTraits[name] = trait;
+                    // ...but it is still a declaration the editor has to be able to show, hover and
+                    // jump to, even if nothing in the program instantiates it: outline entry, one
+                    // symbol per type parameter, and one per method
+                    var symbol = DeclareSymbol(trait.Name, SymbolKind.Trait,
+                        trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos,
+                        SgType.Trait(name), trait.IsPublic, null, trait.End);
+                    _genericTraitSymbols[name] = symbol;
+                    DeclareTypeParameters(trait, trait.TypeParams, symbol);
+                    foreach (var method in trait.Methods) {
+                        DeclareSymbol(method.Name, SymbolKind.Method,
+                            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
+                            SgType.Error, trait.IsPublic, symbol, method.Body?.End ?? method.Pos);
+                    }
                     continue;
                 }
                 var info = new TraitInfo(name, trait.IsPublic, trait.File, trait.Pos);
@@ -246,6 +265,157 @@ public sealed class Checker {
                     trait.NamePos.Line > 0 ? trait.NamePos : trait.Pos, trait.Pos, SgType.Error, trait.IsPublic, null, trait.End);
                 _result.Traits[name] = info;
             }
+        }
+    }
+
+    /// <summary>
+    /// Declares one <c>TypeParameter</c> symbol per type parameter of a generic declaration and
+    /// records what the declaration does with it.
+    ///
+    /// This exists because a generic body is only ever *checked* through its monomorphized copies,
+    /// where the type arguments have already been substituted in - so the <c>T</c> the author
+    /// wrote would never reach the symbol table, and the editor would have nothing to hover,
+    /// highlight, complete or rename.
+    /// </summary>
+    private void DeclareTypeParameters(Node declaration, IReadOnlyList<TypeParamDecl> typeParams, Symbol? owner) {
+        if (typeParams.Count == 0) return;
+        var byName = new Dictionary<string, Symbol>(StringComparer.Ordinal);
+        foreach (var param in typeParams) {
+            if (byName.ContainsKey(param.Name)) {
+                Error(param.Pos, $"duplicate type parameter '{param.Name}'");
+                continue;
+            }
+            byName[param.Name] = DeclareSymbol(param.Name, SymbolKind.TypeParameter,
+                param.Pos, param.Pos, SgType.Error, isPublic: false, owner, param.End);
+        }
+        var refs = new List<TypeRef>();
+        CollectTypeRefs(declaration, refs);
+        foreach (var type in refs) {
+            if (type.Args.Count == 0 && byName.TryGetValue(type.Name, out var symbol)) {
+                UseSymbol(type.Name, type.Pos, symbol);
+            }
+        }
+    }
+
+    /// <summary>Every type written inside a declaration: signatures, member types, locals, literal arguments.</summary>
+    private static void CollectTypeRefs(Node? node, List<TypeRef> into) {
+        switch (node) {
+            case null:
+                return;
+            case TypeRef type:
+                into.Add(type);
+                foreach (var arg in type.Args) CollectTypeRefs(arg, into);
+                CollectTypeRefs(type.ReturnType, into);
+                return;
+            case TraitDecl trait:
+                foreach (var method in trait.Methods) CollectTypeRefs(method, into);
+                return;
+            case TraitMethodDecl method:
+                foreach (var p in method.Params) CollectTypeRefs(p.Type, into);
+                CollectTypeRefs(method.ReturnType, into);
+                CollectTypeRefs(method.Body, into);
+                return;
+            case ClassDecl cls:
+                foreach (var property in cls.Properties) CollectTypeRefs(property, into);
+                CollectTypeRefs(cls.Indexer, into);
+                return;
+            case PropertyDecl property:
+                CollectTypeRefs(property.Type, into);
+                CollectTypeRefs(property.Getter, into);
+                CollectTypeRefs(property.Setter, into);
+                return;
+            case IndexerDecl indexer:
+                CollectTypeRefs(indexer.Type, into);
+                foreach (var p in indexer.Params) CollectTypeRefs(p.Type, into);
+                CollectTypeRefs(indexer.Getter, into);
+                CollectTypeRefs(indexer.Setter, into);
+                return;
+            case ImplDecl impl:
+                foreach (var method in impl.Methods) CollectTypeRefs(method, into);
+                return;
+            case FuncDecl fn:
+                if (fn.Receiver != null) CollectTypeRefs(fn.Receiver.Type, into);
+                foreach (var p in fn.Params) CollectTypeRefs(p.Type, into);
+                CollectTypeRefs(fn.ReturnType, into);
+                CollectTypeRefs(fn.Body, into);
+                return;
+            case BlockStmt block:
+                foreach (var stmt in block.Stmts) CollectTypeRefs(stmt, into);
+                return;
+            case LocalVarDecl decl:
+                CollectTypeRefs(decl.Type, into);
+                CollectTypeRefs(decl.Init, into);
+                return;
+            case ShortDeclStmt shortDecl: CollectTypeRefs(shortDecl.Init, into); return;
+            case MultiAssignStmt multi: CollectTypeRefs(multi.Value, into); return;
+            case AssignStmt assign:
+                CollectTypeRefs(assign.Target, into);
+                CollectTypeRefs(assign.Value, into);
+                return;
+            case IncDecStmt incDec: CollectTypeRefs(incDec.Target, into); return;
+            case ExprStmt exprStmt: CollectTypeRefs(exprStmt.Value, into); return;
+            case IfStmt ifStmt:
+                CollectTypeRefs(ifStmt.Cond, into);
+                CollectTypeRefs(ifStmt.Then, into);
+                CollectTypeRefs(ifStmt.Else, into);
+                return;
+            case ForStmt forStmt:
+                CollectTypeRefs(forStmt.Init, into);
+                CollectTypeRefs(forStmt.Cond, into);
+                CollectTypeRefs(forStmt.Post, into);
+                CollectTypeRefs(forStmt.Body, into);
+                return;
+            case ForRangeStmt range:
+                CollectTypeRefs(range.Subject, into);
+                CollectTypeRefs(range.Body, into);
+                return;
+            case DeferStmt defer: CollectTypeRefs(defer.Call, into); return;
+            case ReturnStmt ret:
+                foreach (var value in ret.Values) CollectTypeRefs(value, into);
+                return;
+            case UnaryExpr unary: CollectTypeRefs(unary.Operand, into); return;
+            case BinaryExpr binary:
+                CollectTypeRefs(binary.Left, into);
+                CollectTypeRefs(binary.Right, into);
+                return;
+            case CallExpr call:
+                CollectTypeRefs(call.Callee, into);
+                foreach (var typeArg in call.TypeArgs) CollectTypeRefs(typeArg, into);
+                foreach (var arg in call.Args) CollectTypeRefs(arg, into);
+                return;
+            case SelectorExpr selector: CollectTypeRefs(selector.Target, into); return;
+            case IsExpr isExpr:
+                CollectTypeRefs(isExpr.Target, into);
+                CollectTypeRefs(isExpr.Type, into);
+                return;
+            case IndexExpr index:
+                CollectTypeRefs(index.Target, into);
+                foreach (var part in index.Indices) CollectTypeRefs(part, into);
+                return;
+            case ListLitExpr listLit:
+                CollectTypeRefs(listLit.Type, into);
+                foreach (var item in listLit.Items) CollectTypeRefs(item, into);
+                return;
+            case MapLitExpr mapLit:
+                CollectTypeRefs(mapLit.Type, into);
+                foreach (var entry in mapLit.Entries) {
+                    CollectTypeRefs(entry.Key, into);
+                    CollectTypeRefs(entry.Value, into);
+                }
+                return;
+            case TupleLitExpr tupleLit:
+                CollectTypeRefs(tupleLit.Type, into);
+                foreach (var item in tupleLit.Items) CollectTypeRefs(item.Value, into);
+                return;
+            case ClassLitExpr classLit:
+                CollectTypeRefs(classLit.Type, into);
+                foreach (var init in classLit.Inits) CollectTypeRefs(init.Value, into);
+                return;
+            case FuncLitExpr literal:
+                foreach (var p in literal.Params) CollectTypeRefs(p.Type, into);
+                CollectTypeRefs(literal.ReturnType, into);
+                CollectTypeRefs(literal.Body, into);
+                return;
         }
     }
 
@@ -295,9 +465,14 @@ public sealed class Checker {
         var substitution = BuildSubstitution(generic.TypeParams, argRefs);
         var specialized = new Specializer(substitution).Trait(generic, instanceName);
         var info = new TraitInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
-        info.Symbol = DeclareSymbol(generic.Name, SymbolKind.Trait,
-            generic.NamePos.Line > 0 ? generic.NamePos : generic.Pos, generic.Pos, SgType.Trait(instanceName),
-            generic.IsPublic, null, generic.End);
+        // the instance is the template as far as an editor is concerned: same declaration, same
+        // symbol, so hover and go-to-definition land on the 'trait Iterator[T]' the author wrote
+        string templateName = Qualified(generic.Name, generic.File);
+        info.Symbol = _genericTraitSymbols.TryGetValue(templateName, out var templateSymbol)
+            ? templateSymbol
+            : DeclareSymbol(generic.Name, SymbolKind.Trait,
+                generic.NamePos.Line > 0 ? generic.NamePos : generic.Pos, generic.Pos,
+                SgType.Trait(instanceName), generic.IsPublic, null, generic.End);
 
         var saved = _typeSubstitution;
         _typeSubstitution = substitution;
@@ -320,6 +495,11 @@ public sealed class Checker {
                 minfo.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
                     method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
                     minfo.ReturnType, generic.IsPublic, info.Symbol, method.Body?.End ?? method.Pos);
+                // the template declared it with no type (T is not a type yet): the first
+                // instantiation is what fills in a signature the editor can show
+                if (minfo.Symbol != null && minfo.Symbol.Type.Kind == TypeKind.Error) {
+                    minfo.Symbol.Type = minfo.ReturnType;
+                }
                 info.Methods.Add(minfo);
                 info.MethodByName[method.Name] = minfo;
             }
@@ -911,6 +1091,7 @@ public sealed class Checker {
         // a generic trait: 'Iterator[int64]' names one instantiation of the template, exactly the
         // way a generic class is named
         if (_genericTraits.TryGetValue(storedName, out var genericTrait)) {
+            UseSymbol(simpleName, type.Pos, _genericTraitSymbols.TryGetValue(storedName, out var traitSymbol) ? traitSymbol : null);
             if (!Visible(genericTrait.IsPublic, genericTrait.File)) {
                 Error(type.Pos, $"trait '{simpleName}' is private to package '{PackageOf(genericTrait.File)}' (declared in {genericTrait.File})");
             }
@@ -1281,6 +1462,7 @@ public sealed class Checker {
                     if (!_genericClassSymbols.ContainsKey(name)) {
                         _genericClassSymbols[name] = DeclareSymbol(cls.Name, SymbolKind.Class,
                             cls.NamePos.Line > 0 ? cls.NamePos : cls.Pos, cls.Pos, SgType.Error, cls.IsPublic, null, cls.End);
+                        DeclareTypeParameters(cls, cls.TypeParams, _genericClassSymbols[name]);
                     }
                     // the template has no ClassInfo, but its properties still belong in the outline
                     foreach (var property in cls.Properties) {
@@ -1558,6 +1740,7 @@ public sealed class Checker {
                         _genericFunctionSymbols[genericName] = DeclareSymbol(fn.Name, SymbolKind.Function,
                             fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, SgType.Error, fn.IsPublic, null, fn.End);
                     }
+                    DeclareTypeParameters(fn, fn.TypeParams, _genericFunctionSymbols[genericName]);
                     if (!_genericFunctions.TryAdd(genericName, fn)) {
                         Error(fn.NamePos, $"function '{fn.Name}' is already declared at {_genericFunctions[genericName].Pos}");
                     }

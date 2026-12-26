@@ -1,11 +1,13 @@
 symbols:
   Class Point : Point public @ tests/cases/symbols.knot:4:14 (3 refs)
   Class Box : <error> public @ tests/cases/symbols.knot:13:14 (2 refs)
+  TypeParameter T : type parameter in Box @ tests/cases/symbols.knot:13:18 (1 refs)
   Property value : <error> in Box public @ tests/cases/symbols.knot:14:12 (1 refs)
   Property x : int64 in Point public @ tests/cases/symbols.knot:5:12 (1 refs)
   Property y : int64 in Point public @ tests/cases/symbols.knot:6:12 (1 refs)
   Method Sum : int64 in Point public @ tests/cases/symbols.knot:9:23 (2 refs)
   Function First : <error> public @ tests/cases/symbols.knot:21:13 (1 refs)
+  TypeParameter T : type parameter in First @ tests/cases/symbols.knot:21:19 (3 refs)
   Function divmod : Tuple[int64, int64] @ tests/cases/symbols.knot:30:6 (1 refs)
   Parameter a : int64 in divmod @ tests/cases/symbols.knot:30:13 (2 refs)
   Parameter b : int64 in divmod @ tests/cases/symbols.knot:30:22 (2 refs)
@@ -38,15 +40,21 @@ names:
   tests/cases/symbols.knot:10:18 use  p -> Parameter p
   tests/cases/symbols.knot:10:20 use  y -> Property y
   tests/cases/symbols.knot:13:14 decl Box -> Class Box
+  tests/cases/symbols.knot:13:18 decl T -> TypeParameter T
   tests/cases/symbols.knot:14:12 decl value -> Property value
+  tests/cases/symbols.knot:14:18 use  T -> TypeParameter T
   tests/cases/symbols.knot:17:14 decl b -> Parameter b
   tests/cases/symbols.knot:17:16 use  Box -> Class Box
   tests/cases/symbols.knot:17:24 decl Get -> Method Get
   tests/cases/symbols.knot:18:12 use  b -> Parameter b
   tests/cases/symbols.knot:18:13 use  value -> Property value
   tests/cases/symbols.knot:21:13 decl First -> Function First
+  tests/cases/symbols.knot:21:19 decl T -> TypeParameter T
   tests/cases/symbols.knot:21:22 decl xs -> Parameter xs
+  tests/cases/symbols.knot:21:30 use  T -> TypeParameter T
   tests/cases/symbols.knot:21:34 decl fallback -> Parameter fallback
+  tests/cases/symbols.knot:21:43 use  T -> TypeParameter T
+  tests/cases/symbols.knot:21:46 use  T -> TypeParameter T
   tests/cases/symbols.knot:22:12 use  xs -> Parameter xs
   tests/cases/symbols.knot:23:16 use  xs -> Parameter xs
   tests/cases/symbols.knot:25:12 use  fallback -> Parameter fallback

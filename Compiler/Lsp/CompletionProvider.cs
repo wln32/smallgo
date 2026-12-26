@@ -26,6 +26,7 @@ public static class CompletionProvider {
     private const int KindField = 5;
     private const int KindVariable = 6;
     private const int KindClass = 7;
+    private const int KindInterface = 8;
     private const int KindModule = 9;
     private const int KindProperty = 10;
     private const int KindKeyword = 14;
@@ -215,6 +216,9 @@ public static class CompletionProvider {
                 case SymbolKind.Class:
                     items.Add(Item(symbol.Name, KindClass, symbol.Type.Display));
                     break;
+                case SymbolKind.Trait:
+                    items.Add(Item(symbol.Name, KindInterface, symbol.Type.Display));
+                    break;
                 case SymbolKind.Function:
                     items.Add(Item(symbol.Name, KindFunction, symbol.Type.Display));
                     break;
@@ -362,6 +366,16 @@ public static class CompletionProvider {
         }
 
         foreach (var symbol in result.Symbols) {
+            // a type parameter is in scope only inside the generic declaration that declares it
+            if (symbol.Kind == SymbolKind.TypeParameter) {
+                // the editor's path and the compiler's differ in casing on Windows, so compare
+                // the way every other file lookup here does
+                if (symbol.Owner == null || !string.Equals(symbol.Owner.File, path, StringComparison.OrdinalIgnoreCase)) continue;
+                if (offset < symbol.Owner.Declaration.Offset) continue;
+                if (symbol.Owner.DeclaredEnd.Line > 0 && offset > symbol.Owner.DeclaredEnd.Offset) continue;
+                items.Add(Item(symbol.Name, KindTypeParameter, $"type parameter of {symbol.Owner.Name}"));
+                continue;
+            }
             if (symbol.Kind is SymbolKind.Parameter or SymbolKind.Variable && symbol.Owner == callable) {
                 // a local is only visible after it was declared
                 if (symbol.Declaration.Offset > offset) continue;
@@ -372,6 +386,9 @@ public static class CompletionProvider {
             switch (symbol.Kind) {
                 case SymbolKind.Class:
                     items.Add(Item(symbol.Name, KindClass, symbol.Type.Display));
+                    break;
+                case SymbolKind.Trait:
+                    items.Add(Item(symbol.Name, KindInterface, symbol.Type.Display));
                     break;
                 case SymbolKind.Function:
                     items.Add(Item(symbol.Name, KindFunction, symbol.Type.Display));

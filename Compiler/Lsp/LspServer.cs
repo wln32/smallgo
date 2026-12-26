@@ -523,7 +523,9 @@ public sealed class LspServer {
                 ? ", extern: C provides it"
                 : $", extern: C symbol '{cName}'";
         }
-        string value = $"```knot\n{symbol.Name} : {symbol.Type.Display}\n```\n" +
+        // a type parameter is its own kind of thing: 'T : type parameter of Iterator', not 'T : <error>'
+        string typeText = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.Type.Display;
+        string value = $"```knot\n{symbol.Name} : {typeText}\n```\n" +
                        $"{kind}{owner} — declared at line {symbol.Declaration.Line}{externNote}";
 
         _connection.Respond(id, new JsonObject {
@@ -759,7 +761,7 @@ public sealed class LspServer {
         // the selection range
         var node = new JsonObject {
             ["name"] = symbol.Name,
-            ["detail"] = symbol.Type.Display,
+            ["detail"] = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.Type.Display,
             ["kind"] = LspSymbolKind(symbol.Kind),
             ["range"] = symbol.DeclaredEnd.Line > 0 ? SpanRange(symbol.Scope, symbol.DeclaredEnd) : PositionRange(symbol.Declaration, symbol.Name.Length),
             ["selectionRange"] = PositionRange(symbol.Declaration, symbol.Name.Length),

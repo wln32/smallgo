@@ -77,7 +77,10 @@ public static class AstPrinter {
             }
 
             case TraitDecl trait: {
-                sb.AppendLine($"{pad}{(trait.IsPublic ? "public " : "")}trait {trait.Name}");
+                string typeParams = trait.TypeParams.Count == 0
+                    ? ""
+                    : "[" + string.Join(", ", trait.TypeParams.Select(t => t.Name)) + "]";
+                sb.AppendLine($"{pad}{(trait.IsPublic ? "public " : "")}trait {trait.Name}{typeParams}");
                 foreach (var method in trait.Methods) {
                     string parameters = string.Join(", ", method.Params.Select(p => $"{p.Name} {p.Type}"));
                     string ret = method.ReturnType == null ? "" : " " + method.ReturnType;

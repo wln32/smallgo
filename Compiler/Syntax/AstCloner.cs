@@ -25,6 +25,14 @@ public static class AstCloner {
     }
 
     public static Decl Decl(Decl decl) {
+        var copy = DeclBody(decl);
+        // The span has to survive the copy: the checker's symbol table hands DeclaredEnd to the
+        // editor, which draws outline ranges and decides what is "inside" a declaration from it.
+        copy.End = decl.End;
+        return copy;
+    }
+
+    private static Decl DeclBody(Decl decl) {
         switch (decl) {
             case ClassDecl cls: {
                 var copy = new ClassDecl(cls.Pos, cls.Name, cls.IsPublic, cls.File) {

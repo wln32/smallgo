@@ -178,6 +178,28 @@ $session += Frame ('{"jsonrpc":"2.0","id":71,"method":"textDocument/definition",
 $session += Frame ('{"jsonrpc":"2.0","id":72,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $externUri + '"},"position":{"line":8,"character":13}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":73,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $externUri + '"}}}')
 
+# ---- generic trait: 'trait Iterator[T]' is a template, but the editor has to see all of it
+$traitDir = Join-Path $fixtureDir 'generic_trait'
+$traitFile = Join-Path $traitDir 'main.knot'
+$traitUri = 'file:///' + ((Resolve-Path $traitFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $traitFile).Path.Substring(2).Replace('\', '/'))
+$traitText = ([System.IO.File]::ReadAllText($traitFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $traitUri + '","languageId":"knot","version":1,"text":"' + $traitText + '"}}}')
+# line 4 (0-based 3): 'trait Iterator[T] {' - hover on the trait and on its type parameter
+$session += Frame ('{"jsonrpc":"2.0","id":80,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":3,"character":6}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":81,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":3,"character":15}}}')
+# line 12 (0-based 11): 'impl Iterator[int64] for Countdown {' - the name links back to the template
+$session += Frame ('{"jsonrpc":"2.0","id":82,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":11,"character":5}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":83,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":11,"character":5}}}')
+# line 20 (0-based 19): 'func drain(it Iterator[int64]) int64 {' - the instantiated trait as a type
+$session += Frame ('{"jsonrpc":"2.0","id":84,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":19,"character":17}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":85,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":19,"character":17}}}')
+# the outline: the template, its type parameter and its method
+$session += Frame ('{"jsonrpc":"2.0","id":86,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $traitUri + '"}}}')
+# inside the method signature: 'T' is in scope
+$session += Frame ('{"jsonrpc":"2.0","id":87,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $traitUri + '"},"position":{"line":4,"character":20}}}')
+# semantic tokens: 'T' is coloured as a type parameter
+$session += Frame ('{"jsonrpc":"2.0","id":88,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"' + $traitUri + '"}}}')
+
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -522,6 +544,52 @@ $externOutline = $messages | Where-Object { $_.id -eq 73 } | Select-Object -Firs
 $externOutlineNames = @($externOutline.result | ForEach-Object { $_.name })
 Check ($externOutlineNames -contains 'sqrt') "extern: the outline lists the extern function"
 Check ($externOutlineNames -contains 'absolute') "extern: the outline lists it under its Knot name"
+
+Write-Host ""
+# ---- generic trait: a template still has a symbol, its type parameter is one, and every
+# 'Iterator[int64]' points back at the declaration
+$traitHover = $messages | Where-Object { $_.id -eq 80 } | Select-Object -First 1
+Check ($null -ne $traitHover -and $traitHover.result.contents.value -like '*Iterator : Iterator*') "generic trait: hover on the template shows it is the trait"
+Check ($traitHover.result.contents.value -like '*trait*') "generic trait: hover says what kind of declaration it is"
+$typeParamHover = $messages | Where-Object { $_.id -eq 81 } | Select-Object -First 1
+Check ($null -ne $typeParamHover -and $typeParamHover.result.contents.value -like '*T : type parameter*') "type parameter: hover names it as one"
+Check ($typeParamHover.result.contents.value -like '*in Iterator*') "type parameter: hover says whose it is"
+Check ($typeParamHover.result.contents.value -notlike '*<error>*') "type parameter: hover does not leak an unresolved type"
+$implHover = $messages | Where-Object { $_.id -eq 82 } | Select-Object -First 1
+Check ($null -ne $implHover -and $implHover.result.contents.value -like '*Iterator : Iterator*') "generic trait: hover in 'impl Iterator[int64]' finds the template"
+$implDefinition = $messages | Where-Object { $_.id -eq 83 } | Select-Object -First 1
+Check ($null -ne $implDefinition.result -and $implDefinition.result.range.start.line -eq 3) "generic trait: 'impl Iterator[int64]' jumps to the declaration"
+$paramHover = $messages | Where-Object { $_.id -eq 84 } | Select-Object -First 1
+Check ($null -ne $paramHover -and $paramHover.result.contents.value -like '*Iterator : Iterator*') "generic trait: hover on the instantiated type finds the template"
+$paramDefinition = $messages | Where-Object { $_.id -eq 85 } | Select-Object -First 1
+Check ($null -ne $paramDefinition.result -and $paramDefinition.result.range.start.line -eq 3) "generic trait: 'Iterator[int64]' as a type jumps to the declaration"
+$traitOutline = $messages | Where-Object { $_.id -eq 86 } | Select-Object -First 1
+$traitNode = @($traitOutline.result | Where-Object { $_.name -eq 'Iterator' }) | Select-Object -First 1
+Check ($null -ne $traitNode) "generic trait: the outline lists the template"
+$traitChildNames = @($traitNode.children | ForEach-Object { $_.name })
+Check ($traitChildNames -contains 'T') "generic trait: the outline lists its type parameter"
+Check ($traitChildNames -contains 'Next') "generic trait: the outline lists its method"
+$paramNode = @($traitNode.children | Where-Object { $_.name -eq 'T' }) | Select-Object -First 1
+Check ($paramNode.detail -eq 'type parameter') "generic trait: the outline calls 'T' a type parameter"
+$traitCompletion = @(($messages | Where-Object { $_.id -eq 87 } | Select-Object -First 1).result.items)
+$traitLabels = @($traitCompletion | ForEach-Object { $_.label })
+Check ($traitLabels -contains 'Iterator') "completion offers the trait name"
+Check ($traitLabels -contains 'T') "completion offers 'T' inside the declaration that declares it"
+$paramItem = $traitCompletion | Where-Object { $_.label -eq 'T' } | Select-Object -First 1
+Check ($paramItem.kind -eq 25) "a type parameter is completed as a type parameter"
+Check ($paramItem.detail -like '*type parameter of Iterator*') "the completion detail says whose type parameter it is"
+$traitTokens = @(($messages | Where-Object { $_.id -eq 88 } | Select-Object -First 1).result.data)
+$traitTokenList = @()
+$tokenLine = 0
+$tokenChar = 0
+for ($i = 0; $i -lt $traitTokens.Count; $i += 5) {
+    # the wire format is relative: line and start are deltas from the previous token
+    $tokenLine += $traitTokens[$i]
+    if ($traitTokens[$i] -ne 0) { $tokenChar = $traitTokens[$i + 1] } else { $tokenChar += $traitTokens[$i + 1] }
+    $traitTokenList += [pscustomobject]@{ Line = $tokenLine; Char = $tokenChar; Length = $traitTokens[$i + 2]; Type = $traitTokens[$i + 3] }
+}
+Check (@($traitTokenList | Where-Object { $_.Line -eq 4 -and $_.Char -eq 17 -and $_.Type -eq 6 }).Count -eq 1) "semanticTokens colours the use of 'T' as a type parameter"
+Check (@($traitTokenList | Where-Object { $_.Line -eq 4 -and $_.Char -eq 9 -and $_.Type -eq 2 }).Count -eq 1) "semanticTokens colours 'Next' as a method of the trait"
 
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red

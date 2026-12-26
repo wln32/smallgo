@@ -1,0 +1,34 @@
+// LSP fixture: a generic trait. 'Iterator' needs a symbol of its own even before anything
+// instantiates it, every 'Iterator[int64]' has to point at that declaration, and the type
+// parameter 'T' has to be a symbol the editor can hover, colour and complete.
+trait Iterator[T] {
+    func Next() (T, bool)
+}
+
+class Countdown {
+    public at int64
+}
+
+impl Iterator[int64] for Countdown {
+    func Next() (int64, bool) {
+        if this.at <= 0 { return 0, false }
+        this.at = this.at - 1
+        return this.at + 1, true
+    }
+}
+
+func drain(it Iterator[int64]) int64 {
+    total := 0
+    for v := range it {
+        total += v
+    }
+    return total
+}
+
+public func main() {
+    c := Countdown{at: 2}
+    for v := range c {
+        println(v)
+    }
+    println(drain(c))
+}
