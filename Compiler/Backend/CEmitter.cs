@@ -352,6 +352,11 @@ public sealed class CEmitter {
 
     private void EmitMain() {
         _sb.Append("int main(void) {\n");
+        // GC_INIT() records the main thread's stack base and the program's data segment as roots;
+        // it has to run before the first allocation, which knot_init_globals() performs.
+        _sb.Append("#ifdef KNOT_GC\n");
+        _sb.Append("    GC_INIT();\n");
+        _sb.Append("#endif\n");
         _sb.Append("    knot_init_globals();\n");
         _sb.Append("    sg_steps = 0;\n");
         if (_info.Functions.ContainsKey("main")) {

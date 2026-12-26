@@ -150,6 +150,9 @@ internal static class Program {
         string? cc = null;
         string? keep = null;
         string? cOut = null;
+        bool gc = false;
+        string? gcInclude = null;
+        string? gcLib = null;
         var paths = new List<string>();
         var opts = new CompileOptions { Run = false };
 
@@ -185,6 +188,25 @@ internal static class Program {
                         return 2;
                     }
                     cOut = args[++i];
+                    continue;
+                case "--gc":
+                    gc = true;
+                    continue;
+                case "--gc-include":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--gc-include' needs a directory holding gc.h");
+                        return 2;
+                    }
+                    gcInclude = args[++i];
+                    gc = true;
+                    continue;
+                case "--gc-lib":
+                    if (i + 1 >= args.Count) {
+                        Console.Error.WriteLine("knot: '--gc-lib' needs a directory holding libgc");
+                        return 2;
+                    }
+                    gcLib = args[++i];
+                    gc = true;
                     continue;
                 case "--allow-file-read":
                     opts.AllowFileRead = true;
@@ -229,7 +251,15 @@ internal static class Program {
         compilation.Diagnostics.ReportAll(Console.Error);
 
         output ??= Path.ChangeExtension(paths[0], OperatingSystem.IsWindows() ? ".exe" : null);
-        return Knot.Backend.CBackend.Build(compilation, output, cc, keep, cOut, Console.Out, Console.Error);
+        var cOptions = new Knot.Backend.CBackendOptions {
+            Cc = cc,
+            KeepDirectory = keep,
+            COutputPath = cOut,
+            Gc = gc,
+            GcInclude = gcInclude,
+            GcLib = gcLib,
+        };
+        return Knot.Backend.CBackend.Build(compilation, output, cOptions, Console.Out, Console.Error);
     }
 
     /// <summary>Evaluates a lisp expression with the compiler's comptime library.</summary>
@@ -317,7 +347,8 @@ internal static class Program {
               knot types  <files...>             print the AST with resolved types
               knot symbols <files...>            print the symbol table and name occurrences
               knot tokens <file>                 print the token stream
-              knot build  <files...> [-o out]    compile to C (needs gcc) and build a native exe
+              knot build  <files...> [-o out] [--gc]
+                                                 compile to C (needs gcc) and build a native exe
               knot lisp   <expr> [--program <files...>]   evaluate a lisp expression
               knot version | help
 
@@ -332,6 +363,12 @@ internal static class Program {
               --allow-file-read       let comptime lisp code call (read-file "path")
               --max-comptime-steps N  lisp step budget (default 2000000)
               --max-steps N           runtime step budget (default 50000000)
+
+            'knot build' options:
+              --gc                    allocate through the Boehm collector (-DKNOT_GC -lgc) so
+                                      garbage is reclaimed while the program runs
+              --gc-include <dir>      where to find gc.h (implies --gc)
+              --gc-lib <dir>          where to find libgc.a (implies --gc)
 
             language (v1):
               types     int64, float64, bool, string, class (reference semantics, zero value nil)

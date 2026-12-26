@@ -4,11 +4,12 @@
 #   pwsh tests/test-c-backend.ps1                 # every case
 #   pwsh tests/test-c-backend.ps1 -Filter loops   # one case (substring match)
 #   pwsh tests/test-c-backend.ps1 -Keep           # keep the generated .c files under temp\knot-c-keep
+#   pwsh tests/test-c-backend.ps1 -Gc             # build every case with --gc (Boehm collector)
 #
 # Cases with a <name>.files list are multi-file programs: those files are passed to knot build.
 # A case nobody can build yet (the backend reports "not supported") fails loudly, with the reason.
 
-param([string]$Filter = '', [switch]$Keep)
+param([string]$Filter = '', [switch]$Keep, [switch]$Gc)
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -68,6 +69,7 @@ foreach ($case in $cases) {
 
     $buildArgs = @('build') + $inputs + @('-o', $target)
     if ($Keep) { $buildArgs += @('--keep-c', $keepDir) }
+    if ($Gc) { $buildArgs += @('--gc') }
     $buildOutput = & $exe @buildArgs 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $target)) {
         Write-Host ("FAIL {0}: knot build failed" -f $case.Name) -ForegroundColor Red

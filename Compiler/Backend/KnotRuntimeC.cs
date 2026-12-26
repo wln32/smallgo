@@ -7,8 +7,10 @@ namespace Knot.Backend;
 ///
 /// The value model mirrors <c>Compiler/Runtime/RuntimeValue.cs</c> exactly - nine kinds, the same
 /// arithmetic rules, the same printing - because the golden outputs in <c>tests/cases/*.out</c>
-/// are what this backend is judged by. Memory is never freed: a Knot program runs and exits, so an
-/// arena that leaks on purpose is simpler than reference counting and cannot be wrong.
+/// are what this backend is judged by. By default memory is never freed: a Knot program runs and
+/// exits, so an arena that leaks on purpose is simpler than reference counting and cannot be wrong.
+/// Build with <c>--gc</c> (<c>-DKNOT_GC</c>, links <c>-lgc</c>) to allocate through the Boehm
+/// collector instead, which reclaims garbage while a long-running program is still going.
 /// </summary>
 internal static class KnotRuntimeC {
     public const string Source = """
@@ -21,6 +23,15 @@ internal static class KnotRuntimeC {
         #include <stdint.h>
         #include <string.h>
         #include <math.h>
+
+        /* With -DKNOT_GC the program allocates through the Boehm collector (bdwgc) and links
+           with -lgc, so garbage is reclaimed while the program runs instead of piling up until
+           exit. The collector is conservative: every pointer on the stack, in registers and in
+           the program's data segment is treated as a root, which is exactly what the value
+           model here needs - values live in sg_value structs that mirror the interpreter's. */
+        #ifdef KNOT_GC
+        #include <gc.h>
+        #endif
 
         typedef enum {
             SG_NIL = 0, SG_INT, SG_FLOAT, SG_BOOL, SG_STRING, SG_OBJECT, SG_LIST, SG_MAP, SG_TUPLE,
@@ -130,6 +141,21 @@ internal static class KnotRuntimeC {
         }
 
         /* ---- allocation ---- */
+        #ifdef KNOT_GC
+        /* GC_MALLOC hands back cleared memory, so it is calloc's drop-in replacement here.
+           GC_REALLOC keeps the old block reachable for the collector while it copies. */
+        static void* sg_alloc(size_t n) {
+            void* p = GC_MALLOC(n);
+            if (p == NULL) { fprintf(stderr, "runtime error: out of memory\n"); exit(1); }
+            return p;
+        }
+
+        static void* sg_grow(void* p, size_t n) {
+            void* q = GC_REALLOC(p, n);
+            if (q == NULL) { fprintf(stderr, "runtime error: out of memory\n"); exit(1); }
+            return q;
+        }
+        #else
         static void* sg_alloc(size_t n) {
             void* p = calloc(1, n);
             if (p == NULL) { fprintf(stderr, "runtime error: out of memory\n"); exit(1); }
@@ -141,6 +167,7 @@ internal static class KnotRuntimeC {
             if (q == NULL) { fprintf(stderr, "runtime error: out of memory\n"); exit(1); }
             return q;
         }
+        #endif
 
         /* ---- value constructors ---- */
         static sg_value sg_nil(void) { sg_value v; memset(&v, 0, sizeof v); v.kind = SG_NIL; return v; }

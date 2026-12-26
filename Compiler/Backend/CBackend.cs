@@ -3,10 +3,33 @@ using System.Text;
 
 namespace Knot.Backend;
 
+/// <summary>Everything <c>knot build</c> lets the caller choose about the C compilation.</summary>
+public sealed class CBackendOptions {
+    /// <summary>The C compiler to run; null means "look for gcc, clang or cc on PATH".</summary>
+    public string? Cc { get; set; }
+
+    /// <summary>Keep the generated C in this directory instead of a temp one.</summary>
+    public string? KeepDirectory { get; set; }
+
+    /// <summary>Write the generated C to exactly this file.</summary>
+    public string? COutputPath { get; set; }
+
+    /// <summary>Allocate through the Boehm collector (<c>-DKNOT_GC -lgc</c>).</summary>
+    public bool Gc { get; set; }
+
+    /// <summary>Extra directory searched for <c>gc.h</c>.</summary>
+    public string? GcInclude { get; set; }
+
+    /// <summary>Extra directory searched for <c>libgc</c>.</summary>
+    public string? GcLib { get; set; }
+}
+
 /// <summary>
 /// Drives the C backend: emit the program, write it next to the runtime header, and hand both to a
 /// C compiler. The output is a native executable that needs nothing but libc - which is the point
-/// of the backend: a Knot program can now leave knot.exe behind.
+/// of the backend: a Knot program can now leave knot.exe behind. With <see cref="CBackendOptions.Gc"/>
+/// it links the Boehm collector instead, trading that "nothing but libc" property for a program
+/// whose memory does not grow without bound while it runs.
 /// </summary>
 public static class CBackend {
     public static string RuntimeHeaderName => "knot_rt.h";
@@ -15,8 +38,8 @@ public static class CBackend {
     /// Builds <paramref name="compilation"/> into an executable. Returns the process exit code;
     /// compiler output goes to <paramref name="err"/> (and to <paramref name="out"/> on success).
     /// </summary>
-    public static int Build(Compilation compilation, string outputPath, string? cc, string? keepDirectory,
-        string? cOutputPath, TextWriter @out, TextWriter err) {
+    public static int Build(Compilation compilation, string outputPath, CBackendOptions options,
+        TextWriter @out, TextWriter err) {
         if (compilation.Result.HasClosures) {
             // C2 taught the interpreter closures (a literal plus the scope it captured). A closure
             // needs a heap cell per captured variable, which the C backend does not emit yet.
@@ -28,11 +51,11 @@ public static class CBackend {
         // and with neither it lives in a temp directory that is removed once gcc is done.
         string directory;
         string cFile;
-        if (cOutputPath != null) {
-            cFile = Path.GetFullPath(cOutputPath);
+        if (options.COutputPath != null) {
+            cFile = Path.GetFullPath(options.COutputPath);
             directory = Path.GetDirectoryName(cFile) ?? ".";
         } else {
-            directory = keepDirectory ?? Path.Combine(Path.GetTempPath(), "knot-c-" + Environment.ProcessId);
+            directory = options.KeepDirectory ?? Path.Combine(Path.GetTempPath(), "knot-c-" + Environment.ProcessId);
             cFile = Path.Combine(directory, Path.GetFileNameWithoutExtension(outputPath) + ".c");
         }
         Directory.CreateDirectory(directory);
@@ -45,15 +68,23 @@ public static class CBackend {
         string? outputDirectory = Path.GetDirectoryName(output);
         if (!string.IsNullOrEmpty(outputDirectory)) Directory.CreateDirectory(outputDirectory);
 
-        string compiler = cc ?? FindCCompiler() ?? "gcc";
+        string compiler = options.Cc ?? FindCCompiler() ?? "gcc";
         var arguments = new List<string> {
             "-O2", "-std=c99", "-w",
             "-o", output,
             cFile,
             "-lm",
         };
+        if (options.Gc) {
+            // Boehm GC: the generated source switches sg_alloc/sg_grow over to GC_MALLOC/GC_REALLOC
+            // and calls GC_INIT() first thing in main; -lgc is the static bdwgc library.
+            arguments.Add("-DKNOT_GC");
+            if (options.GcInclude != null) arguments.Add("-I" + options.GcInclude);
+            if (options.GcLib != null) arguments.Add("-L" + options.GcLib);
+            arguments.Add("-lgc");
+        }
 
-        if (keepDirectory != null || cOutputPath != null) @out.WriteLine($"knot: wrote {cFile}");
+        if (options.KeepDirectory != null || options.COutputPath != null) @out.WriteLine($"knot: wrote {cFile}");
 
         var info = new ProcessStartInfo(compiler) {
             RedirectStandardOutput = true,
@@ -84,12 +115,16 @@ public static class CBackend {
             err.WriteLine($"knot: the C compiler failed ({compiler})");
             if (stdout.Length > 0) err.Write(stdout);
             if (stderr.Length > 0) err.Write(stderr);
+            if (options.Gc && (stderr.Contains("gc.h") || stderr.Contains("gc_"))) {
+                err.WriteLine("knot: --gc needs the Boehm collector (bdwgc); install gc.h and libgc");
+                err.WriteLine("knot: or point at them with --gc-include <dir> and --gc-lib <dir>");
+            }
             err.WriteLine($"knot: the generated source is in {cFile}");
             return 1;
         }
         if (stderr.Length > 0) err.Write(stderr);
 
-        if (keepDirectory == null && cOutputPath == null) {
+        if (options.KeepDirectory == null && options.COutputPath == null) {
             try { Directory.Delete(directory, recursive: true); } catch (Exception) { /* best effort */ }
         }
         @out.WriteLine($"knot: built {output}");

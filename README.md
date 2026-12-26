@@ -36,10 +36,11 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
 .\tests\run-tests.ps1                      # 128 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
+.\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
 
 # 原生单文件 exe（NativeAOT，不需要装 .NET 运行时）
-dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      1.90 MB
-dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true   # -> knot-lsp.exe  2.57 MB
+dotnet publish knot.csproj         -c Release -r win-x64 -p:KnotNative=true   # -> knot.exe      2.37 MB
+dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true   # -> knot-lsp.exe  2.61 MB
 ```
 
 ### 两个可执行文件
@@ -87,8 +88,8 @@ System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就
 | 构建 | 体积 | 依赖 | `knot version` | `knot check traits.knot` |
 |---|---|---|---|---|
 | `dotnet build`（Debug，框架依赖） | 529 KB / 5 个文件 | 需要 .NET 10 运行时 | 76 ms | 226 ms |
-| `knot.exe` 原生 + `KnotNative` | **1.90 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
-| `knot-lsp.exe` 原生 + `KnotNative` | **2.57 MB** / 1 个文件 | 无 | — | 首次编译 **1 ms** |
+| `knot.exe` 原生 + `KnotNative` | **2.37 MB** / 1 个文件 | 无 | **44 ms** | **42 ms** |
+| `knot-lsp.exe` 原生 + `KnotNative` | **2.61 MB** / 1 个文件 | 无 | — | 首次编译 **1 ms** |
 | 参照：hello world 的 NativeAOT exe | 0.75 MB | 无 | — | — |
 
 两边的数字都含 PowerShell 起进程约 31 ms 的底噪，所以真实开销是"启动 ~45 ms → ~12 ms"、
@@ -98,7 +99,8 @@ System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就
 
 `.\tests\size-report.ps1` 解析 ILC 的 `--map` 输出（`obj\...\native\*.map.xml`，每个节点带长度），
 按来源汇总——这是唯一能诚实回答"这 1.9 MB 是什么"的办法（`--mstat` 是二进制 blob，符号名混在
-里面，没法按节点拆）：
+里面，没法按节点拆）。下表是拆出 LSP、去掉 Regex 那一版量的（1.90 MB / 2.57 MB）；之后加的
+trait 动态分派、函数值和闭包把 `knot.exe` 推到 2.37 MB，比例没变：
 
 | | `knot.exe` 1.90 MB | `knot-lsp.exe` 2.57 MB |
 |---|---|---|
@@ -144,8 +146,9 @@ knot types  <files...>                打印 AST + 每个表达式的解析类�
 knot symbols <files...>               打印符号表 + 所有名字出现（编辑器视图）
 knot tokens <file>                    打印 token 流
 knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
-knot build  <files...> [-o out] [--cc gcc] [--c-out file.c] [--keep-c dir]
+knot build  <files...> [-o out] [--cc gcc] [--c-out file.c] [--keep-c dir] [--gc]
                                       编译成 C，再交给 gcc 编出**原生 exe**（不需要 knot.exe/.NET）
+                                      --gc：改用 Boehm 收集器回收内存（-DKNOT_GC -lgc）
 knot version | help
 
 语言服务器是另一个程序 knot-lsp：没有参数就直接在 stdin/stdout 上说 LSP
@@ -158,6 +161,11 @@ knot version | help
   --dump-packages          打印模块、包列表与加载顺序（依赖在前）
   --max-comptime-steps N   编译期步数预算（默认 2000000）
   --max-steps N            运行期步数预算（默认 50000000）
+
+C 后端（knot build）专属：
+  --gc                     走 Boehm 收集器分配（-DKNOT_GC -lgc），运行期回收垃圾
+  --gc-include <dir>       到哪里找 gc.h（隐含 --gc）
+  --gc-lib <dir>           到哪里找 libgc.a（隐含 --gc）
 ```
 
 示例：
@@ -192,8 +200,8 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 `0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
-再和同一个 `.out` 逐字节比。当前 **32/32 通过**（4 个 `.mode` 是 dump 用例，不适用：`symbols`、
-`unexpanded`、`imports/main`、`packages/main`）。解释器套件 127 用例、LSP 138 条断言不受影响。
+再和同一个 `.out` 逐字节比。当前 **34/34 通过**（4 个 `.mode` 是 dump 用例不适用，闭包用例有
+`.cskip`）。解释器套件 128 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -225,13 +233,57 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
   用 C 的 `for` 头装不下"多行临时变量"，所以显式标签最稳。
 - **`#line` 指令**：生成代码里每条语句前都有 `#line <行> "<knot 文件>"`，于是 gcc 的编译错误、
   以及运行期 `sg_check_steps(__FILE__, __LINE__)` 的步数超限消息，都直接指向 Knot 源码位置。
-- **内存不回收**：Knot 程序跑完就退出，arena 式"故意泄漏"比引用计数简单且不会出错。
-  Map 用线性查找（`keys()`/`for range` 按排序键），List 是动态数组。
+- **内存默认不回收**：Knot 程序跑完就退出，arena 式"故意泄漏"比引用计数简单且不会出错。
+  需要回收就加 `--gc`（见下）。Map 用线性查找（`keys()`/`for range` 按排序键），List 是动态数组。
 - 未支持的东西会**显式 panic**（例如字符串下标），不会静默出错。
 
 顺带这个后端还查出一个**检查器 bug 并修好了**：`CheckSingleIndex` 在"只有一个下标"时直接返回，
 **从来没对下标表达式调用 `CheckExpr`**——所以 `xs[不存在的名字]` 以前能编译通过（运行期才炸），
 下标里的符号也没有类型/跳转。现在 `tests/errors/err_index_expr.knot` 钉住了它。
+
+#### 可选：Boehm GC（`--gc`）
+
+默认"故意泄漏"对短命程序是对的，对长跑程序（服务器、批处理、流式处理）不合适。
+`knot build app.knot --gc` 把运行时切到 **Boehm GC（bdwgc）**：
+
+- `sg_alloc`/`sg_grow` 换成 `GC_MALLOC`/`GC_REALLOC`（`GC_MALLOC` 也返回清零内存，所以是 `calloc`
+  的直接替代）；`main` 的第一行前插 `GC_INIT()`；gcc 多 `-DKNOT_GC -lgc`。
+- 生成代码里这三处都在 `#ifdef KNOT_GC` 里，所以**同一份运行时、同一份生成的 C**，加不加 `--gc`
+  只差一个编译开关——不存在两套语义。
+- `--gc-include <dir>` / `--gc-lib <dir>` 指 `gc.h` / `libgc.a` 的位置（隐含 `--gc`）。
+  找不到时 gcc 会报错，knot 会补一句提示怎么装。
+
+为什么是保守式收集器而不是引用计数或精确 GC：这里的值就是 `sg_value` 结构体，指针在栈、寄存器、
+`static sg_value g_xxx` 全局里到处都是；Boehm 把栈、寄存器和各模块数据段里"看着像指针"的字都当根，
+正好匹配这个模型，一个槽位都不用标注。Windows 上它是靠 `GC_register_dynamic_libraries` 走 PE 段表
+扫数据段的，所以全局变量自动是根（实测 `static` 全局里的字符串在 300 次垃圾分配 + 两次强制回收后完好）。
+静态库链接，产物仍然是一个 exe。
+
+代价是真实存在的，也测了（`tests/test-gc.ps1`，程序制造约 1.2 GiB 垃圾、同时存活量只有几百字节）：
+
+| | 峰值工作集 | 耗时 |
+|---|---|---|
+| 默认（不回收） | 1220.6 MiB | 626 ms |
+| `--gc` | **5.5 MiB** | 1254 ms |
+
+输出完全一致（`131072000`）。也就是**峰值内存 223× 小、CPU 约 2× 慢**——分配的簿记和标记扫描不是免费的。
+默认行为一点没变：不加 `--gc` 时生成物依旧只要 libc。
+
+要 bdwgc 才能用 `--gc`。本机（MinGW，没有 cmake）的做法，七行命令——`extra/gc.c` 是 bdwgc 官方的
+**单文件合并版**（把全部 `.c` 合成一个翻译单元），`-DGC_BUILTIN_ATOMIC` 让它用 gcc 的内建原子操作，
+因此不需要 libatomic_ops：
+
+```powershell
+# 1) 解压 gc-8.2.12 源码后，在源码根目录：
+gcc -O2 -c extra\gc.c -o gc.o -I. -Iinclude -Iinclude\private -DGC_THREADS -DGC_BUILTIN_ATOMIC
+ar rcs libgc.a gc.o                                   # -> 177 KB 的静态库
+# 2) 装到工具链自己的搜索路径（或任意目录，用 --gc-include/--gc-lib 指过去）：
+copy include\gc*.h D:\RedPanda-Cpp\mingw64\x86_64-w64-mingw32\include
+copy libgc.a       D:\RedPanda-Cpp\mingw64\x86_64-w64-mingw32\lib
+```
+
+`knot build` 传给 gcc 的 `-DKNOT_GC` 是必须的：不定义它，`knot_rt.h` 走 `calloc`/`realloc`，
+`main` 里那行 `GC_INIT()` 也被 `#ifdef` 挡掉，链接 `-lgc` 则不会被执行到。
 
 ---
 
@@ -1069,6 +1121,11 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
 stdout 必须和同一个 `.out` 逐字节相等：当前 34/34（`.mode` 的 dump 用例和 `.cskip` 的闭包用例不适用，会跳过）。
+加 `-Gc` 就是同一批 34 个用例在 Boehm 收集器下再跑一遍，一样 34/34。
+
+`tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
+**峰值工作集要小一个数量级以上**（本机 1220.6 MiB → 5.5 MiB）。工具链上没有 bdwgc 时脚本直接
+跳过（退出码 0），不会误报失败。
 
 ---
 
@@ -1158,7 +1215,8 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 
 已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
 （含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）
-+ **包与模块**（`package` / `knot.mod` / `import`）。
++ **包与模块**（`package` / `knot.mod` / `import`）+ **C 后端**（`knot build` → 原生 exe，
+可选 Boehm GC）。
 
 **包与模块（已落地，Go 风格）**：
 
@@ -1238,8 +1296,10 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 
 1. `for comptime (...)`：编译期展开循环 / 生成代码（需要让 lisp 能反向产出 AST，即宏）。
 2. 字节码 VM 替换解释器（保持同一份 AST，现有 .out 用例即验收基准）。
-3. 语言扩展：`switch`、函数值/闭包（之后才能做高阶泛型 `Map[T, U](xs, f)`）、可变参数。
+3. 语言扩展：`switch`、可变参数、高阶泛型（`Map[T, U](xs, f)`——函数值 C1、闭包 C2 已经就位）。
 4. `where` 也支持 `var`/`const`；声明级 `where` 连带丢弃同类的全部方法。
 5. 增量编译 / 缓存编译期结果（实例化缓存 key 已经是 `Box[int64]`，可以持久化）。
-6. 包的加强（都还没做）：`comptime` 反射按"当前包视角"过滤（现在是整个程序 + 显式包名查询）、
+6. C 后端的闭包（C3：被捕获的局部变量搬到堆上的 cell——按引用捕获是唯一的难点，
+   GC 已经可以用 `--gc` 接管这些 cell 的生命周期）。
+7. 包的加强（都还没做）：`comptime` 反射按"当前包视角"过滤（现在是整个程序 + 显式包名查询）、
    外部模块（`knot.mod` 里写依赖路径）、`import . "pkg"` 点导入、`knot.mod` 的版本/工具链字段。
