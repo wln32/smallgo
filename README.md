@@ -33,7 +33,7 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 132 个编译器用例
+.\tests\run-tests.ps1                      # 135 个编译器用例
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
 .\tests\test-c-backend.ps1                 # C 后端：knot build -> gcc -> 原生 exe，逐字节比 .out（需要 gcc）
 .\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
@@ -200,8 +200,8 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 `0.3333333333333333`），这是 32 个 golden 用例能逐字节对上的关键。
 
 **验证**：`.\tests\test-c-backend.ps1` 把 `tests/cases/` 里每个"运行"用例用 C 后端编译、跑，
-再和同一个 `.out` 逐字节比。当前 **37/37 通过**（4 个 `.mode` 是 dump 用例，不适用）。
-解释器套件 132 用例、LSP 138 条断言不受影响。
+再和同一个 `.out` 逐字节比。当前 **38/38 通过**（4 个 `.mode` 是 dump 用例，不适用）。
+解释器套件 135 用例、LSP 138 条断言不受影响。
 
 **速度**（fib(27) 与 20 万次循环，热态、取多次最好值）：
 
@@ -613,6 +613,46 @@ println(d.value)            // 运行时错误: nil pointer dereference: cannot 
 ```
 
 方法接收者永远是引用（没有"值接收者 vs 指针接收者"这层复杂度）。
+
+### 静态函数（构造函数 / 工厂）：`impl Class`
+
+类的成员有三处可写：属性/索引器写在 `class` 体里，实例方法用顶层 `func (p Point) …`（或 `impl`
+块），**静态函数**（没有接收者，用类名调用）写在 `impl Class { … }` 块里——Rust 的关联函数，
+调用形式是 `Point.new(…)`：
+
+```knot
+class Point {
+    public x int64
+    public y int64
+}
+
+impl Point {
+    public static func new(x int64, y int64) Point { return Point{x: x, y: y} }  // 构造函数
+    public static func origin() Point { return new(0, 0) }        // 同一个类的静态函数可以省掉类名
+    public static func unit() Point { return Point.new(1, 1) }    // 也可以写全
+
+    public func Doubled() Point { return Point.new(this.x * 2, this.y * 2) }   // 实例方法也能写在这儿
+}
+
+p := Point.new(3, 4)             // 跨包：pkg.Point.new(3, 4)
+```
+
+- **`new` 不是关键字**，只是约定俗成的静态函数名：工厂函数可以是任何名字
+  （`Point.origin()`、`Point.fromList(xs)`），原始的字面量 `Point{x: 3, y: 4}` 继续存在，
+  是"不经过构造函数"的那条路。
+- `static func` **没有接收者**：函数体里写 `this` 报
+  `'this' is not available in the static function 'Point.bad': a static function has no receiver`。
+- 静态函数是**普通函数**：可以当值用（`var make func(int64, int64) Point = Point.new`、
+  放进 `List[func(…)]`），打印成 `<func Point.new>`，能看到 `this` 的反面——它没有接收者可传。
+- 可见性照旧：`public static func` 才能跨包，类本身也要是 `public`；`Point.missing()`
+  报 `class 'Point' has no static function 'missing'`。
+- 泛型类暂时不能有 `impl` 块（单态化的是实例，静态函数挂在模板上，以后再说）。
+- 编辑器里 `Point.` 会补全这个类的静态函数（`static new(int64, int64) : Point`）。
+
+**两个后端**：静态函数在检查器里就登记成一个名为 `Point.new` 的普通函数，调用处记进
+`PackageRefs[call]`（和跨包调用的机制同一个），所以解释器和 C 后端**都不需要新分支**——
+C 后端给它的签名和自由函数一样（`int64_t` 返回值也不再装箱）。
+`tests/cases/static_functions.knot` 钉住了上面这些用法。
 
 ### 容器：`List[T]` 与 `Map[K, V]`
 
@@ -1192,12 +1232,12 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 91 个错误/诊断用例（共 132 个用例）。
+以及 93 个错误/诊断用例（共 135 个用例）。
 
 `tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C 后端**（`knot build` → gcc → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 37/37（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 38/38（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-加 `-Gc` 就是同一批 37 个用例在 Boehm 收集器下再跑一遍，一样 37/37。
+加 `-Gc` 就是同一批 38 个用例在 Boehm 收集器下再跑一遍，一样 38/38。
 
 `tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
 **峰值工作集要小一个数量级以上**（本机 1220.6 MiB → 5.5 MiB）。工具链上没有 bdwgc 时脚本直接

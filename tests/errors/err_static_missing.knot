@@ -1,0 +1,12 @@
+// Point.missing() names a static function the class does not have - and the message has to say
+// "static function": Point.missing is not a property and not a method either
+class Point {
+    public x int64
+}
+
+func (p Point) Sum() int64 { return p.x }
+
+public func main() {
+    println(Point.missing())
+    println(Point.Sum())
+}

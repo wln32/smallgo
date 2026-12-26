@@ -1,0 +1,97 @@
+// Static functions: an `impl Class` block adds members to a class without promising a trait.
+// A `static func` has no receiver and is called through the class name - so a constructor is simply
+// a static function called `new`, and a factory is any other name. There is no `new` keyword: the
+// class literal stays the raw way to build an object, and `Point.new(...)` is the way with a name.
+
+package staticfunctions
+
+class Point {
+    public x int64
+    public y int64
+}
+
+func (p Point) Sum() int64 {
+    return p.x + p.y
+}
+
+impl Point {
+    // the constructor
+    public static func new(x int64, y int64) Point {
+        return Point{x: x, y: y}
+    }
+
+    // siblings call each other by their bare name, and explicitly through the class
+    public static func origin() Point { return new(0, 0) }
+    public static func unit() Point { return Point.new(1, 1) }
+
+    public static func fromList(xs List[int64]) Point {
+        if len(xs) < 2 { return Point.origin() }
+        return Point.new(xs[0], xs[1])
+    }
+
+    // a static function can hand out a closure over its own parameters
+    public static func adder(x int64) func(int64) int64 {
+        return func(n int64) int64 { return n + x }
+    }
+
+    // instance methods belong in an inherent impl block too: the receiver is the implicit 'this'
+    public func Plus(other Point) Point {
+        return Point.new(this.x + other.x, this.y + other.y)
+    }
+
+    public func Doubled() Point {
+        return this.Plus(this)
+    }
+}
+
+class Line {
+    public a Point
+    public b Point
+}
+
+impl Line {
+    // one class's static function calling another class's
+    public static func new(a Point, b Point) Line {
+        return Line{a: a, b: b}
+    }
+
+    public func Length2() int64 {
+        dx := this.b.x - this.a.x
+        dy := this.b.y - this.a.y
+        return dx * dx + dy * dy
+    }
+}
+
+func scaled(k int64, xs List[int64]) List[int64] {
+    var mul func(int64) int64 = func(n int64) int64 { return n * k }
+    var out List[int64] = List[int64]{}
+    for _, v := range xs {
+        out = append(out, mul(v))
+    }
+    return out
+}
+
+public func main() {
+    p := Point.new(3, 4)
+    println(p.x)                                        // 3
+    println(p.y)                                        // 4
+    println(p.Sum())                                    // 7
+    println(Point.origin().Sum())                       // 0
+    println(Point.unit().Sum())                         // 2
+    println(Point.fromList(List[int64]{5, 6}).Sum())    // 11
+    println(Point.fromList(List[int64]{5}).Sum())       // 0
+    println(p.Plus(Point.new(10, 20)).Sum())            // 37
+    println(p.Doubled().Sum())                          // 14
+    println(Line.new(Point.new(0, 0), Point.new(3, 4)).Length2())   // 25
+
+    // a static function is a value like any other function
+    var make func(int64, int64) Point = Point.new
+    println(make(7, 8).Sum())                           // 15
+    var makers List[func(int64, int64) Point] = List[func(int64, int64) Point]{Point.new}
+    println(makers[0](1, 2).Sum())                      // 3
+    println(Point.new)                                  // <func Point.new>
+
+    // a closure built inside a static function captures its parameter
+    println(Point.adder(10)(5))                         // 15
+    println(Point.fromList(scaled(2, List[int64]{3, 4})).Sum())     // 14
+}

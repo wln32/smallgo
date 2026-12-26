@@ -38,6 +38,8 @@ public enum TokenKind {
     Impl,
     /// <summary><c>x is T</c>: the run-time type test.</summary>
     Is,
+    /// <summary><c>static func</c> in an <c>impl</c> block: an associated function with no receiver.</summary>
+    Static,
 
     // punctuation
     LParen,

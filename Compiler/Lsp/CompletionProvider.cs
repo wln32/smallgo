@@ -53,6 +53,8 @@ public static class CompletionProvider {
                 AddPackageMembers(items, compilation, import);
                 return items;
             }
+            // "Point." — the receiver is a class name, so offer its static functions
+            if (AddStaticMembers(items, compilation, qualifier)) return items;
         }
 
         // inside an import path: offer the packages of the module
@@ -269,6 +271,28 @@ public static class CompletionProvider {
         }
         if (best == null) return null;
         return result.Types.TryGetValue(best, out var type) ? type : null;
+    }
+
+    /// <summary>
+    /// <c>Point.</c>: the receiver is a class name, so the members on offer are the class's static
+    /// functions (constructors and factories). True when the class was found.
+    /// </summary>
+    private static bool AddStaticMembers(JsonArray items, Compilation compilation, string? className) {
+        if (string.IsNullOrEmpty(className)) return false;
+        bool found = false;
+        foreach (var (_, fn) in compilation.Result.Functions) {
+            if (!fn.IsStatic || fn.Owner == null) continue;
+            string owner = SimpleName(fn.Owner.Name);
+            if (!string.Equals(owner, className, StringComparison.Ordinal)) continue;
+            found = true;
+            items.Add(Item(SimpleName(fn.Name), KindMethod, $"static {SimpleName(fn.Name)}({Params(fn)}) : {fn.ReturnType.Display}"));
+        }
+        return found;
+    }
+
+    private static string SimpleName(string qualified) {
+        int dot = qualified.LastIndexOf('.');
+        return dot >= 0 ? qualified.Substring(dot + 1) : qualified;
     }
 
     private static void AddMembers(JsonArray items, CheckResult result, SgType receiver) {

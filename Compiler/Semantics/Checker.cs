@@ -292,6 +292,10 @@ public sealed class Checker {
     }
 
     private void RegisterImpl(ImplDecl impl) {
+        if (impl.Trait == null) {
+            RegisterInherentImpl(impl);
+            return;
+        }
         string traitName = Qualified(impl.Trait.Name, impl.File);
         if (!_result.Traits.TryGetValue(traitName, out var trait)) {
             Error(impl.Trait.Pos, $"unknown trait '{impl.Trait}'");
@@ -433,6 +437,184 @@ public sealed class Checker {
     /// <summary>The type a method of this class receives (the class itself).</summary>
     private static TypeRef LocalClassRefFor(ClassInfo cls) =>
         new TypeRef(SourcePos.None, cls.Name, new List<TypeRef>());
+
+    /// <summary>
+    /// The class an expression names: <c>Point</c> (the current package) or <c>shapes.Point</c>
+    /// (through an import). Null when the expression is a value - a variable that holds a Point is an
+    /// ordinary receiver, not a class name.
+    /// </summary>
+    private (ClassInfo Class, Knot.Modules.ResolvedImport? Import, string? Package)? ResolveClassTarget(Expr target) {
+        if (target is IdentExpr id) {
+            if (_scope.Lookup(id.Name) != null) return null;
+            return _result.Classes.TryGetValue(LocalRef(id.Name), out var cls) ? (cls, null, null) : null;
+        }
+        if (target is SelectorExpr member && member.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
+            var import = ImportBinding(qualifier.Name);
+            if (import == null) return null;
+            string packageName = import.Target.Name ?? import.Target.DefaultName;
+            return _result.Classes.TryGetValue(packageName + "." + member.Name, out var cls)
+                ? (cls, import, packageName)
+                : null;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// <c>Point.new(1, 2)</c>: a static function of a class. It is an ordinary function of the program
+    /// named <c>Point.new</c>, so the call is recorded the way a package function call is and the
+    /// interpreter and the C backend resolve it with no special case of their own.
+    /// </summary>
+    private SgType CheckStaticCall(CallExpr c, SelectorExpr sel, ClassInfo cls,
+        Knot.Modules.ResolvedImport? import, string? packageName) {
+        ResolveStatic(sel, cls, import, packageName, out var fn, out string key);
+        if (fn == null) {
+            Error(sel.Pos, $"class '{cls.Name}' has no static function '{sel.Name}'");
+            foreach (var a in c.Args) CheckExpr(a);
+            return SgType.Error;
+        }
+        if (c.TypeArgs.Count > 0) {
+            Error(c.Pos, $"'{cls.Name}.{sel.Name}' is not generic: remove the type arguments");
+        }
+        _result.PackageRefs[c] = key;
+        CheckArguments(c, $"{cls.Name}.{sel.Name}", fn.ParamTypes);
+        return fn.ReturnType;
+    }
+
+    /// <summary><c>Point.new</c> in a value position: a static function is a function value like any other.</summary>
+    private SgType CheckStaticValue(SelectorExpr sel, ClassInfo cls,
+        Knot.Modules.ResolvedImport? import, string? packageName) {
+        ResolveStatic(sel, cls, import, packageName, out var fn, out string key);
+        if (fn == null) {
+            Error(sel.Pos, $"class '{cls.Name}' has no static function '{sel.Name}'");
+            return SgType.Error;
+        }
+        _result.PackageRefs[sel] = key;
+        return SgType.FunctionOf(fn.ParamTypes.ToList(), fn.ReturnType);
+    }
+
+    /// <summary>
+    /// The static function a bare name means inside another static function of the same class:
+    /// in <c>impl Point</c>, <c>origin()</c> may call <c>new(0, 0)</c> without writing <c>Point.</c>.
+    /// </summary>
+    private FuncInfo? SiblingStatic(string name) {
+        if (_currentFunction is not { IsStatic: true, Owner: { } owner }) return null;
+        if (_scope.Lookup(name) != null) return null;
+        string key = Qualified($"{owner.Name}.{name}", owner.File);
+        return _result.Functions.TryGetValue(key, out var fn) && fn.IsStatic ? fn : null;
+    }
+
+    /// <summary>Finds <c>Class.name</c> and checks that it is reachable from here.</summary>
+    private void ResolveStatic(SelectorExpr sel, ClassInfo cls, Knot.Modules.ResolvedImport? import,
+        string? packageName, out FuncInfo? fn, out string key) {
+        if (import != null && sel.Target is SelectorExpr qualified && qualified.Target is IdentExpr qualifier) {
+            import.Used = true;
+            RecordPackageRef(qualifier.Pos, qualifier.Name, import);
+        }
+        key = Qualified($"{cls.Name}.{sel.Name}", cls.File);
+        fn = _result.Functions.TryGetValue(key, out var found) && found.IsStatic ? found : null;
+        var namePos = sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos;
+        UseSymbol(sel.Name, namePos, fn?.Symbol);
+        if (fn == null) return;
+        if (import != null && !Visible(cls.IsPublic, cls.File)) {
+            Error(sel.Pos, $"class '{cls.Name}' is private to package '{packageName}' (declared in {cls.File})");
+        } else if (!Visible(fn.IsPublic, fn.File)) {
+            Error(sel.Pos, $"static function '{cls.Name}.{sel.Name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
+        }
+    }
+
+    /// <summary>
+    /// <c>impl Point { static func new(…) Point { … } }</c>: the inherent impl block. It adds methods
+    /// to the class (exactly like a trait impl's, minus the promise) and static functions, which have
+    /// no receiver and are called through the class name - so a constructor is just a static function
+    /// called <c>new</c>, and a factory is any other name.
+    /// </summary>
+    private void RegisterInherentImpl(ImplDecl impl) {
+        string className = Qualified(impl.Receiver.Name, impl.File);
+        if (!_result.Classes.TryGetValue(className, out var cls)) {
+            if (_genericClasses.ContainsKey(className)) {
+                Error(impl.Receiver.Pos, $"impl blocks for generic classes are not supported yet ('{impl.Receiver}' is a template)");
+            } else {
+                Error(impl.Receiver.Pos, $"unknown class '{impl.Receiver}' (an impl block needs a class)");
+            }
+            return;
+        }
+        foreach (var method in impl.Methods) {
+            if (method.IsStatic) {
+                RegisterStaticFunction(cls, method);
+                continue;
+            }
+            if (cls.Methods.TryGetValue(method.Name, out var existing)) {
+                Error(method.Pos, $"class '{cls.Name}' already has a method named '{method.Name}' at {existing.Pos}");
+                CheckInherentMethodOnly(cls, method);
+                continue;
+            }
+            DeclareInherentMethod(cls, method);
+        }
+    }
+
+    /// <summary>
+    /// One <c>static func</c>: registered as a function of the program named <c>Class.name</c>, so it
+    /// is called, type-checked, emitted and printed like any other function - it simply has no
+    /// receiver to pass.
+    /// </summary>
+    private void RegisterStaticFunction(ClassInfo cls, FuncDecl method) {
+        string key = Qualified($"{cls.Name}.{method.Name}", method.File);
+        if (_result.Functions.TryGetValue(key, out var clash)) {
+            Error(method.Pos, $"class '{cls.Name}' already has a static function '{method.Name}' at {clash.Pos}");
+            return;
+        }
+        var info = new FuncInfo(key, method.IsPublic, method.File, method.Pos, method) {
+            Owner = cls,
+            IsStatic = true,
+        };
+        info.ParamNames = method.Params.Select(p => p.Name).ToArray();
+        info.ParamTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray();
+        info.ReturnType = method.ReturnType == null ? SgType.Void : ResolveType(method.ReturnType);
+        info.Symbol = DeclareSymbol($"{cls.Name}.{method.Name}", SymbolKind.Function,
+            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
+            info.ReturnType, method.IsPublic, cls.Symbol, method.End);
+        _result.Functions[key] = info;
+    }
+
+    /// <summary>An instance method written in an inherent impl block: the receiver is the implicit <c>this</c>.</summary>
+    private FuncInfo? DeclareInherentMethod(ClassInfo cls, FuncDecl method) {
+        var receiver = new Param(method.Pos, "this", LocalClassRefFor(cls)) { NamePos = SourcePos.None };
+        var decl = new FuncDecl(method.Pos, method.Name, method.IsPublic, method.File, receiver,
+            method.Params, method.ReturnType, method.Body ?? new BlockStmt(method.Pos, new List<Stmt>())) {
+            NamePos = method.NamePos,
+        };
+        var info = new FuncInfo(method.Name, method.IsPublic, decl.File, decl.Pos, decl) {
+            Owner = cls,
+            ReceiverType = SgType.Class(cls.Name),
+        };
+        info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
+        info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
+        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        info.Symbol = DeclareSymbol(method.Name, SymbolKind.Method,
+            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos,
+            info.ReturnType, method.IsPublic, cls.Symbol, decl.End);
+        cls.Methods[method.Name] = info;
+        cls.MethodOrder.Add(info);
+        _result.Methods.Add(info);
+        return info;
+    }
+
+    /// <summary>Checks the body of an inherent method that cannot take the name (the class already has one).</summary>
+    private void CheckInherentMethodOnly(ClassInfo cls, FuncDecl method) {
+        var receiver = new Param(method.Pos, "this", LocalClassRefFor(cls)) { NamePos = SourcePos.None };
+        var decl = new FuncDecl(method.Pos, method.Name, method.IsPublic, method.File, receiver,
+            method.Params, method.ReturnType, method.Body ?? new BlockStmt(method.Pos, new List<Stmt>())) {
+            NamePos = method.NamePos,
+        };
+        var info = new FuncInfo(method.Name, method.IsPublic, decl.File, decl.Pos, decl) {
+            Owner = cls,
+            ReceiverType = SgType.Class(cls.Name),
+        };
+        info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
+        info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
+        info.ReturnType = decl.ReturnType == null ? SgType.Void : ResolveType(decl.ReturnType);
+        _shadowFunctions.Add(info);
+    }
 
     /// <summary>An import nobody referenced is worth a warning, never an error (user request).</summary>
     private void ReportUnusedImports() {
@@ -1874,7 +2056,7 @@ public sealed class Checker {
             return SgType.Error;
         }
         if (_result.Classes.ContainsKey(localName)) {
-            Error(id.Pos, $"class '{id.Name}' is not a value; construct one with '{id.Name}{{...}}'");
+            Error(id.Pos, $"class '{id.Name}' is not a value; construct one with '{id.Name}.new(...)' or a literal '{id.Name}{{...}}'");
             return SgType.Error;
         }
         if (IsTypeName(id.Name)) {
@@ -1882,7 +2064,10 @@ public sealed class Checker {
             return SgType.Error;
         }
         if (id.Name == "this") {
-            Error(id.Pos, "'this' is only available inside a method or a property accessor");
+            if (_currentFunction is { IsStatic: true })
+                Error(id.Pos, $"'this' is not available in the static function '{_currentFunction.DisplayName}': a static function has no receiver");
+            else
+                Error(id.Pos, "'this' is only available inside a method or a property accessor");
             return SgType.Error;
         }
         if (id.Name == "value") {
@@ -2132,7 +2317,8 @@ public sealed class Checker {
             bool builtin = LanguageSurface.IsBuiltinFunction(id.Name) || id.Name is "print" or "println" || IsTypeName(id.Name);
             // a generic call ('First[int64](xs, 0)') names a template, not a value
             bool generic = c.TypeArgs.Count > 0;
-            bool namedFunction = _result.Functions.ContainsKey(key) && _scope.Lookup(id.Name) == null;
+            bool namedFunction = (_result.Functions.ContainsKey(key) && _scope.Lookup(id.Name) == null) ||
+                                 SiblingStatic(id.Name) != null;
             if (!builtin && !generic && !namedFunction) {
                 if (CheckCallexprValue(c) is { } fromValue) return fromValue;
             }
@@ -2363,6 +2549,15 @@ public sealed class Checker {
             }
         }
 
+        // a static function of the class this static function belongs to: inside 'Point.origin()'
+        // the sibling 'new(0, 0)' needs no class name
+        if (SiblingStatic(name) is { } sibling) {
+            UseSymbol(name, id.Pos, sibling.Symbol);
+            _result.PackageRefs[c] = sibling.Name;
+            CheckArguments(c, sibling.DisplayName, sibling.ParamTypes);
+            return sibling.ReturnType;
+        }
+
         // generic function call with explicit type arguments
         string localName = LocalRef(name);
         if (_genericFunctions.TryGetValue(localName, out var generic)) {
@@ -2417,7 +2612,7 @@ public sealed class Checker {
             return SgType.Error;
         }
         if (_result.Classes.ContainsKey(localName)) {
-            Error(id.Pos, $"class '{name}' cannot be called; use '{name}{{...}}' to construct one");
+            Error(id.Pos, $"class '{name}' cannot be called; construct one with '{name}.new(...)' or a literal '{name}{{...}}'");
             return SgType.Error;
         }
         Error(id.Pos, $"undefined: {name}");
@@ -2441,6 +2636,10 @@ public sealed class Checker {
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
             var import = ImportBinding(qualifier.Name);
             if (import != null) return CheckPackageCall(c, sel, qualifier, import);
+        }
+        // 'Point.new(1, 2)': a static function, called through the class name
+        if (ResolveClassTarget(sel.Target) is { } staticOwner) {
+            return CheckStaticCall(c, sel, staticOwner.Class, staticOwner.Import, staticOwner.Package);
         }
 
         var targetType = CheckExpr(sel.Target);
@@ -2730,6 +2929,10 @@ public sealed class Checker {
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
             var import = ImportBinding(qualifier.Name);
             if (import != null) return CheckPackageMember(sel, qualifier, import);
+        }
+        // 'Point.new' used as a value: a static function is a function value
+        if (ResolveClassTarget(sel.Target) is { } staticOwner) {
+            return CheckStaticValue(sel, staticOwner.Class, staticOwner.Import, staticOwner.Package);
         }
 
         var targetType = CheckExpr(sel.Target);

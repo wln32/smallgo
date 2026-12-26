@@ -45,6 +45,7 @@ public static class AstCloner {
                     NamePos = fn.NamePos,
                     TypeParams = fn.TypeParams.Select(TypeParam).ToList(),
                     Where = fn.Where,
+                    IsStatic = fn.IsStatic,
                 };
                 return copy;
             }
@@ -68,7 +69,9 @@ public static class AstCloner {
                 return copy;
             }
             case ImplDecl impl: {
-                var copy = new ImplDecl(impl.Pos, Type(impl.Trait), Type(impl.Receiver), impl.File);
+                // an inherent impl ('impl Point { … }') has no trait to clone
+                var copy = new ImplDecl(impl.Pos, impl.Trait == null ? null : Type(impl.Trait),
+                    Type(impl.Receiver), impl.File);
                 foreach (var method in impl.Methods) {
                     copy.Methods.Add((FuncDecl)Decl(method));
                 }

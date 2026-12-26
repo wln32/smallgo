@@ -1,0 +1,1 @@
+'this' is not available in the static function 'Point.bad': a static function has no receiver

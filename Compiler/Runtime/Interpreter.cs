@@ -681,6 +681,10 @@ public sealed class Interpreter {
     private SgValue EvalSelector(SelectorExpr sel, Env env) {
         // 'shapes.Limit': the package name is not a value, the checker recorded what it resolved to
         if (_info.PackageRefs.TryGetValue(sel, out var packageGlobal)) {
+            // 'Point.new' / 'shapes.Distance' as a value is a function, everything else is a global
+            if (_info.Functions.TryGetValue(packageGlobal, out var resolvedFunction)) {
+                return SgValue.Function(resolvedFunction);
+            }
             return _root.Get(packageGlobal, sel.Pos);
         }
 
@@ -961,6 +965,13 @@ public sealed class Interpreter {
             var direct = LookupFunction(id.Name);
             if (direct != null) {
                 return CallFunction(direct, EvalArgs(call.Args, env), call.Pos);
+            }
+
+            // a static function of the class the caller belongs to, called by its bare name
+            // ('new(0, 0)' inside 'Point.new'); the checker recorded which function it is
+            if (_info.PackageRefs.TryGetValue(call, out var staticFunction) &&
+                _info.Functions.TryGetValue(staticFunction, out var sibling)) {
+                return CallFunction(sibling, EvalArgs(call.Args, env), call.Pos);
             }
 
             // generic function call: the checker registered the monomorphized instance under

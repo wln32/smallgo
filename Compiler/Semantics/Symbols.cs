@@ -232,6 +232,16 @@ public sealed class FuncInfo {
 
     public bool IsMethod => Owner != null;
 
+    /// <summary>
+    /// True for <c>static func</c> in an <c>impl Class</c> block: the function belongs to the class
+    /// but has no receiver, so it is called as <c>Class.name(...)</c> and behaves like a free
+    /// function everywhere else (<see cref="IsMethod"/> is still true: it has an owner).
+    /// </summary>
+    public bool IsStatic { get; set; }
+
+    /// <summary>True for a method that has a receiver (<c>this</c>).</summary>
+    public bool IsInstanceMethod => IsMethod && !IsStatic;
+
     /// <summary>True when this is a monomorphized copy of a generic declaration.</summary>
     public bool IsInstance { get; set; }
 
@@ -245,7 +255,8 @@ public sealed class FuncInfo {
     /// <summary>How to name a synthetic accessor in a diagnostic, e.g. <c>property 'x' getter</c>.</summary>
     public string? SyntheticLabel { get; set; }
 
-    public string DisplayName => Owner == null ? Name : $"{Owner.Name}.{Name}";
+    /// <summary>Why the null-check in <see cref="DisplayName"/>: a static function's name is already 'Class.name'.</summary>
+    public string DisplayName => Owner == null || IsStatic ? Name : $"{Owner.Name}.{Name}";
 }
 
 public sealed class VarInfo {

@@ -615,15 +615,29 @@ public sealed class Parser {
         return Finish(decl);
     }
 
-    /// <summary><c>impl Shape for Circle { func area() float64 { … } }</c></summary>
+    /// <summary>
+    /// <c>impl Shape for Circle { func area() float64 { … } }</c>, and the inherent form
+    /// <c>impl Circle { static func new() Circle { … } }</c> that adds constructors and factories to a
+    /// class without promising a trait. A member may say <c>public</c> (visible to other packages)
+    /// and <c>static</c> (no receiver: called as <c>Circle.new(...)</c>).
+    /// </summary>
     private ImplDecl ParseImpl(SourcePos start) {
         Expect(TokenKind.Impl, "'impl'");
-        var trait = ParseTypeRef("for the trait being implemented");
-        if (trait.Args.Count > 0) Fail(trait.Pos, "a trait cannot take type arguments");
-        Expect(TokenKind.For, "'for'");
-        var receiver = ParseTypeRef("for the class that implements the trait");
-        if (receiver.Args.Count > 0) {
-            Fail(receiver.Pos, "impls are for classes only (not for a generic instance like Box[int64])");
+        var head = ParseTypeRef("for the trait or class being implemented");
+        if (head.Args.Count > 0) {
+            Fail(head.Pos, "an impl block is for a plain class or trait, not a generic instance like Box[int64]");
+        }
+        TypeRef? trait = null;
+        TypeRef receiver;
+        if (Check(TokenKind.For)) {
+            Advance();
+            trait = head;
+            receiver = ParseTypeRef("for the class that implements the trait");
+            if (receiver.Args.Count > 0) {
+                Fail(receiver.Pos, "impls are for classes only (not for a generic instance like Box[int64])");
+            }
+        } else {
+            receiver = head;                       // 'impl Circle { … }': no trait, just the class
         }
         var decl = new ImplDecl(start, trait, receiver, _file);
         Expect(TokenKind.LBrace, "'{'");
@@ -633,17 +647,42 @@ public sealed class Parser {
             if (Check(TokenKind.EOF)) {
                 Fail(Current.Pos, $"expected '}}' to close the impl block of '{receiver}', found end of file");
             }
+            bool memberPublic = false;
+            bool memberStatic = false;
+            while (true) {
+                if (Check(TokenKind.Public)) {
+                    Advance();
+                    memberPublic = true;
+                    continue;
+                }
+                if (Check(TokenKind.Private)) {
+                    Advance();
+                    continue;
+                }
+                if (Check(TokenKind.Static)) {
+                    Advance();
+                    memberStatic = true;
+                    continue;
+                }
+                break;
+            }
             if (!Check(TokenKind.Func)) {
                 Fail(Current.Pos, $"expected 'func' in the impl block of '{receiver}', found {Describe(Current)}");
             }
             var methodStart = Current.Pos;
-            var method = ParseFunc(methodStart, isPublic: false);
+            var method = ParseFunc(methodStart, memberPublic);
             if (method.Receiver != null) {
                 Fail(method.Receiver.Pos,
                     "an impl method takes its receiver from the impl block: write 'func area() float64 { … }' and use 'this'");
             }
             if (method.TypeParams.Count > 0) {
                 Fail(method.Pos, "an impl method cannot declare type parameters");
+            }
+            if (memberStatic) {
+                if (trait != null) {
+                    Fail(methodStart, "a trait impl method has a receiver: 'static' belongs to an 'impl Class' block");
+                }
+                method.IsStatic = true;
             }
             decl.Methods.Add(method);
             Accept(TokenKind.Semi);

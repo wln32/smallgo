@@ -1,0 +1,12 @@
+// A static function has no receiver, so 'this' is not a name in its body
+class Point { public x int64 }
+
+impl Point {
+    public static func bad() int64 {
+        return this.x
+    }
+}
+
+public func main() {
+    println(Point.bad())
+}

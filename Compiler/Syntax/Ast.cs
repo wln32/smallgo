@@ -217,6 +217,13 @@ public sealed class FuncDecl : Decl {
     /// <summary>Optional <c>where (...)</c> condition: one lisp form, ANDed with the inline bounds.</summary>
     public ComptimeExpr? Where { get; set; }
 
+    /// <summary>
+    /// <c>static func new(...) Point</c> in an <c>impl Point</c> block: an associated function. It has
+    /// no receiver and is called through the class name (<c>Point.new(...)</c>) - a constructor is
+    /// simply a static function that happens to be called <c>new</c>.
+    /// </summary>
+    public bool IsStatic { get; set; }
+
     public FuncDecl(SourcePos pos, string name, bool isPublic, string file, Param? receiver,
         List<Param> parameters, TypeRef? returnType, BlockStmt body) : base(pos) {
         Name = name;
@@ -302,18 +309,23 @@ public sealed class TraitMethodDecl : Node {
 /// <summary>
 /// <c>impl Shape for Circle { func area() float64 { … } }</c>: the methods a class provides for a
 /// trait. Only classes can implement traits, and a class implements a trait once.
+///
+/// <c>impl Circle { … }</c> (<see cref="Trait"/> is null) is the inherent form: it adds methods and
+/// static functions (constructors, factories) to the class without promising a trait.
 /// </summary>
 public sealed class ImplDecl : Decl {
-    public TypeRef Trait { get; }
+    public TypeRef? Trait { get; }
     public TypeRef Receiver { get; }
     public string File { get; }
     public List<FuncDecl> Methods { get; } = new();
 
-    public ImplDecl(SourcePos pos, TypeRef trait, TypeRef receiver, string file) : base(pos) {
+    public ImplDecl(SourcePos pos, TypeRef? trait, TypeRef receiver, string file) : base(pos) {
         Trait = trait;
         Receiver = receiver;
         File = file;
     }
+
+    public bool IsInherent => Trait == null;
 }
 
 // ------------------------------------------------------------- statements

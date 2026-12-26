@@ -75,7 +75,16 @@ public sealed class ComptimeHost : IComptimeHost {
                             traits = new List<string>();
                             _traitsOfClass[class2] = traits;
                         }
-                        if (!traits.Contains(impl.Trait.Name)) traits.Add(impl.Trait.Name);
+                        // an inherent impl ('impl Point { … }') promises no trait, but its methods
+                        // and static functions are members of the class all the same
+                        if (impl.Trait != null && !traits.Contains(impl.Trait.Name)) traits.Add(impl.Trait.Name);
+                        foreach (var member in impl.Methods) {
+                            if (!_methods.TryGetValue(class2, out var list)) {
+                                list = new List<FuncDecl>();
+                                _methods[class2] = list;
+                            }
+                            list.Add(member);
+                        }
                         break;
                     }
                 }

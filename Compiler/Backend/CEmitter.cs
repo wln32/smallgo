@@ -192,7 +192,15 @@ public sealed class CEmitter {
                 CollectInExpr(c.Callee);
                 foreach (var a in c.Args) CollectInExpr(a);
                 return;
-            case SelectorExpr sel: CollectInExpr(sel.Target); return;
+            case SelectorExpr sel:
+                // 'Point.new' or 'shapes.Distance' in a value position: the checker recorded which
+                // function it is, and a function value needs a thunk
+                if (_info.PackageRefs.TryGetValue(sel, out var functionName) &&
+                    _info.Functions.TryGetValue(functionName, out var named)) {
+                    _valueFunctions.Add(named);
+                }
+                CollectInExpr(sel.Target);
+                return;
             case FuncLitExpr lit: CollectInStmt(lit.Body, false); return;
             case IndexExpr ix: CollectInExpr(ix.Target); foreach (var i in ix.Indices) CollectInExpr(i); return;
             case ListLitExpr lit: foreach (var item in lit.Items) CollectInExpr(item); return;
@@ -1447,7 +1455,7 @@ public sealed class CEmitter {
     /// because the class method table (trait dynamic dispatch) calls them through a pointer.
     /// </summary>
     private static string ReturnType(FuncInfo fn) =>
-        fn.Owner == null && fn.ReturnType.Kind == TypeKind.Int ? "int64_t" : "sg_value";
+        fn.IsInstanceMethod || fn.ReturnType.Kind != TypeKind.Int ? "sg_value" : "int64_t";
 
     /// <summary>The parameter list of a free function, int64 parameters as C <c>int64_t</c>.</summary>
     private static string Signature(FuncInfo fn) {
@@ -1497,6 +1505,12 @@ public sealed class CEmitter {
         if (_info.PackageRefs.TryGetValue(sel, out var packageGlobal) &&
             _globalId.TryGetValue(packageGlobal, out var global)) {
             return global;
+        }
+
+        // 'Point.new' / 'shapes.Distance' as a value: the thunk of that function
+        if (_info.PackageRefs.TryGetValue(sel, out var packageFunction) &&
+            _info.Functions.TryGetValue(packageFunction, out var asValue)) {
+            return Temp($"sg_func_value({_funcId[asValue]}_val, {CString(asValue.DisplayName)})");
         }
 
         string file = CString(FileOf(sel.Pos));
