@@ -1559,6 +1559,123 @@ public sealed class Checker {
     }
 
     /// <summary>
+    /// Works out the type arguments of a generic call from the types of its arguments: the
+    /// parameter types are matched against what was passed, and a type parameter that appears in
+    /// one of them takes the type it was matched against.
+    ///
+    ///     func Add[T: numeric?](a T, b T) T        Add(2, 3)          T = int64
+    ///     func Sum[T](xs List[T]) T                Sum(xs)            T = int64, for xs List[int64]
+    ///
+    /// Only structure is matched - a type parameter, List[T], Map[K, V], Nullable[T], Tuple[...],
+    /// func(...) and an instantiated generic class - and the arguments are what fix the answer.
+    /// When a parameter is named in no parameter type, or one parameter is matched against two
+    /// different types, the call has no single answer and the type arguments have to be written
+    /// out; that is what returning null means.
+    /// </summary>
+    private List<KnType>? InferTypeArguments(FuncDecl generic, List<KnType> argTypes) {
+        if (generic.Params.Count != argTypes.Count) return null;   // arity is somebody else's error
+        var typeParams = new HashSet<string>(generic.TypeParams.Select(p => p.Name), StringComparer.Ordinal);
+        if (typeParams.Count == 0) return null;
+        var bindings = new Dictionary<string, KnType>(StringComparer.Ordinal);
+        for (int i = 0; i < generic.Params.Count; i++) {
+            if (!MatchType(generic.Params[i].Type, argTypes[i], typeParams, bindings)) return null;
+        }
+        var result = new List<KnType>();
+        foreach (var param in generic.TypeParams) {
+            if (!bindings.TryGetValue(param.Name, out var bound)) return null;   // nothing pinned it down
+            result.Add(bound);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Matches one written parameter type against the type of the argument passed for it, binding
+    /// the type parameters it mentions. False means the match says two different things about one
+    /// parameter, or the shapes do not line up, so there is no inference to be had.
+    /// </summary>
+    private static bool MatchType(TypeRef pattern, KnType actual, HashSet<string> typeParams,
+                                  Dictionary<string, KnType> bindings) {
+        if (actual.Kind == TypeKind.Error) return true;     // already reported; do not cascade
+        // a literal has no type of its own yet: its default type is what a type parameter gets
+        var given = actual.Kind == TypeKind.UntypedInt ? KnType.Int
+                  : actual.Kind == TypeKind.UntypedFloat ? KnType.Float
+                  : actual;
+
+        if (pattern.Args.Count == 0 && !pattern.IsFunctionType && typeParams.Contains(pattern.Name)) {
+            if (bindings.TryGetValue(pattern.Name, out var existing)) return existing.SameAs(given);
+            bindings[pattern.Name] = given;
+            return true;
+        }
+
+        if (pattern.IsFunctionType) {
+            if (given.Kind != TypeKind.Function) return false;
+            var parameters = given.FunctionParams ?? Array.Empty<KnType>();
+            if (parameters.Count != pattern.Args.Count) return false;
+            for (int i = 0; i < parameters.Count; i++) {
+                if (!MatchType(pattern.Args[i], parameters[i], typeParams, bindings)) return false;
+            }
+            if (pattern.ReturnType != null) {
+                return MatchType(pattern.ReturnType, given.FunctionReturn ?? KnType.Void, typeParams, bindings);
+            }
+            return true;
+        }
+
+        switch (pattern.Name) {
+            case "List":
+                return pattern.Args.Count == 1 && given.Kind == TypeKind.List
+                    && MatchType(pattern.Args[0], given.ElemType!, typeParams, bindings);
+            case "Map":
+                return pattern.Args.Count == 2 && given.Kind == TypeKind.Map
+                    && MatchType(pattern.Args[0], given.KeyType!, typeParams, bindings)
+                    && MatchType(pattern.Args[1], given.ElemType!, typeParams, bindings);
+            case "Nullable":
+                if (pattern.Args.Count != 1) return false;
+                // a T is usable where Nullable[T] is wanted, so 'Nullable[T]' matches a T too
+                return MatchType(pattern.Args[0], given.Kind == TypeKind.Nullable ? given.Underlying! : given,
+                                 typeParams, bindings);
+            case "Tuple": {
+                if (given.Kind != TypeKind.Tuple || given.Elements == null) return false;
+                if (given.Elements.Count != pattern.Args.Count) return false;
+                for (int i = 0; i < pattern.Args.Count; i++) {
+                    if (!MatchType(pattern.Args[i], given.Elements[i], typeParams, bindings)) return false;
+                }
+                return true;
+            }
+        }
+
+        // an instantiated generic class: 'Box[T]' against the type of a 'Box[int64]' value
+        if (pattern.Args.Count > 0) {
+            if (given.Kind != TypeKind.Class || given.ClassName == null) return false;
+            var shape = Comptime.TypeSyntax.Parse(given.ClassName);
+            if (shape.Head != pattern.Name || shape.Args.Count != pattern.Args.Count) return false;
+            for (int i = 0; i < shape.Args.Count; i++) {
+                if (!MatchType(pattern.Args[i], ResolveSpelled(shape.Args[i]), typeParams, bindings)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>A type written in an instance name ('int64', 'List[int64]') back as a KnType.</summary>
+    private static KnType ResolveSpelled(Comptime.TypeSyntax shape) {
+        switch (shape.Head) {
+            case "int64": return KnType.Int;
+            case "int32": return KnType.Int32;
+            case "float64": return KnType.Float;
+            case "bool": return KnType.Bool;
+            case "string": return KnType.String;
+            case "List": return shape.Args.Count == 1 ? KnType.ListOf(ResolveSpelled(shape.Args[0])) : KnType.Error;
+            case "Map":
+                return shape.Args.Count == 2
+                    ? KnType.MapOf(ResolveSpelled(shape.Args[0]), ResolveSpelled(shape.Args[1]))
+                    : KnType.Error;
+            case "Nullable":
+                return shape.Args.Count == 1 ? KnType.NullableOf(ResolveSpelled(shape.Args[0])) : KnType.Error;
+            case "Tuple":
+                return KnType.TupleOf(shape.Args.Select(ResolveSpelled).ToList());
+        }
+        return shape.Args.Count == 0 ? KnType.Class(shape.Head) : KnType.Error;
+    }
+    /// <summary>
     /// Evaluates the constraints of a generic declaration for one instantiation:
     /// the inline bounds <c>T: numeric?</c> (each a lisp procedure called with the concrete type
     /// argument) and the single <c>where (...)</c> form, which sees every type parameter bound to
@@ -3278,8 +3395,9 @@ public sealed class Checker {
         if (c.Callee is IdentExpr id) {
             string key = LocalRef(id.Name);
             bool builtin = LanguageSurface.IsBuiltinFunction(id.Name) || id.Name is "print" or "println" || IsTypeName(id.Name);
-            // a generic call ('First[int64](xs, 0)') names a template, not a value
-            bool generic = c.TypeArgs.Count > 0;
+            // a generic call ('First[int64](xs, 0)', or 'First(xs, 0)' with the arguments to
+            // infer them from) names a template, not a value
+            bool generic = c.TypeArgs.Count > 0 || _genericFunctions.ContainsKey(key);
             bool namedFunction = (_result.Functions.ContainsKey(key) && _scope.Lookup(id.Name) == null) ||
                                  SiblingStatic(id.Name) != null;
             if (!builtin && !generic && !namedFunction) {
@@ -3716,11 +3834,34 @@ public sealed class Checker {
         string localName = LocalRef(name);
         if (_genericFunctions.TryGetValue(localName, out var generic)) {
             UseSymbol(name, id.Pos, _genericFunctionSymbols.TryGetValue(localName, out var genericSymbol) ? genericSymbol : null);
+            // No type arguments written: the types of the arguments are asked for the answer, and
+            // only when they do not give one does the call have to spell them out.
             if (c.TypeArgs.Count == 0) {
-                string example = name + "[" + string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
-                Error(c.Pos, $"'{name}' is generic: the type arguments must be written explicitly, e.g. {example}(...)");
-                foreach (var a in c.Args) CheckExpr(a);
-                return KnType.Error;
+                // the arity is a different complaint, and it has to come first: a call that passes
+                // the wrong number of arguments has nothing to infer from
+                if (c.Args.Count != generic.Params.Count) {
+                    Error(c.Pos, $"'{name}' expects {generic.Params.Count} argument(s), got {c.Args.Count}");
+                    foreach (var a in c.Args) CheckExpr(a);
+                    return KnType.Error;
+                }
+                var given = new List<KnType>();
+                foreach (var a in c.Args) given.Add(CheckExpr(a));
+                var inferred = InferTypeArguments(generic, given);
+                if (inferred == null) {
+                    string example = name + "[" + string.Join(", ", generic.TypeParams.Select(_ => "int64")) + "]";
+                    Error(c.Pos, $"'{name}' is generic and its type arguments cannot be inferred from the arguments: " +
+                                 $"write them out, e.g. {example}(...)");
+                    return KnType.Error;
+                }
+                if (!Visible(generic.IsPublic, generic.File)) {
+                    Error(id.Pos, $"function '{name}' is private to package '{PackageOf(generic.File)}' (declared in {generic.File})");
+                }
+                var inferredRefs = inferred.Select(t => ToTypeRef(t, c.Pos)).ToList();
+                var inferredInstance = InstantiateFunction(generic, inferred, inferredRefs, c.Pos);
+                if (inferredInstance == null) return KnType.Error;
+                PinArguments(c, InstanceName(LocalRef(name), inferred), inferredInstance.ParamTypes);
+                _result.For(c).PackageRef = inferredInstance.Name;
+                return inferredInstance.ReturnType;
             }
             if (c.TypeArgs.Count != generic.TypeParams.Count) {
                 Error(c.Pos, $"'{name}' needs {generic.TypeParams.Count} type argument(s), got {c.TypeArgs.Count}");
@@ -3769,6 +3910,20 @@ public sealed class Checker {
         }
         Error(id.Pos, $"undefined: {name}");
         return KnType.Error;
+    }
+
+    /// <summary>
+    /// Pins arguments that were already checked - which is what an inferred call needs, because
+    /// their types were read before the instantiation existed.
+    /// </summary>
+    private void PinArguments(CallExpr c, string name, KnType[] paramTypes) {
+        if (c.Args.Count != paramTypes.Length) {
+            Error(c.Pos, $"'{name}' expects {paramTypes.Length} argument(s), got {c.Args.Count}");
+            return;
+        }
+        for (int i = 0; i < c.Args.Count; i++) {
+            Pin(c.Args[i], paramTypes[i], c.Args[i].Pos, $"argument {i + 1} of '{name}'");
+        }
     }
 
     private void CheckArguments(CallExpr c, string name, KnType[] paramTypes) {

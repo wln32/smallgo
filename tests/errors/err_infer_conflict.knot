@@ -1,0 +1,9 @@
+// one parameter matched against two different types: int64 and string
+
+public func Pair[T](a T, b T) T {
+    return a
+}
+
+public func main() {
+    println(Pair(1, "x"))
+}

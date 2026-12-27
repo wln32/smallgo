@@ -1,0 +1,10 @@
+// T is named in no parameter type, so nothing in the call says what it is
+
+public func Make[T]() T {
+    var v T
+    return v
+}
+
+public func main() {
+    println(Make())
+}

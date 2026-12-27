@@ -1182,7 +1182,7 @@ trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显�
 自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
 `recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
 继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）、
-类型参数的自动推断（泛型调用必须显式写类型实参）、类型集合约束（`[T int64 | float64]`）。
+类型集合约束（`[T int64 | float64]`）、约束反过来**定**类型参数（`where` 返回绑定）。
 
 ### 泛型（单态化）
 
@@ -1205,7 +1205,7 @@ impl Iterator[int64] for Countdown { ... }          // impl 的方括号是 trai
 
 a := Box[int64]{value: 1}             // 构造时必须写类型实参
 b := Box[string]{value: "hi"}
-First[int64](List[int64]{1, 2}, 0)    // 调用泛型函数必须显式写 [int64]
+First[int64](List[int64]{1, 2}, 0)    // 写了就是它；不写则由实参推出来（见下）
 ```
 
 - **方法可以有自己的类型参数**：`func (b Box[T]) Map[U](f func(T) U) U`，调用写
@@ -1225,6 +1225,11 @@ First[int64](List[int64]{1, 2}, 0)    // 调用泛型函数必须显式写 [int6
   stack.knot:8:20: error: invalid operation: Point + Point
     in instantiation Box[Point].Sum
   ```
+- **类型实参可以省略**：不写 `[]` 时，参数类型被拿去和实参类型做结构匹配，类型参数就取匹配到
+  的那个类型 —— `Add(2, 3)` 里 `T = int64`（字面量取默认类型），`Sum(xs)` 对 `xs List[int64]`
+  得 `T = int64`，`func(T) T`、`Map[K, V]`、`Tuple[A, B]`、`Box[T]` 都按结构往里走。
+  同一个参数被匹配到两个不同类型（`Pair(1, "x")`）或压根没出现在参数类型里（`Make()`）时推不出来，
+  这时才要求写出来，报错会说清是哪一种。写出来的 `[]` 始终优先，推断只在没写的时候发生。
 - **实例上限 200**，超过就报错（防止组合爆炸）。
 - 递归泛型可用：`class Node[T] { public next Node[T] }`（实例化前先登记实例名，所以不会死循环）。
 - 泛型声明**没人实例化就不会被检查**（C++ 模板的既有行为）：模板里的错误只有在用它的时候才报。
