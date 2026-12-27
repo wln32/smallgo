@@ -1,0 +1,68 @@
+// A method may declare type parameters of its own: 'func (b Box[T]) Map[U](f func(T) U) U'.
+// The class's parameters are the first ones a call fills in (from the receiver) and the method's
+// follow (written out), so 'b.Map[string](f)' is one function per (Box[int64], string).
+// Nothing about it reaches the backends: it is a generic function taking the receiver first.
+
+comptime (define (numeric? t) (or (= t "int64") (= t "float64")))
+
+class Box[T] {
+    public v T
+}
+
+// the class's own parameter and the method's are both in scope in the body
+func (b Box[T]) Map[U](f func(T) U) U {
+    return f(b.v)
+}
+
+// 'this' names the receiver too, and the result may be built from both type parameters
+func (b Box[T]) Pair[U](u U) Tuple[T, U] {
+    return Tuple[T, U]{this.v, u}
+}
+
+func (b Box[T]) Get() T {
+    return b.v
+}
+
+// a plain class can have one as well, and so can an 'impl' block
+class Plain {
+    public n int64
+}
+
+func (p Plain) Tag[U](u U) string {
+    return str(p.n) + ":" + str(u)
+}
+
+impl Plain {
+    public func Twice[U](u U) string {
+        return str(this.n * 2) + ":" + str(u)
+    }
+    public func Bare() int64 {
+        return this.n
+    }
+}
+
+// a constraint of the method's own, checked where the method is instantiated
+func (b Box[T]) Add[U: numeric?](u U) string {
+    return str(b.v) + "+" + str(u)
+}
+
+func main() {
+    b := Box[int64]{v: 21}
+    println(b.Map[string](func(n int64) string { return str(n * 2) }))
+    t := b.Pair[string]("x")
+    println(t.Item1)
+    println(t.Item2)
+    println(b.Get())
+    println(b.Add[float64](1.5))
+
+    // a generic method that returns a container of its own type parameter
+    xs := b.Map[List[string]](func(n int64) List[string] {
+        return List[string]{str(n), "!"}
+    })
+    println(xs)
+
+    p := Plain{n: 7}
+    println(p.Tag[int64](9))
+    println(p.Twice[bool](true))
+    println(p.Bare())
+}

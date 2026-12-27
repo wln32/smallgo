@@ -925,6 +925,101 @@ public sealed class Checker {
     }
 
     /// <summary>
+    /// A method with type parameters of its own: <c>func (b Box[T]) Map[U](f func(T) U) U</c>.
+    ///
+    /// <c>ClassInfo.Methods</c> holds one entry per name, and a generic method is not one function
+    /// but a family of them - so it is registered the way a container's method already is: as a
+    /// generic function that takes the receiver as an argument. <c>b.Map[string](f)</c> becomes a
+    /// call of <c>Box.Map[int64, string](b, f)</c>, and nothing in the interpreter or the C backend
+    /// has to know a method was involved - which is why the two backends cannot disagree about it.
+    ///
+    /// The receiver is passed twice, under the name the author wrote ('b') and as 'this': a method
+    /// body may use either, and a call of a plain function has only its parameters to go by.
+    /// </summary>
+    private void RegisterGenericMethod(FuncDecl fn, ClassInfo? fromImpl = null) {
+        // a method written in an 'impl Class' block has no receiver of its own: the block's class is
+        // the receiver, and 'this' is the only name it has
+        string receiverName = fromImpl?.Name ?? LocalRef(fn.Receiver!.Type.Name);
+        ClassDecl? template = fromImpl == null ? _genericClasses.GetValueOrDefault(receiverName) : null;
+        ClassInfo? owner = fromImpl;
+        if (template == null && owner == null && !_result.Classes.TryGetValue(receiverName, out owner)) {
+            Error(fn.Receiver!.Pos, $"unknown receiver type '{fn.Receiver.Type}' (methods must be declared on a class)");
+            return;
+        }
+        // the key a generic method is registered under: the class, or the template an instance
+        string classStored = template != null ? Qualified(template.Name, template.File) : owner!.Name;
+        string classSimple = template != null ? template.Name : owner!.Name;
+        var classParams = template?.TypeParams ?? new List<TypeParamDecl>();
+        var receiverType = fromImpl != null ? LocalClassRefFor(fromImpl) : fn.Receiver!.Type;
+        string receiverParamName = fromImpl != null ? "this" : fn.Receiver!.Name;
+
+        // the receiver names the class's parameters, in order, exactly as a plain method's does
+        if (receiverType.Args.Count != classParams.Count) {
+            Error(receiverType.Pos,
+                $"'{classSimple}' needs {classParams.Count} type argument(s), got {receiverType.Args.Count}");
+            return;
+        }
+        for (int i = 0; i < classParams.Count; i++) {
+            if (receiverType.Args[i].Name != classParams[i].Name) {
+                Error(receiverType.Args[i].Pos,
+                    $"receiver type argument '{receiverType.Args[i]}' must be the class type parameter '{classParams[i].Name}'");
+            }
+        }
+
+        if (_genericMethodTemplates.TryGetValue((classStored, fn.Name), out var taken)) {
+            Error(fn.NamePos, $"class '{classSimple}' already has a method named '{fn.Name}' at {taken.Decl.Pos}");
+            return;
+        }
+        if (owner?.Methods.ContainsKey(fn.Name) == true) {
+            Error(fn.NamePos, $"class '{classSimple}' already has a method named '{fn.Name}' at {owner.Methods[fn.Name].Pos}");
+            return;
+        }
+
+        // the method as a generic function: the receiver is its first argument ('this' too, for a
+        // body that says 'this.v' rather than 'b.v'), the class's parameters are its first type
+        // parameters, and the method's own follow - the order a call fills them in
+        var parameters = new List<Param> { new(receiverType.Pos, receiverParamName, receiverType) };
+        if (receiverParamName != "this") parameters.Add(new(receiverType.Pos, "this", receiverType));
+        parameters.AddRange(fn.Params);
+        var decl = new FuncDecl(fn.Pos, classSimple + "." + fn.Name, fn.IsPublic, fn.File, null, parameters,
+            fn.ReturnType, fn.Body) {
+            NamePos = fn.NamePos,
+            Where = fn.Where,
+        };
+        decl.TypeParams.AddRange(classParams);
+        foreach (var own in fn.TypeParams) {
+            if (decl.TypeParams.Any(t => t.Name == own.Name)) {
+                Error(own.Pos, $"'{own.Name}' is already a type parameter of '{classSimple}'");
+                continue;
+            }
+            decl.TypeParams.Add(own);
+        }
+
+        string key = Qualified(decl.Name, decl.File);
+        if (_genericFunctions.TryGetValue(key, out var clash)) {
+            Error(fn.NamePos, $"'{decl.Name}' is already declared at {clash.Pos}");
+            return;
+        }
+        _genericFunctions[key] = decl;
+        _genericMethodTemplates[(classStored, fn.Name)] = (decl, parameters.Count - fn.Params.Count);
+        _genericMethodNames.Add(fn.Name);
+
+        // what the editor shows: the method under its class, with the signature it was written with
+        Symbol? ownerSymbol = template != null
+            ? _genericClassSymbols.GetValueOrDefault(receiverName)
+            : owner?.Symbol;
+        var symbol = DeclareSymbol(fn.Name, SymbolKind.Method,
+            fn.NamePos.Line > 0 ? fn.NamePos : fn.Pos, fn.Pos, KnType.Error, fn.IsPublic, ownerSymbol, fn.End);
+        symbol.Signature = SignatureOf("func", decl.TypeParams.Select(p => p.Name), fn.Params, fn.ReturnType);
+        _genericFunctionSymbols[key] = symbol;
+        if (!_result.GenericMethods.TryGetValue(classStored, out var classMethods)) {
+            _result.GenericMethods[classStored] = classMethods = new List<Symbol>();
+        }
+        classMethods.Add(symbol);
+        DeclareTypeParameters(decl, decl.TypeParams, symbol);
+    }
+
+    /// <summary>
     /// The trait an impl names, qualified ('traits.Show') or not. Null after reporting when the
     /// name is not a trait. The trait of an impl is resolved the same way a type is, so
     /// <c>impl traits.Iterator[int64] for C</c> works from any package, not only from the one that
@@ -1013,6 +1108,12 @@ public sealed class Checker {
         foreach (var method in impl.Methods) {
             if (method.IsStatic) {
                 RegisterStaticFunction(cls, method);
+                continue;
+            }
+            if (method.TypeParams.Count > 0) {
+                // 'impl Box { func Map[U](…)' is the same family of functions as a generic method
+                // written with a receiver: the block supplies the receiver
+                RegisterGenericMethod(method, cls);
                 continue;
             }
             if (cls.Methods.TryGetValue(method.Name, out var existing)) {
@@ -1524,6 +1625,7 @@ public sealed class Checker {
 
         var substitution = BuildSubstitution(generic.TypeParams, argTypes, usePos);
         var info = new ClassInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
+        info.TypeArguments.AddRange(argTypes);
         _result.Classes[instanceName] = info;
         _result.ClassOrder.Add(info);
 
@@ -1727,6 +1829,20 @@ public sealed class Checker {
     /// generic function the impl block's method became.
     /// </summary>
     private readonly Dictionary<(string Container, string Method), string> _containerMethods = new();
+
+    /// <summary>
+    /// Methods with type parameters of their own: (the class's stored name, method name) → the
+    /// generic function the method became. A class's instance answers a call through this table
+    /// before it looks in <see cref="ClassInfo.Methods"/>, which holds one function per name.
+    /// </summary>
+    private readonly Dictionary<(string Class, string Method), (FuncDecl Decl, int ReceiverArgs)> _genericMethodTemplates = new();
+
+    /// <summary>
+    /// Every name a generic method has in this program. The parser reads 'b.Map[string](f)' the
+    /// same way it reads 'fns[i](x)', so the brackets are decided by name where the receiver's
+    /// type is not at hand - the same question the container methods answer for themselves.
+    /// </summary>
+    private readonly HashSet<string> _genericMethodNames = new(StringComparer.Ordinal);
 
     /// <summary>Registers a declared name and returns its symbol.</summary>
     private Symbol DeclareSymbol(string name, SymbolKind kind, SourcePos declaration, SourcePos scope,
@@ -2053,8 +2169,10 @@ public sealed class Checker {
                 var info = new FuncInfo(fn.Receiver == null ? Qualified(fn.Name, fn.File) : fn.Name, fn.IsPublic, fn.File, fn.Pos, fn);
 
                 if (fn.IsGeneric) {
+                    // 'func (b Box[T]) Map[U](f func(T) U) U': a method that is generic in its own
+                    // right. It becomes a generic function like a container's method does.
                     if (fn.Receiver != null) {
-                        Error(fn.Pos, "a method cannot declare its own type parameters; put them on the class");
+                        RegisterGenericMethod(fn);
                         continue;
                     }
                     string genericName = Qualified(fn.Name, fn.File);
@@ -3242,6 +3360,10 @@ public sealed class Checker {
                 // is not known yet - and a name that only a container method has cannot be a real
                 // index into anything else.
                 break;
+            case SelectorExpr sel when LooksLikeGenericMethodCall(sel):
+                // 'b.Map[string](f)': the same question, for a method that declares type
+                // parameters of its own
+                break;
             default:
                 return true;                               // 'a.b[i](x)': a method value, never generic
         }
@@ -3265,6 +3387,21 @@ public sealed class Checker {
         c.TypeArgs = typeArgs;
         c.Callee = index.Target;
         return true;
+    }
+
+    /// <summary>
+    /// True when the brackets of <c>b.Map[string](f)</c> are type arguments of a method that
+    /// declares its own. The receiver's static type answers it whenever the receiver is a name
+    /// bound to one (a variable, a parameter, <c>this</c>); anything else falls back to the set of
+    /// names the program uses for generic methods, which is the same bet the container methods make.
+    /// </summary>
+    private bool LooksLikeGenericMethodCall(SelectorExpr sel) {
+        if (_genericMethodNames.Count == 0) return false;
+        if (sel.Target is IdentExpr name && _scope.Lookup(name.Name) is { } local) {
+            if (!_result.Classes.TryGetValue(local.Type.ClassName ?? "", out var cls)) return false;
+            return _genericMethodTemplates.ContainsKey((_result.OwnerKeyOf(cls), sel.Name));
+        }
+        return _genericMethodNames.Contains(sel.Name);
     }
 
     /// <summary>What a name looks like in a diagnostic (<c>a.b</c> for a selector).</summary>
@@ -3621,6 +3758,72 @@ public sealed class Checker {
         return instance.ReturnType;
     }
 
+    /// <summary>
+    /// A call of a method that has type parameters of its own: <c>b.Map[string](f)</c>. The class
+    /// instance behind the receiver fills the class's type parameters, the brackets fill the rest,
+    /// and what is instantiated is the method as a generic function - so the call itself becomes a
+    /// plain one with the receiver first. Null when the class has no such method, which leaves the
+    /// ordinary method lookup (and its "has no method" error) to answer.
+    /// </summary>
+    private KnType? CheckGenericMethodCall(CallExpr c, SelectorExpr sel, KnType receiver) {
+        string className = receiver.ClassName!;
+        if (!_result.Classes.TryGetValue(className, out var cls)) return null;
+        // a generic class's methods are registered under the template, and its instance carries the
+        // types the class was instantiated with: those are the first type arguments of the call
+        if (!_genericMethodTemplates.TryGetValue((_result.OwnerKeyOf(cls), sel.Name), out var found)) return null;
+        var template = found.Decl;
+        int receiverArgs = found.ReceiverArgs;
+
+        var argTypes = new List<KnType>(cls.TypeArguments);
+        var argRefs = cls.TypeArguments.Select(t => ToTypeRef(t, sel.Pos)).ToList();
+        foreach (var written in c.TypeArgs) {
+            var resolved = ResolveType(written);
+            if (resolved.Kind == TypeKind.Error) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return KnType.Error;
+            }
+            argTypes.Add(resolved);
+            argRefs.Add(written);
+        }
+        int wanted = template.TypeParams.Count;
+        if (argTypes.Count != wanted) {
+            int own = wanted - cls.TypeArguments.Count;
+            string example = $"{sel.Name}[" + string.Join(", ", Enumerable.Repeat("int64", own)) + "]";
+            Error(c.Pos, argTypes.Count > wanted
+                ? $"'{cls.Name}.{sel.Name}' takes {own} type argument(s), got {c.TypeArgs.Count}"
+                : $"'{cls.Name}.{sel.Name}' needs the type parameters the class cannot supply: " +
+                  $"write {example}(...)");
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+
+        if (!Visible(template.IsPublic, template.File)) {
+            Error(sel.Pos, $"method '{sel.Name}' is private to package '{PackageOf(template.File)}' (declared in {template.File})");
+        }
+        var instance = InstantiateFunction(template, argTypes, argRefs, c.Pos);
+        if (instance == null) {
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol);
+
+        // the receiver is passed once for each name the body may use ('b' and 'this'), so only the
+        // arguments the author wrote are checked here
+        int expected = instance.ParamTypes.Length - receiverArgs;
+        if (c.Args.Count != expected) {
+            Error(c.Pos, $"'{sel.Name}' expects {expected} argument(s), got {c.Args.Count}");
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+        for (int i = receiverArgs - 1; i >= 0; i--) c.Args.Insert(0, sel.Target);
+        for (int i = receiverArgs; i < c.Args.Count; i++) {
+            CheckExpr(c.Args[i]);
+            Pin(c.Args[i], instance.ParamTypes[i], c.Args[i].Pos, $"argument {i - receiverArgs + 1} of '{sel.Name}'");
+        }
+        _result.For(c).PackageRef = instance.Name;
+        return instance.ReturnType;
+    }
+
     private KnType CheckMethodCall(CallExpr c, SelectorExpr sel) {
         // 'shapes.Distance(a, b)': calling a function of an imported package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
@@ -3661,6 +3864,12 @@ public sealed class Checker {
         if (targetType.Kind is TypeKind.List or TypeKind.Map &&
             CheckContainerMethodCall(c, sel, targetType) is { } fromContainer) {
             return fromContainer;
+        }
+        // a method with type parameters of its own: 'b.Map[string](f)'. It is one function per
+        // (class instance, method type arguments) pair, and the receiver is that function's first
+        // argument - the same shape a container's method already has.
+        if (targetType.IsClass && CheckGenericMethodCall(c, sel, targetType) is { } fromGenericMethod) {
+            return fromGenericMethod;
         }
         if (!targetType.IsClass) {
             Error(sel.Pos, $"type {targetType.Display} has no method '{sel.Name}'");

@@ -162,6 +162,13 @@ public sealed class ClassInfo {
     /// <summary>The declared template this instance came from, if any.</summary>
     public ClassDecl? Template { get; set; }
 
+    /// <summary>
+    /// The concrete types a template was instantiated with, in the template's parameter order -
+    /// empty for a class that is not an instance. A call of a generic method needs them to fill
+    /// the class's own type parameters before the ones written at the call site.
+    /// </summary>
+    public List<KnType> TypeArguments { get; } = new();
+
     public bool IsPublic { get; }
     public string File { get; }
     public SourcePos Pos { get; }
@@ -464,6 +471,26 @@ public sealed class CheckResult {
     /// the point of an impl block on a container - so the editor asks for them by container name.
     /// </summary>
     public Dictionary<string, List<Symbol>> ContainerMethods { get; } = new();
+
+    /// <summary>
+    /// The methods a class declares with type parameters of their own, by the class's stored name:
+    /// <c>Box</c> → Map, Pair. They are generic functions rather than entries of
+    /// <see cref="ClassInfo.Methods"/>, so the editor asks for them here - the same way it asks for
+    /// a container's methods.
+    /// </summary>
+    public Dictionary<string, List<Symbol>> GenericMethods { get; } = new();
+
+    /// <summary>
+    /// The name a class's methods with type parameters are registered under: the template's name
+    /// for an instance (its methods come from the template) and the class's own name otherwise,
+    /// qualified by the package the way every other stored name of the program is.
+    /// </summary>
+    public string OwnerKeyOf(ClassInfo cls) {
+        string name = cls.Template?.Name ?? cls.Name;
+        string file = cls.Template?.File ?? cls.File;
+        string package = PackageOfFile.TryGetValue(file, out var p) ? p : "";
+        return package.Length == 0 || package == EntryPackage ? name : package + "." + name;
+    }
     public Dictionary<string, FuncInfo> Functions { get; } = new();
     public Dictionary<string, VarInfo> Globals { get; } = new();
     public List<VarInfo> GlobalOrder { get; } = new();

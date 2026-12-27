@@ -318,6 +318,13 @@ public static class CompletionProvider {
                 if (method.IsSynthetic) continue;      // hidden property accessors
                 items.Add(Item(method.Name, KindMethod, $"{method.Name}({Params(method)}) : {method.ReturnType.Display}"));
             }
+            // a method that declares type parameters of its own ('b.Map[string](f)') has no single
+            // signature, so what is offered is the one it was written with
+            if (result.GenericMethods.TryGetValue(result.OwnerKeyOf(cls), out var generic)) {
+                foreach (var method in generic) {
+                    items.Add(Item(method.Name, KindMethod, method.DisplayType));
+                }
+            }
             return;
         }
 

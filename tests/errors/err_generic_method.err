@@ -1,0 +1,5 @@
+'Box[int64].Map' needs the type parameters the class cannot supply
+'Box[int64].Map' takes 1 type argument(s), got 2
+type argument 'string' for 'U' does not satisfy 'U: numeric?' of 'Box.Add'
+!undefined: Map
+!has no method 'Map'

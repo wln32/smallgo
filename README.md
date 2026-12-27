@@ -1083,6 +1083,7 @@ class Box[T] {                        // 泛型类
 
 func (b Box[T]) Get() T { ... }       // 方法：接收者写 Box[T]，类型参数来自类
 func (b Box[T]) Set(v T) { ... }
+func (b Box[T]) Map[U](f func(T) U) U { ... }   // 方法也能有自己的类型参数（见下）
 
 func First[T](xs List[T], fallback T) T { ... }    // 泛型函数
 
@@ -1097,6 +1098,14 @@ b := Box[string]{value: "hi"}
 First[int64](List[int64]{1, 2}, 0)    // 调用泛型函数必须显式写 [int64]
 ```
 
+- **方法可以有自己的类型参数**：`func (b Box[T]) Map[U](f func(T) U) U`，调用写
+  `b.Map[string](f)` —— 类的参数由接收者填（`T = int64`），方法自己的跟在后面（`U = string`）。
+  它不是"一个方法"而是**一族函数**，所以和容器方法一样被登记成泛型函数
+  `Box.Map[T, U](b Box[T], this Box[T], f func(T) U) U`：调用点把接收者塞成第一个实参，
+  两个后端当普通调用处理，一行没改。接收者传两份（作者写的那个名字和 `this`，方法体里都能用）。
+  `impl Box { func Map[U](…) }` 里的写法等价，接收者由块给出（只有 `this`）。
+  方法自己的 `where` / `T: bound` 在**方法实例化那一刻**求值。
+  **trait 的方法仍然不能泛型**：trait 的调用是虚调用，虚函数不能是模板。
 - **单态化**：每个 `Box[int64]` 是一份独立的代码（复制 AST → 替换类型参数 → 单独类型检查）。
   所以 `Box[int64]` 和 `Box[string]` 各有各的方法、各有一份类型表，解释器不需要动态分派。
 - **不需要 interface / 约束来保证合法性**：因为按实例检查，`a + b` 能不能用由那个具体实例决定。
@@ -1123,7 +1132,11 @@ func Pair[T, U](a T, b U) string where (and (numeric? T) (= U "Item")) { ... }  
 class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种可以同时用
 ```
 
-- **`T: bound`**：`bound` 是一个 **lisp 过程的**名字，编译器用该类型参数的具体类型名调它一次，结果必须是 `#t`。
+- **`T: bound`**：`bound` 先当 **trait 名**解析（本包 `Show`，或跨包 `shapes.Show`）——是 trait 就按
+  impl 表查（`type argument 'X' for 'T' does not implement trait 'Show'`，不跑 lisp）；不是 trait 就当
+  **lisp 过程**的名字，编译器用该类型参数的具体类型名调它一次，结果必须是 `#t`；两者都不是报
+  `unknown constraint 'X': it is neither a trait nor a lisp procedure`。泛型 trait 不能当约束
+  （`'Iterator' is a generic trait: a constraint can only name a trait that takes no type arguments`）。
   所以 `numeric?` / `hashable?` 这类谓词在 Knot 里可以原样写（`?` 是合法标识符字符）。
 - **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
   复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
@@ -1134,7 +1147,7 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
   the type arguments do not satisfy 'where(has-method T "Name")' of 'Named' (evaluated with T = "Plain")
   ```
 - **声明期试跑**：读声明时就把 `T` 绑成占位符 `"<T>"` 跑一遍，忽略布尔结果，只抓 lisp 层错误
-  （过程名写错 → `unknown constraint 'hasName': no lisp procedure with that name`；表达式写错 → unbound symbol）。
+  （过程名写错 → `unknown constraint 'hasName': it is neither a trait nor a lisp procedure`；表达式写错 → unbound symbol）。
 - 约束是**门禁**，不是**能力**：它不给函数体任何额外能力（单态化本来就按实例检查）。
 - 谓词是普通 lisp，建议放在 prelude 里 `define`：
 

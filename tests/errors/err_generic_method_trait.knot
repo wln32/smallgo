@@ -1,0 +1,8 @@
+// a trait's method is a virtual call, and a virtual function cannot be a template
+public trait Holder {
+    func Put[U](u U)
+}
+
+public func main() {
+    println(1)
+}

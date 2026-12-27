@@ -1,0 +1,19 @@
+package main
+
+class Box[T] {
+    public v T
+}
+
+func (b Box[T]) Map[U](f func(T) U) U {
+    return f(b.v)
+}
+
+func (b Box[T]) Get() T {
+    return b.v
+}
+
+func main() {
+    b := Box[int64]{v: 1}
+    println(b.Map[string](func(n int64) string { return str(n) }))
+    println(b.)
+}

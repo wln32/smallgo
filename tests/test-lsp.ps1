@@ -254,6 +254,18 @@ $session += Frame ('{"jsonrpc":"2.0","id":104,"method":"textDocument/hover","par
 # go to definition of a container method: the jump lands in the copy written out for the editor,
 # which the second session below opens
 $session += Frame ('{"jsonrpc":"2.0","id":105,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $methodUri + '"},"position":{"line":6,"character":17}}}')
+# ---- a method that declares type parameters of its own: 'b.Map[string](f)'
+$genDir = Join-Path $fixtureDir 'generic_methods'
+$genFile = Join-Path $genDir 'main.knot'
+$genUri = 'file:///' + ((Resolve-Path $genFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $genFile).Path.Substring(2).Replace('\', '/'))
+$genText = ([System.IO.File]::ReadAllText($genFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+$session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $genUri + '","languageId":"knot","version":1,"text":"' + $genText + '"}}}')
+# line 17 (0-based 16): println(b.Map[string](func(n int64) ...)) - hover on the method name
+$session += Frame ('{"jsonrpc":"2.0","id":110,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $genUri + '"},"position":{"line":16,"character":15}}}')
+# its declaration is the 'func (b Box[T]) Map[U](...)' above
+$session += Frame ('{"jsonrpc":"2.0","id":111,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $genUri + '"},"position":{"line":16,"character":15}}}')
+# right after "b." on the next line: what a Box offers
+$session += Frame ('{"jsonrpc":"2.0","id":112,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $genUri + '"},"position":{"line":17,"character":14}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -834,6 +846,24 @@ if ($looseDiags.Count -ge 1) {
 }
 Check (@($messages3 | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' -and ($_.params.diagnostics | Where-Object { $_.message -like '*already declared*' }) }).Count -eq 0) "loose folder: neighbours in the same folder are not reported as duplicates"
 Check ($stderr3 -like '*compiled 1 file(s)*') "loose folder: the server says it compiled one file"
+# ------------------------------------------- methods with type parameters of their own
+# A generic method is not one function but a family of them, so it lives outside ClassInfo.Methods:
+# hover shows the signature it was written with, completion offers it by name, and the jump lands
+# on the method's own declaration.
+$gmHover = ($messages | Where-Object { $_.id -eq 110 } | Select-Object -First 1).result.contents.value
+Check ($gmHover.Contains('Map : func[T, U](f func(T) U) U')) "generic method: hover shows the signature it was written with"
+Check ($gmHover -like '*method in Box*') "generic method: hover says which class it belongs to"
+Check ($gmHover -notlike '*<error>*') "generic method: the signature has no unresolved type"
+$gmDefinition = ($messages | Where-Object { $_.id -eq 111 } | Select-Object -First 1).result
+Check ($null -ne $gmDefinition.range) "generic method: definition answers a location"
+Check ($gmDefinition.range.start.line -eq 6) "generic method: the jump lands on 'func (b Box[T]) Map[U]'"
+$gmMembers = @(($messages | Where-Object { $_.id -eq 112 } | Select-Object -First 1).result.items)
+$gmLabels = @($gmMembers | ForEach-Object { $_.label })
+Check ($gmLabels -contains 'Map') "generic method: completion after 'b.' offers it"
+Check ($gmLabels -contains 'Get') "generic method: completion after 'b.' still offers the plain methods"
+Check ($gmLabels -contains 'v') "generic method: completion after 'b.' still offers the properties"
+$gmItem = $gmMembers | Where-Object { $_.label -eq 'Map' } | Select-Object -First 1
+Check ($gmItem.detail -eq 'func[T, U](f func(T) U) U') "generic method: the completion detail is the template signature"
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
     Write-Host "--- server stderr ---"

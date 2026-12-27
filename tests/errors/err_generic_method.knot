@@ -1,0 +1,25 @@
+// A method with type parameters of its own: the type arguments are the class's first (from the
+// receiver) and the method's after them, written out at the call.
+comptime (define (numeric? t) (or (= t "int64") (= t "float64")))
+
+class Box[T] {
+    public v T
+}
+
+func (b Box[T]) Map[U](f func(T) U) U {
+    return f(b.v)
+}
+
+func (b Box[T]) Add[U: numeric?](u U) string {
+    return str(b.v) + "+" + str(u)
+}
+
+public func main() {
+    b := Box[int64]{v: 1}
+    // no brackets: the method cannot guess U
+    println(b.Map(func(n int64) string { return str(n) }))
+    // too many: the class's own T comes from the receiver
+    println(b.Map[int64, string](func(n int64) string { return str(n) }))
+    // the method's constraint is checked where the method is instantiated
+    println(b.Add[string]("no"))
+}

@@ -749,13 +749,11 @@ public sealed class Parser {
                 Fail(method.Receiver.Pos,
                     "an impl method takes its receiver from the impl block: write 'func area() float64 { … }' and use 'this'");
             }
-            // A block on a builtin container declares its own parameters with its receiver
-            // ('impl List[T]'), so a method inside it may add the ones the receiver cannot supply:
-            // 'func Map[U](f func(T) U) List[U]'. Every other impl block takes its parameters from
-            // the class, so its methods declare none.
-            if (method.TypeParams.Count > 0 && receiver.Args.Count == 0) {
-                Fail(method.Pos, "an impl method cannot declare type parameters (only a block on a builtin " +
-                                 "container, impl List[T], declares its own)");
+            // A method may declare type parameters of its own ('func Map[U](f func(T) U) U'), on a
+            // class or in an 'impl Class' block. A trait's methods cannot: the trait's call is a
+            // virtual one, and a virtual function cannot be a template.
+            if (method.TypeParams.Count > 0 && trait != null) {
+                Fail(method.Pos, "a trait method cannot have type parameters");
             }
             if (memberStatic) {
                 if (trait != null) {
@@ -784,10 +782,9 @@ public sealed class Parser {
         }
         var funcNamePos = Current.Pos;
         string name = ExpectIdent(receiver == null ? "a function name" : "a method name");
-        var typeParams = receiver == null ? ParseTypeParamList() : new List<TypeParamDecl>();
-        if (receiver != null && Check(TokenKind.LBracket)) {
-            Fail(Current.Pos, "methods cannot declare their own type parameters; put them on the class");
-        }
+        // 'func (b Box[T]) Map[U](f func(T) U) U': a method may declare type parameters of its own,
+        // which are the class's first and its own after them (see RegisterGenericMethod)
+        var typeParams = ParseTypeParamList();
         var parameters = ParseParamList();
         TypeRef? returnType = null;
         if (!Check(TokenKind.LBrace) && !Check(TokenKind.Semi) && !Check(TokenKind.EOF) && !Check(TokenKind.Where)) {
