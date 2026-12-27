@@ -172,11 +172,26 @@ struct GcRef {
    runs, and closes the run on exit. The indices are static - the generator knows the index of every
    variable it registers - so a loop body rewrites the same slots instead of pushing new ones, and
    the array only grows when the recursion gets deeper than it ever has been. */
+/* Clears the run of slots a frame opens, so that a slot the frame never writes reads as null
+   instead of as whatever the last frame to use it left behind. Off by default - the collector does
+   not need it (a stale slot can only keep an object alive a little longer) - and on with
+   KNOT_GC_DEBUG_MEMSET=1 (or -DKNOT_GC_DEBUG_MEMSET), because a program that depends on the
+   difference has a bug somewhere else. */
+static bool kn_gc_debug_memset =
+#ifdef KNOT_GC_DEBUG_MEMSET
+    true;
+#else
+    false;
+#endif
+
 class GcRoots {
 public:
     std::size_t open(std::size_t n) {
         std::size_t saved = top_;
         if (slots_.size() < saved + n) slots_.resize(saved + n, GcRef{ nullptr, nullptr });
+        if (kn_gc_debug_memset) {
+            for (std::size_t i = saved; i < saved + n; i++) slots_[i] = GcRef{ nullptr, nullptr };
+        }
         top_ = saved + n;
         return saved;
     }
@@ -534,6 +549,7 @@ static T* kn_new(A&&... args) {
 
 static void kn_gc_init() {
     if (const char* stress = std::getenv("KNOT_GC_STRESS")) kn_gc_stress = stress[0] == '1';
+    if (const char* memset_ = std::getenv("KNOT_GC_DEBUG_MEMSET")) kn_gc_debug_memset = memset_[0] == '1';
     if (const char* stats = std::getenv("KNOT_GC_STATS")) {
         if (stats[0] == '1') {
             std::atexit([] {
