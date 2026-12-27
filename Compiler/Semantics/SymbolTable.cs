@@ -75,6 +75,15 @@ public sealed class NameOccurrence {
     public Symbol? Symbol { get; set; }
     public bool IsDeclaration { get; }
 
+    /// <summary>
+    /// The instance this use resolved to, when the name it points at is a template: 'Add[int64]'
+    /// for a generic call (its type arguments written out or inferred), 'Box[int64]' for a class
+    /// literal or a written type, and the class's instance for a member read through one. The
+    /// occurrence still points at the template - definition, references and rename are about the
+    /// declaration the author wrote - but an editor can say what this use actually became.
+    /// </summary>
+    public string? Instance { get; set; }
+
     public NameOccurrence(string name, SourcePos position, bool isDeclaration) {
         Name = name;
         Position = position;

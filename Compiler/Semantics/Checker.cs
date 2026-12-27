@@ -1416,6 +1416,7 @@ public sealed class Checker {
             var argTypes = type.Args.Select(ResolveType).ToList();
             if (argTypes.Any(t => t.Kind == TypeKind.Error)) return KnType.Error;
             string? instanceName = InstantiateClass(generic, argTypes, type.Args, type.Pos);
+            NoteInstance(type.Pos, instanceName);      // 'Box[int64]', not the template it names
             return instanceName == null ? KnType.Error : KnType.Class(instanceName);
         }
 
@@ -2113,10 +2114,32 @@ public sealed class Checker {
     }
 
     /// <summary>Registers a use of a name and links it to the symbol it resolves to.</summary>
-    private void UseSymbol(string name, SourcePos position, Symbol? symbol) {
+    private void UseSymbol(string name, SourcePos position, Symbol? symbol, string? instance = null) {
         if (position.Line <= 0) return; // positions are always known in practice; guard anyway
-        RecordOccurrence(new NameOccurrence(name, position, isDeclaration: false) { Symbol = symbol });
+        RecordOccurrence(new NameOccurrence(name, position, isDeclaration: false) { Symbol = symbol, Instance = instance });
         if (symbol != null) symbol.References.Add(position);
+    }
+
+    /// <summary>
+    /// The instance a class is, when it is one: 'Box[int64]'. A class that is not an instance of
+    /// a template has no other name than its own, so its members carry nothing extra.
+    /// </summary>
+    private static string? InstanceOf(ClassInfo cls) => cls.TypeArguments.Count > 0 ? cls.Name : null;
+
+    /// <summary>
+    /// Says which instance a use just recorded resolved to. The occurrence is written before the
+    /// type arguments are known (the name is used whatever the call turns out to be), so the
+    /// answer is filled in afterwards: 'Add' at this position is 'Add[int64]'.
+    /// </summary>
+    private void NoteInstance(SourcePos position, string? instance) {
+        if (instance == null || position.Line <= 0) return;
+        if (!_result.NamesByFile.TryGetValue(position.File, out var list)) return;
+        for (int i = list.Count - 1; i >= 0; i--) {
+            var occurrence = list[i];
+            if (occurrence.IsDeclaration || occurrence.Position.Offset != position.Offset) continue;
+            occurrence.Instance = instance;
+            return;
+        }
     }
 
     private void RecordOccurrence(NameOccurrence occurrence) {
@@ -3090,7 +3113,7 @@ public sealed class Checker {
                         : $"class '{owner.Name}' has no property '{sel.Name}'");
                     return KnType.Error;
                 }
-                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
+                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol, InstanceOf(owner));
                 CheckPropertyVisible(owner, property, sel.Pos);
                 if (!property.HasSetter) {
                     Error(sel.Pos, $"cannot assign to read-only property '{sel.Name}' of class '{owner.Name}' (it has no 'set')");
@@ -3923,6 +3946,7 @@ public sealed class Checker {
                 var inferredRefs = inferred.Select(t => ToTypeRef(t, c.Pos)).ToList();
                 var inferredInstance = InstantiateFunction(generic, inferred, inferredRefs, c.Pos);
                 if (inferredInstance == null) return KnType.Error;
+                NoteInstance(id.Pos, inferredInstance.Name);
                 PinArguments(c, InstanceName(LocalRef(name), inferred), inferredInstance.ParamTypes);
                 _result.For(c).PackageRef = inferredInstance.Name;
                 return inferredInstance.ReturnType;
@@ -3945,6 +3969,7 @@ public sealed class Checker {
                 foreach (var a in c.Args) CheckExpr(a);
                 return KnType.Error;
             }
+            NoteInstance(id.Pos, instance.Name);
             CheckArguments(c, InstanceName(LocalRef(name), argTypes), instance.ParamTypes);
             _result.For(c).PackageRef = instance.Name;      // the instance this call is, for the interpreter
             return instance.ReturnType;
@@ -4121,7 +4146,8 @@ public sealed class Checker {
             foreach (var a in c.Args) CheckExpr(a);
             return KnType.Error;
         }
-        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol);
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol, instance.Name);
+        instance.ReceiverSlots = receiverArgs;      // what an editor leaves out of the signature
 
         // the receiver is passed once for each name the body may use ('this', and the receiver's own
         // name when the method was written with one), so only what the author wrote is checked here
@@ -4194,7 +4220,7 @@ public sealed class Checker {
             Error(sel.Pos, $"class '{cls.Name}' has no method '{sel.Name}'");
             return KnType.Error;
         }
-        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, method.Symbol ?? cls.Symbol);
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, method.Symbol ?? cls.Symbol, InstanceOf(cls));
         if (!Visible(method.IsPublic, method.File)) {
             Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' is private to package '{PackageOf(method.File)}' (declared in {method.File})");
         }
@@ -4520,7 +4546,8 @@ public sealed class Checker {
         }
         var cls = _result.Classes[targetType.ClassName!];
         if (cls.PropertyByName.TryGetValue(sel.Name, out var property)) {
-            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
+            // through an instance the property's type is that instance's, not the template's
+            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol, InstanceOf(cls));
             CheckPropertyVisible(cls, property, sel.Pos);
             if (!property.HasGetter) {
                 Error(sel.Pos, $"property '{sel.Name}' of class '{cls.Name}' has no getter (it can only be assigned)");

@@ -1177,12 +1177,13 @@ trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显�
 `panic(...)` 还能让"函数以它结尾"通过返回检查：`func f() int64 { panic("x") }` 不需要再写 `return`。
 `.\tests\test-panic.ps1` 钉住 release/debug 的差别与两个退出码。
 
-### v1 明确不做
+### 语言层还没做的
 
-自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
-`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
-继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）、
-类型集合约束（`[T int64 | float64]`）、约束反过来**定**类型参数（`where` 返回绑定）。
+goroutine / channel、`recover`（`panic` 直接退出，没有恢复）、`switch`、`goto`、用户函数的可变参数
+（只有内建那类 `println(...)`）、继承 / 嵌入、`type` 别名、interface（用 `trait` 代替）、
+类型集合约束 `[T int64 | float64]`（`T: bound` + `where` + lisp 已经表达得了，路线图里明确跳过）。
+泛型 trait 的方法还不能带类型参数（虚调用不能是模板），泛型 impl / blanket impl 也还没做。
+其余待办按价值排在下面的「路线图」。
 
 ### 泛型（单态化）
 
@@ -1785,12 +1786,12 @@ tests/errors/<name>.files    同上，用于多文件错误用例
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 95 个错误/诊断用例（共 138 个用例）。
+以及 127 个错误/诊断用例（`tests/cases` + `tests/errors` 共 201 个 `.knot`）。
 
 `knot-tests --suite c` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 56/56（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 61/61（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 56/56。
+`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 61/61。
 
 `knot-tests --suite gc` 是收集器自己的断言：不加/加 `--gc` 的两次构建**输出必须相同**，`--gc` 的
 **峰值工作集小 5 倍以上**（本机 264.8 MiB → 8.0 MiB，33×），收集器要自报收集次数与归还字节，
@@ -1843,7 +1844,7 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 | 能力 | 说明 |
 |---|---|
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。**range 覆盖整个出错的构造**：`comptime (…)` 整段、`p.shapes.hidden` 整个成员访问、`secret: 2` 整个初始化器、`"not an int64"` 整个字面量——由解析树里"从诊断位置开始的最紧凑节点"决定（`NodeSpans`），声明级诊断（重复声明、`missing return` 等）只标到声明的**头一行**，声明类错误报在名字上；既没有节点也没有名字时，退回"那个位置上的标识符"长度 |
-| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查 |
+| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**用到模板的地方显示实例，不是模板**：`Add(2, 3)` 是 `Add : func(a int64, b int64) int64`，下面再一行 `instantiated as \`Add[int64]\` from \`Add : func[T](a T, b T) T\``（类型实参写没写、是推出来的都一样）；`Box{v: 21}` 是 `class Box[int64]`；`b.v` 是 `v : int64`（`property in Box[int64]`）。声明处本身照旧显示模板。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查（光标必须**落在词上**：停在 `Map[U]` 的 `[` 上不算，否则会被答成同名的内置类型 `Map`） |
 | **跳转定义** | F12，可跨文件、跨包跳（`uri` + range）：`shapes.Point` 直接跳到那个包里的类声明 |
 | **补全** | 内置函数（`print`/`println`/`len`/`append`/`has`/`delete`/`keys`/`values`/`str`，detail 就是签名）与 22 个关键字、8 个内置类型名；`p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |

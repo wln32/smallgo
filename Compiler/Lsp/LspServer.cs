@@ -564,6 +564,20 @@ public sealed class LspServer {
         }
         // a type parameter is its own kind of thing: 'T : type parameter of Iterator', not 'T : <error>'
         string typeText = symbol.Kind == SymbolKind.TypeParameter ? "type parameter" : symbol.DisplayType;
+        // A use of a template is not the template: 'Add(2, 3)' is 'Add[int64]' - the type arguments
+        // written out or inferred - and the members of 'Box[int64]' have that instance's types.
+        // The occurrence points at the declaration so that definition and rename keep working;
+        // what the use became is what an editor should show.
+        string instanceNote = "";
+        if (occurrence.Instance is { } instance && ConcreteUse(symbol, instance) is { } concrete) {
+            typeText = concrete;
+            string instanceName = instance.Substring(instance.LastIndexOf('.') + 1);
+            if (symbol.Kind is SymbolKind.Function or SymbolKind.Method) {
+                instanceNote = $"\ninstantiated as `{instanceName}` from `{symbol.Name} : {symbol.DisplayType}`";
+            } else if (symbol.Kind == SymbolKind.Property && _compilation?.Result.Classes.TryGetValue(instance, out var ownerClass) == true) {
+                owner = $" in {ownerClass.Name}";
+            }
+        }
         // where the declaration lives, when that is not the file being read: for a name that came
         // from another package - or from the standard library, which has no file of its own - this
         // is the difference between "declared at line 245" and knowing what you are looking at
@@ -575,12 +589,34 @@ public sealed class LspServer {
                 : $", in {symbol.Declaration.File}";
         }
         string value = $"```knot\n{symbol.Name} : {typeText}\n```\n" +
-                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}{declaredIn}{externNote}";
+                       $"{kind}{owner} — declared at line {symbol.Declaration.Line}{declaredIn}{externNote}{instanceNote}";
 
         _connection.Respond(id, new JsonObject {
             ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = value },
             ["range"] = RangeOf(occurrence),
         });
+    }
+
+    /// <summary>
+    /// What a use of a template resolved to, in the words an editor shows: the signature of the
+    /// instance for a generic function or method ('func(a int64, b int64) int64'), the instance
+    /// itself for a generic class, and the instance's type for a member read through it. Null
+    /// when the instance has nothing to add - the declaration is the whole answer.
+    /// </summary>
+    private string? ConcreteUse(Symbol symbol, string instance) {
+        var result = _compilation?.Result;
+        if (result == null) return null;
+        if (result.Functions.TryGetValue(instance, out var function)) return function.ConcreteSignature();
+        if (!result.Classes.TryGetValue(instance, out var cls)) return null;
+        switch (symbol.Kind) {
+            case SymbolKind.Class:
+                return "class " + cls.Name;
+            case SymbolKind.Property:
+                return cls.PropertyByName.TryGetValue(symbol.Name, out var property) ? property.Type.Display : null;
+            case SymbolKind.Method:
+                return cls.Methods.TryGetValue(symbol.Name, out var method) ? method.ConcreteSignature() : null;
+        }
+        return null;
     }
 
     /// <summary>
@@ -593,6 +629,9 @@ public sealed class LspServer {
 
         int offset = OffsetOf(source, pos);
         if (offset < 0 || offset > source.Length) return null;
+        // the cursor has to be on a word: sitting on the '[' of 'Map[U]' is not a use of anything,
+        // and walking back to 'Map' there would answer with the builtin type of that name
+        if (offset < source.Length && !IsWordChar(source[offset])) return null;
         int start = offset < source.Length ? offset : offset - 1;
         while (start > 0 && IsWordChar(source[start - 1])) start--;
         int end = start;

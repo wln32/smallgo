@@ -294,6 +294,27 @@ public sealed class FuncInfo {
     public bool IsInstance { get; set; }
 
     /// <summary>
+    /// How many leading parameters are the receiver, passed like any other argument: a method
+    /// that is a family of functions carries it ('Box.Map[T, U](b Box[T], this Box[T], f …)').
+    /// The author never wrote it, so a signature an editor shows leaves it out.
+    /// </summary>
+    public int ReceiverSlots { get; set; }
+
+    /// <summary>
+    /// The signature of this copy, as the author would have written it with the type arguments
+    /// filled in: 'func(f func(int64) string) string'. The receivers it is passed are left out.
+    /// </summary>
+    public string ConcreteSignature() {
+        var parts = new List<string>();
+        for (int i = ReceiverSlots; i < ParamTypes.Length; i++) {
+            string name = i < ParamNames.Length ? ParamNames[i] : "";
+            parts.Add(name.Length == 0 ? ParamTypes[i].Display : $"{name} {ParamTypes[i].Display}");
+        }
+        string text = "func(" + string.Join(", ", parts) + ")";
+        return ReturnType.Kind == TypeKind.Void ? text : text + " " + ReturnType.Display;
+    }
+
+    /// <summary>
     /// True for the hidden methods a property accessor becomes (<c>x__get</c> / <c>x__set</c>).
     /// They are real methods to the checker and the interpreter, but they must never show up in an
     /// editor outline, in `knot symbols` or in completions.
