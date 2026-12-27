@@ -1,0 +1,16 @@
+// 'List[string]' is a list, but its element is not numeric: the constraint that looks inside a
+// type has to be able to say no
+
+comptime (begin
+    (define (numeric? t) (or (= t "int64") (= t "float64")))
+    (define (list-of-numeric? t)
+        (and (= (type-head (type-of t)) "List")
+             (numeric? (type-head (car (type-args (type-of t))))))))
+
+public func Describe[T](v T) string where (list-of-numeric? T) {
+    return comptime (type-string (type-of T))
+}
+
+public func main() {
+    println(Describe[List[string]](List[string]{"a"}))
+}

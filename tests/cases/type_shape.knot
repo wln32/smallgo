@@ -1,0 +1,39 @@
+// A type parameter reaches a constraint as a name - "List[int64]" - which a predicate can only
+// compare as a whole. type-of turns that name into a shape a constraint can look inside:
+// ("List" ("int64")), so 'the element of this list is numeric' becomes a predicate instead of a
+// string comparison against one exact name.
+
+comptime (begin
+    (define (numeric? t) (or (= t "int64") (= t "float64")))
+    (define (element? t)
+        (and (= (type-head (type-of t)) "List")
+             (car (type-args (type-of t)))))
+    (define (list-of-numeric? t)
+        (and (= (type-head (type-of t)) "List")
+             (numeric? (type-head (car (type-args (type-of t))))))))
+
+// the constraint gates the instantiation, exactly as a string comparison would
+public func Sum[T](xs List[T]) int64 where (numeric? T) {
+    var total int64 = 0
+    for i := 0; i < len(xs); i++ {
+        total += xs[i]
+    }
+    return total
+}
+
+// T is the container itself here, so the constraint has to look inside it
+public func Describe[T](v T) string where (list-of-numeric? T) {
+    return comptime (string-append "a list of " (type-string (car (type-args (type-of T)))))
+}
+
+public func main() {
+    println(Sum[int64](List[int64]{1, 2, 3}))
+    println(Describe[List[int64]](List[int64]{7}))
+    println(Describe[List[float64]](List[float64]{7.5}))
+
+    // the shape functions read a type name the way KnType.Display prints it
+    println(comptime (type-head (type-of "Map[string, List[int64]]")))
+    println(comptime (type-string (type-of "List[int64]")))
+    println(comptime (length (type-args (type-of "Tuple[int64, string, bool]"))))
+    println(comptime (type-head (type-of "func(int64) bool")))
+}

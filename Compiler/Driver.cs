@@ -104,8 +104,10 @@ public static class Driver {
         if (opts.DumpSymbols) {
             opts.Out.Write(SymbolPrinter.Print(info));
         }
-        if (opts.TraceComptime && evaluator.LogBuffer.Count > 0) {
-            opts.Err.WriteLine($"comptime: {expander.EvaluationCount} evaluation(s), {evaluator.LogBuffer.Count} printed line(s)");
+        if (opts.TraceComptime) {
+            if (evaluator.LogBuffer.Count > 0)
+                opts.Err.WriteLine($"comptime: {expander.EvaluationCount} evaluation(s), {evaluator.LogBuffer.Count} printed line(s)");
+            opts.Err.WriteLine($"comptime: {expander.ConstraintCalls} constraint check(s)");
         }
 
         return new Compilation(diagnostics, parsedFiles, files, info, opts, graph);

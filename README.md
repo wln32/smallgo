@@ -1265,6 +1265,10 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
   (define (numeric? t) (or (= t "int64") (= t "float64")))
   (define (hashable? t) (or (= t "int64") (= t "string") (= t "bool")))
   (define (class? t) (= (type-kind t) "class"))     ; (type-kind "...") → "int64"|"class"|"List"|"Map"|...
+;; 类型参数到约束里是一串名字。type-of 把它变成形状，约束就能递归：
+;;   (define (list-of-numeric? t)
+;;     (and (= (type-head (type-of t)) "List")
+;;          (member? (type-head (car (type-args (type-of t)))) '("int64" "float64"))))
   (define (named? t) (and (= (type-kind t) "class") (has-method t "Name")))
   ```
 
@@ -1623,6 +1627,9 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 | `(functions)` / `(function-arity "f")` | 顶层函数名 / 参数个数 |
 | `(globals)` / `(consts)` | 顶层变量名 / 常量名 |
 | `(source-files)` / `(compiler-version)` | 参与编译的文件 / 版本串 |
+| `(type-of "List[int64]")` | 类型名拆成**形状**：`("List" ("int64"))` —— 约束里唯一的看法是拿整串比，有了形状才能往里看一层 |
+| `(type-head ...)` / `(type-args ...)` | 形状的头部（`"List"`）与参数（`(("int64"))`） |
+| `(type-string ...)` | 形状拼回类型名：`"List[int64]"` |
 
 ```go
 const ShapeCount = comptime (length (classes))

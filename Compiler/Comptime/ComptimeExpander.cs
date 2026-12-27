@@ -142,7 +142,11 @@ public sealed class ComptimeExpander {
     /// type names. Diagnostics (lisp errors, non-boolean results) are reported at
     /// <paramref name="reportPos"/>, so a failed constraint points at the use site.
     /// </summary>
+    /// <summary>How many constraint checks have been asked for (for --trace-comptime).</summary>
+    public int ConstraintCalls { get; private set; }
+
     public bool EvalCondition(ComptimeExpr condition, IReadOnlyDictionary<string, string> typeParamValues, SourcePos reportPos) {
+        ConstraintCalls++;
         var child = new LispEnv(_ev.Global);
         foreach (var kv in typeParamValues) child.Define(kv.Key, new LString(kv.Value));
 
@@ -164,6 +168,7 @@ public sealed class ComptimeExpander {
     /// is called with the concrete type argument and must return <c>#t</c>.
     /// </summary>
     public bool EvalTypeParamBound(string boundName, string typeArgument, SourcePos reportPos) {
+        ConstraintCalls++;
         var procedure = _ev.Global.Lookup(boundName);
         if (procedure == null) {
             _diags.Error(reportPos, $"unknown constraint '{boundName}': it is neither a trait nor a lisp procedure " +

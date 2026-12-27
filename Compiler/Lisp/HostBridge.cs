@@ -1,4 +1,5 @@
 namespace Knot.Lisp;
+using Knot.Comptime;
 
 /// <summary>
 /// Compile-time reflection surface exposed to lisp code. Implemented by the comptime host,
@@ -157,7 +158,31 @@ public static class HostBuiltins {
         Define(g, "trait-methods", 1, 1, (e, a) => LValOps.ListFrom(host.TraitMethodNames(Str(a[0], "trait-methods")).ToArray()));
         Define(g, "implements?", 2, 2, (e, a) =>
             host.Implements(Str(a[0], "implements?"), Str(a[1], "implements?")) ? LBool.True : LBool.False);
+
+        // ---- type shapes: a type parameter arrives as a name ("List[int64]"), and a constraint
+        // that wants to look inside it needs the name as data: ("List" ("int64"))
+        Define(g, "type-of", 1, 1, (e, a) => {
+            if (a[0] is LString name) return Knot.Comptime.TypeSyntax.Parse(name.Value).ToLisp();
+            // already a shape: hand it back, so (type-of (type-of t)) is just (type-of t)
+            return a[0];
+        });
+        Define(g, "type-head", 1, 1, (e, a) => {
+            var shape = Shape(a[0], "type-head");
+            return new LString(shape.Head);
+        });
+        Define(g, "type-args", 1, 1, (e, a) => {
+            var shape = Shape(a[0], "type-args");
+            return LValOps.List(shape.Args.Select(x => x.ToLisp()));
+        });
+        Define(g, "type-string", 1, 1, (e, a) => {
+            if (a[0] is LString name) return new LString(name.Value);
+            return new LString(Shape(a[0], "type-string").ToString());
+        });
     }
+
+    private static TypeSyntax Shape(LVal value, string who) =>
+        TypeSyntax.FromLisp(value) ?? throw new LispException(
+            $"{who} expects a type: a name or a shape like (\"List\" (\"int64\")), got {value.Print(true)}");
 
     private static void Define(LispEnv g, string name, int min, int max, LispBuiltinFn fn) =>
         g.Define(name, new LBuiltin(name, min, max, fn));
