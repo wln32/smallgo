@@ -1,0 +1,20 @@
+// 'trait Both: Base' promises Base as well: a class that implements Both has to implement it.
+public trait Base {
+    func Base() int64
+}
+
+public trait Both: Base {
+    func Both() int64
+}
+
+public class A {
+    public n int64
+}
+
+impl Both for A {
+    public func Both() int64 { return this.n }
+}
+
+public func main() {
+    println(A{n: 1}.Both())
+}

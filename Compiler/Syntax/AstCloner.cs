@@ -74,6 +74,7 @@ public static class AstCloner {
                     NamePos = trait.NamePos,
                     TypeParams = trait.TypeParams.Select(TypeParam).ToList(),
                 };
+                foreach (var super in trait.Supertraits) copy.Supertraits.Add(Type(super));
                 foreach (var method in trait.Methods) {
                     copy.Methods.Add(new TraitMethodDecl(method.Pos, method.Name,
                         method.Params.Select(Param).ToList(),

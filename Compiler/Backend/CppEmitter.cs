@@ -1953,19 +1953,26 @@ public sealed class CppEmitter {
     private string CallTraitMethod(SelectorExpr selector, CallExpr call) {
         var targetType = TypeOfNode(selector.Target);
         KnType[] parameters = Array.Empty<KnType>();
+        // A method of a trait the receiver's trait builds on is declared by that other trait, and a
+        // class derives from both bases: the cast is dynamic_cast, which adjusts the pointer, where a
+        // static cast between two unrelated bases is undefined behaviour.
+        string ownerType = "";
         if (targetType.TraitName != null && _info.Traits.TryGetValue(targetType.TraitName, out var trait)
-            && trait.MethodByName.TryGetValue(selector.Name, out var declared)) {
-            parameters = declared.ParamTypes;
+            && trait.MethodOf(selector.Name, out var declared) is { } method) {
+            parameters = method.ParamTypes;
+            if (declared.Name != trait.Name) ownerType = Cpp(KnType.Trait(declared.Name));
         }
+        string Through(string receiver) => ownerType.Length == 0
+            ? $"{receiver}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})"
+            : $"dynamic_cast<{ownerType}>({receiver})->{Mangle(selector.Name)}({ArgumentList(call, parameters)})";
         // inside a '?.' chain a nil receiver skips the call entirely, arguments and all
         if (selector.IsNullSafe || _info.IsNullable(call)) {
             string receiver = Expr(selector.Target);
-            return Guarded(receiver, TypeOfNode(call),
-                () => $"{receiver}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})");
+            return Guarded(receiver, TypeOfNode(call), () => Through(receiver));
         }
         string target = Expr(selector.Target);
         Line($"kn_need({target}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
-        return $"{target}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})";
+        return Through(target);
     }
 
     private string InvokeValue(string callee, CallExpr call) {

@@ -644,6 +644,13 @@ public sealed class Parser {
         var decl = new TraitDecl(start, name, isPublic, _file) { NamePos = namePos };
         // 'trait Iterator[T]': the same optional parameter list a class can have
         decl.TypeParams = ParseTypeParamList();
+        // 'trait Both: Base, Named { … }': the traits a class must implement as well
+        if (Accept(TokenKind.Colon)) {
+            while (true) {
+                decl.Supertraits.Add(ParseTypeRef($"for a trait that '{name}' builds on"));
+                if (!Accept(TokenKind.Comma)) break;
+            }
+        }
         Expect(TokenKind.LBrace, "'{'");
         while (true) {
             while (Check(TokenKind.Semi)) Advance();

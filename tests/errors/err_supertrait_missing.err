@@ -1,0 +1,2 @@
+class 'A' implements 'Both', which builds on 'Base': write 'impl Base for A' as well
+!unknown trait

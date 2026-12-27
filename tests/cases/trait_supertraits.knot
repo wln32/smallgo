@@ -1,0 +1,63 @@
+// A trait may name the traits it builds on: 'trait Both: Base'. A class that implements Both has
+// to implement Base as well - the impl block says so and the checker verifies it - and a bound
+// naming the base accepts the class, because implementing Both makes it a Base too.
+
+trait Base {
+    func Base() int64
+    func Describe() string {
+        return "base(" + str(this.Base()) + ")"
+    }
+}
+
+trait Sized {
+    func Size() int64
+}
+
+// two supertraits at once
+trait Both: Base, Sized {
+    func Both() int64
+}
+
+class A {
+    public n int64
+}
+
+impl Base for A {
+    public func Base() int64 { return this.n }
+}
+
+impl Sized for A {
+    public func Size() int64 { return this.n * 2 }
+}
+
+impl Both for A {
+    public func Both() int64 { return this.n * 3 }
+}
+
+// a bound naming the base is satisfied by a class that implemented the trait built on it
+func DescribeBase[T: Base](v T) string {
+    return v.Describe()
+}
+
+func DescribeSized[T: Sized](v T) int64 {
+    return v.Size()
+}
+
+func main() {
+    a := A{n: 7}
+    println(a.Base(), a.Size(), a.Both())
+    println(a.Describe())
+
+    // the trait values of the supertraits see the same object
+    var b Base = a
+    var s Sized = a
+    println(b.Describe(), s.Size())
+
+    // a generic function bounded by the base accepts it
+    println(DescribeBase[A](a))
+    println(DescribeSized[A](a))
+
+    // implementing -> being, both ways
+    var both Both = a
+    println(both.Describe(), both.Both())
+}

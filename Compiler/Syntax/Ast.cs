@@ -323,6 +323,12 @@ public sealed class TraitDecl : Decl {
     /// </summary>
     public List<TypeParamDecl> TypeParams { get; set; } = new();
 
+    /// <summary>
+    /// Traits this one builds on: <c>trait Both: Base { … }</c>. A class that implements this trait
+    /// must implement those as well - the impl block says so, and the checker verifies it.
+    /// </summary>
+    public List<TypeRef> Supertraits { get; } = new();
+
     public TraitDecl(SourcePos pos, string name, bool isPublic, string file) : base(pos) {
         Name = name;
         IsPublic = isPublic;

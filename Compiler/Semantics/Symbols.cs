@@ -130,11 +130,39 @@ public sealed class TraitInfo {
     /// </summary>
     public TraitDecl? Template { get; set; }
 
+    /// <summary>
+    /// The traits this one builds on, resolved: <c>trait Both: Base</c> has Base here. A class that
+    /// implements this trait has to implement them too, and a bound `T: Base` accepts it.
+    /// </summary>
+    public List<TraitInfo> Supertraits { get; } = new();
+
     public TraitInfo(string name, bool isPublic, string file, SourcePos pos) {
         Name = name;
         IsPublic = isPublic;
         File = file;
         Pos = pos;
+    }
+
+    /// <summary>
+    /// The method of this trait - or of a trait it builds on: a <c>Both</c> value has Base's methods
+    /// too. <paramref name="owner"/> is the trait that declared it, which is what a call is
+    /// dispatched through.
+    /// </summary>
+    public TraitMethodInfo? MethodOf(string name, out TraitInfo owner) {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<TraitInfo>();
+        queue.Enqueue(this);
+        while (queue.Count > 0) {
+            var trait = queue.Dequeue();
+            if (!seen.Add(trait.Name)) continue;
+            if (trait.MethodByName.TryGetValue(name, out var method)) {
+                owner = trait;
+                return method;
+            }
+            foreach (var super in trait.Supertraits) queue.Enqueue(super);
+        }
+        owner = this;
+        return null;
     }
 }
 

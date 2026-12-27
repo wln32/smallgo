@@ -551,6 +551,20 @@ public sealed class Checker {
                 }
                 // the trait is a type: hover on its name should say so, not "<error>"
                 if (info.Symbol != null) info.Symbol.Type = KnType.Trait(name);
+                // 'trait Both: Base, Named': the traits a class implementing this one must have too
+                foreach (var super in trait.Supertraits) {
+                    var resolvedSuper = ImplTrait(super);
+                    if (resolvedSuper == null) continue;
+                    if (resolvedSuper == info) {
+                        Error(super.Pos, $"trait '{trait.Name}' cannot build on itself");
+                        continue;
+                    }
+                    info.Supertraits.Add(resolvedSuper);
+                }
+                if (info.Symbol != null && trait.Supertraits.Count > 0) {
+                    info.Symbol.Signature = $"trait {trait.Name}{TypeParameterList(trait.TypeParams)}: " +
+                                            string.Join(", ", trait.Supertraits.Select(s => s.ToString()));
+                }
                 foreach (var method in trait.Methods) {
                     var paramTypes = method.Params.Select(p => ResolveType(p.Type)).ToArray();
                     var minfo = new TraitMethodInfo(method.Name, method, method.Pos) {
@@ -582,6 +596,18 @@ public sealed class Checker {
             foreach (var decl in file.Program.Decls) {
                 if (decl is not ImplDecl impl) continue;
                 RegisterImpl(impl);
+            }
+        }
+        // 'trait Both: Base' promises Base as well: a class that implements Both has to implement
+        // it. Checked after every block is registered, so the two may be written in any order.
+        foreach (var cls in _result.ClassOrder) {
+            foreach (var impl in cls.Impls) {
+                foreach (var super in impl.Trait.Supertraits) {
+                    if (cls.ImplOf(super.Name) != null) continue;
+                    Error(impl.Pos,
+                        $"class '{cls.Name}' implements '{impl.Trait.Name}', which builds on '{super.Name}': " +
+                        $"write 'impl {super.Name} for {cls.Name}' as well");
+                }
             }
         }
     }
@@ -1623,9 +1649,24 @@ public sealed class Checker {
         return ImplementsTrait(type.ClassName ?? "", traitName);
     }
 
-    /// <summary>True when the named class has an impl of the named trait.</summary>
-    private bool ImplementsTrait(string className, string traitName) =>
-        _result.Classes.TryGetValue(className, out var cls) && cls.ImplOf(traitName) != null;
+    /// <summary>
+    /// True when the named class has an impl of the named trait - or of a trait that builds on it:
+    /// 'impl Both for C' with 'trait Both: Base' makes C a Base as well, which is what a bound
+    /// <c>T: Base</c> asks about.
+    /// </summary>
+    private bool ImplementsTrait(string className, string traitName) {
+        if (!_result.Classes.TryGetValue(className, out var cls)) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<TraitInfo>();
+        foreach (var impl in cls.Impls) queue.Enqueue(impl.Trait);
+        while (queue.Count > 0) {
+            var trait = queue.Dequeue();
+            if (trait.Name == traitName) return true;
+            if (!seen.Add(trait.Name)) continue;
+            foreach (var super in trait.Supertraits) queue.Enqueue(super);
+        }
+        return false;
+    }
 
     // ------------------------------------------------------------ instantiation
 
@@ -3871,7 +3912,7 @@ public sealed class Checker {
         // whatever class the value turns out to be at run time (dynamic dispatch)
         if (targetType.IsTrait) {
             var trait = _result.Traits[targetType.TraitName!];
-            if (!trait.MethodByName.TryGetValue(sel.Name, out var signature)) {
+            if (trait.MethodOf(sel.Name, out _) is not { } signature) {
                 UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, null);
                 Error(sel.Pos, $"trait '{trait.Name}' has no method '{sel.Name}'");
                 return KnType.Error;
@@ -4202,7 +4243,7 @@ public sealed class Checker {
         // of the promise the trait makes, so there is nothing to look up here
         if (targetType.IsTrait) {
             var trait = _result.Traits[targetType.TraitName!];
-            if (trait.MethodByName.TryGetValue(sel.Name, out var signature)) {
+                if (trait.MethodOf(sel.Name, out _) is { } signature) {
                 UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, signature.Symbol);
                 Error(sel.Pos, $"method '{sel.Name}' of trait '{trait.Name}' must be called: '{sel.Name}(...)'");
                 return KnType.Error;
