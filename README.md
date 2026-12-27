@@ -33,10 +33,11 @@ dotnet build                               # 产物: bin\Debug\net10.0\knot.exe
                                            #       lsp\bin\Debug\net10.0\knot-lsp.exe
 .\bin\Debug\net10.0\knot.exe run examples\hello.knot
 .\bin\Debug\net10.0\knot.exe run examples\multifile\main.knot examples\multifile\shapes.knot
-.\tests\run-tests.ps1                      # 138 个编译器用例
+dotnet build tools\knot-tests -c Release   # 测试运行器：一个核跑一个用例
+.\tools\knot-tests\bin\Release\net10.0\knot-tests.exe            # interp + c + stress + gc，约 50 秒
+.\tools\knot-tests\bin\Release\net10.0\knot-tests.exe --suite c  # 只跑 C++ 后端（knot build -> g++ -> 原生 exe）
+.\tools\knot-tests\bin\Release\net10.0\knot-tests.exe bench      # tests/bench 的峰值/耗时对比
 .\tests\test-lsp.ps1                       # 语言服务器的脚本化会话测试
-.\tests\test-c-backend.ps1                 # C++ 后端：knot build -> g++ -> 原生 exe，逐字节比 .out（需要 g++）
-.\tests\test-gc.ps1                        # Boehm GC（--gc）：输出不变 + 峰值内存大降（需要 bdwgc，缺则跳过）
 .\tests\test-panic.ps1                     # panic：退出码 2，release 不打堆栈 / --debug 打堆栈
 .\tests\test-extern.ps1                    # extern func：C shim 走 --link-arg，类型跨界，解释器拒绝
 .\tests\test-differential.ps1              # 随机程序（knot gen <seed>）：解释器 vs C++ 后端逐字节比对
@@ -158,7 +159,7 @@ knot tokens <file>                    打印 token 流
 knot lisp   <expr> [--program <files...>]   直接跑一段 lisp（可加载程序的编译期反射）
 knot build  <files...> [-o out] [--cc g++] [--c-out file.cpp] [--keep-c dir] [--gc]
                                       编译成 C++，再交给 g++ 编出**原生 exe**（不需要 knot.exe/.NET）
-                                      --gc：改用 Boehm 收集器回收内存（-DKNOT_GC -lgc）
+                                      --gc：打开运行时自带的收集器回收内存（-DKNOT_GC）
 knot version | help
 
 语言服务器是另一个程序 knot-lsp：没有参数就直接在 stdin/stdout 上说 LSP
@@ -173,9 +174,7 @@ knot version | help
   --max-steps N            运行期步数预算（默认 50000000）
 
 C 后端（knot build）专属：
-  --gc                     走 Boehm 收集器分配（-DKNOT_GC -lgc），运行期回收垃圾
-  --gc-include <dir>       到哪里找 gc.h（隐含 --gc）
-  --gc-lib <dir>           到哪里找 libgc.a（隐含 --gc）
+  --gc                     打开运行时自带的收集器（-DKNOT_GC），运行期回收垃圾
 ```
 
 示例：
@@ -261,7 +260,7 @@ static KnString knf_describe(KnPoint* p) {
 | Knot | 生成代码 | 说明 |
 |---|---|---|
 | `int64` `float64` `bool` | `kn_int64` `kn_float64` `kn_bool` | 就是 `int64_t` / `double` / `bool` 的名字，运算直接是 C++ 运算符 |
-| `string` | `KnString` | **值类型**（`data` + `len` 两个机器字）：不可变原生 UTF-8，字节放在一块 `GC_MALLOC_ATOMIC` 里（收集器不扫它）；没有 hash 缓存 |
+| `string` | `KnString` | **值类型**（`data` + `len` 两个机器字）：不可变原生 UTF-8，字节放在一块「不含指针」的块里（收集器不扫它）；没有 hash 缓存 |
 | `List[T]` | `KnList<T>*` | `std::vector<T, KnAllocator<T>>`，**元素不装箱**：`List[int64]` 就是 `vector<kn_int64>` |
 | `Map[K,V]` | `KnMap<K,V>*` | 扁平 `vector<KnEntry<K,V>>` + 线性查找；键只有 `int64`/`bool`/`string`，所以 `KnKey<K>` 三个特化就是全部，不需要 variant 键 |
 | `class C` | `struct KnC` | 字段即数据成员、方法即成员函数、`static func` 即 static 成员函数 |
@@ -321,42 +320,63 @@ KnFn0_R_i64 t1 = {}; t1.thunk = &knf_closure_10; t1.env = t0; t1.name = "closure
 - 函数值相等是"同一个 thunk + 同一个 env"，所以同一作用域里两次求值同一个字面量相等、
   两个不同字面量不等——和解释器逐条对齐。
 
-#### 可选：Boehm GC（`--gc`）
+#### 垃圾回收（`--gc`）
 
-`knot build app.knot --gc` 把分配切到 **Boehm GC（bdwgc）**，`main` 第一行插 `GC_INIT()`，
-g++ 多 `-DKNOT_GC -lgc`：
+收集器是运行时自己的，就在 `knot_rt.hpp` 里：**单线程、精确的 mark-sweep**。`--gc` 现在只加一个
+`-DKNOT_GC`，不再链接 bdwgc（`--gc-include` / `--gc-lib` 随库一起删了）。不加 `--gc` 时分配器
+只是从不收集，语义一模一样——帧和描述符永远生成。
 
-- `kn_alloc` → `GC_MALLOC`（返回清零内存，是 `calloc` 的直接替代），`kn_alloc_atomic` →
-  `GC_MALLOC_ATOMIC`（**字符串**、`vector<int64>` 的 buffer 这类不含指针的块走这条：收集器不扫它们）。
-- 规则只有一条，但是硬规则：**可能指向被收集对象的块，自己必须也在收集器堆上**（或者干脆是根）。
-  所以容器 buffer 用 `KnAllocator<T>`，所有对象 `kn_new<T>`，闭包的 env 和 cell 也都是 `kn_new`。
-- 生成代码里这些全在 `#ifdef KNOT_GC` 里，所以**同一份运行时、同一份生成的 C++**，加不加 `--gc`
-  只差一个编译开关——不存在两套语义。
-- `--gc-include <dir>` / `--gc-lib <dir>` 指 `gc.h` / `libgc.a` 的位置（隐含 `--gc`）。
+**根只有三处**，所以收集器不用猜：
 
-为什么是保守式收集器：Knot 的值就是普通 C++ 局部变量，指针在栈、寄存器、静态变量里到处都是；
-Boehm 把"看着像指针的字"都当根，正好匹配这个模型，一个槽位都不用标注。静态库链接，产物仍然是一个 exe。
+- **栈**：每个函数开头一个 `GcFrame`，登记的是**变量的地址**（`GcRef{ base, desc }`）。地址就是根，
+  赋值不需要任何指令，也永远不会漏。
+- **全局**：生成的 `kn_global_roots[]`，`main` 里 `kn_gc_register_globals(...)` 注册一次。
+- **堆**：每个对象带一个描述符，说清哪些字是指针。
 
-代价是真实存在的，也测了（`tests/test-gc.ps1`，程序制造约 1.2 GiB 垃圾、同时存活量只有几百字节）：
+**描述符**由 `KnTrace<T>` 给出（`has_ptrs` / `nslots` / `collect` / `desc()` / `array_desc()`），
+偏移全部来自 C++ 编译器自己的 `offsetof`：生成器给每个类、元组、闭包环境、defer 环境、函数值各发
+一份；运行时自带 `KnString`、`KnList<T>`、`KnMap<K,V>`、`KnEntry<K,V>`、`KnCell<T>`、`KnOpt<T>`、
+`KnDeferEntry`、`KnDeferScope` 的。
+
+**安全点只有一个**：分配的顶部（先收集，再分配）。所以「调用把值返回、调用者马上把它 root 住」
+之间不存在能被收集的缝隙；反过来，只活在 C++ 寄存器里的中间值也不行——`(a+b)+c` 的左边、
+`f(g())` 的实参这类，发射器会先用 `Rooted()` 把它落进一个被 root 的局部变量。
+
+**堆**是 64 KB 的 chunk + bump 指针 + 一张「块起点」位图；清扫把活对象数出来，一个都不剩的 chunk
+整块还给系统。下一次收集的阈值是 `max(4 MB, 活着的字节数 / 2)`。
+
+**`defer` 不是 C++ lambda**：参数被捕获进一个生成的 struct（自带 `KnTrace`，所以是精确描述的），
+defer 调用时由生成的 thunk 读回。lambda 的布局是 C++ 编译器的事，生成器既没有名字也拿不到
+`offsetof`——那曾让 defer 的环境成为整个「精确 GC」里唯一的例外。
+
+三个开关，都只看环境变量：
+
+| 变量 | 作用 |
+|---|---|
+| `KNOT_GC_STATS=1` | 退出时在 stderr 打一行：存活对象数、存活字节、收集次数、归还字节 |
+| `KNOT_GC_TRACE=1` | 每次收集打一行：帧数、根数、标记数 |
+| `KNOT_GC_STRESS=1` | **每次分配都收集**——漏根会立刻崩，而不是变成一个谜 |
+
+实测（`knot-tests --suite gc`，程序制造约 256 MB 垃圾、同时存活量只有几百字节）：
 
 | | 峰值工作集 | 耗时 |
 |---|---|---|
-| 默认（不回收） | 256.6 MiB | 181 ms |
-| `--gc` | **5.2 MiB** | 465 ms |
+| 默认（不回收） | 264.8 MiB | 509 ms |
+| `--gc` | **8.0 MiB** | **169 ms** |
+| `--gc` + `KNOT_GC_STRESS=1` | 3.6 MiB | 199 ms |
 
-输出完全一致。也就是**峰值内存 49× 小、CPU 约 2.5× 慢**。默认行为一点没变：不加 `--gc` 时
-生成物不依赖 bdwgc。
-
+三次输出完全一致。峰值 33× 小，而且**收集版更快**（bump 分配比 malloc 便宜）。阈值下限 4 MB 是
+峰值那 8 MiB 的主要来源；想更省内存就调小它，代价是收集更频繁。
 #### 验证
 
-- `.\tests\test-c-backend.ps1`：41/41（4 个 `.mode` 是 dump 用例，不适用），逐字节对 `.out`
-- `.\tests\test-c-backend.ps1 -Gc`：**同样 41/41**——收集器不许改变程序行为
-- `.\tests\test-gc.ps1`：2/2（上表那两行）
+- `.\tools\knot-tests\bin\Release\net10.0\knot-tests.exe`：**286/286**（interp 174 + c 56 +
+  stress 56，约 46 秒），逐个比 `.out`
+- `--suite stress`：同一批 C 后端用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，**56/56**
+  ——漏一个根就挂
+- `--suite gc`：8/8（上表那些断言：输出一致、峰值 5× 以上、收集器自报、stress 收集次数远高于普通）
 - `.\tests\test-extern.ps1`：11/11（`--link-arg shim.c` 那条：`.c` 用 `-x c` 编，否则 g++ 会把它
   当 C++ 编译、把 `extern "C"` 找的名字 mangling 掉）
 - `.\tests\test-panic.ps1`：7/11（差的 4 条是上面说的堆栈跟踪钩子）
-- `.\tests\run-tests.ps1`：138/138（解释器一行没动）
-- `.\tests\run-tests.ps1`：141/141（解释器一行没动）
 **速度**（fib(27)，热态）：解释器 5585 ms → 后端 exe **22 ms**（约 250×；直接运算符这一版是 22 ms，
 和一版前的 23 ms 持平——那些 `kn_*` 都是内联的，省下的是调用括号不是时间）。
 
@@ -1002,7 +1022,7 @@ extern func kn_is_even(n int64) bool
 **两个后端的现实**：解释器没法调 C，所以**声明了 extern 的程序 `knot run` 直接拒绝**：
 `'sqrt' is an extern function: the interpreter cannot call C - build it with 'knot build'`。
 `knot check` 照常通过（类型检查是全语言的）。因此 extern 的 golden 用例只由 C 后端跑——
-`tests/cases/extern_calls.knot` 旁边的 `.native` 标记让 `run-tests.ps1` 跳过它。
+`tests/cases/extern_calls.knot` 旁边的 `.native` 标记让 `knot-tests` 跳过它。
 extern 函数在别的方面就是普通函数：可以当值用（`var root func(float64) float64 = sqrt`）、
 放进 `List[func(...)]`、被 `defer`。
 
@@ -1630,7 +1650,7 @@ tests/errors/<name>.knot       必须失败，且 <name>.err 的每一行都要�
                                （以 `!` 开头的一行表示"不许出现"：用来钉死错误恢复，见
                                err_duplicate_recovery —— 重复声明只报一条，不许连带幻影错误）
 tests/errors/<name>.files    同上，用于多文件错误用例
-tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
+（`.out` 要重生成：`knot run <用例>` 的输出就是它）
 ```
 
 现覆盖：算术/溢出/整除/字符串比较、类与引用语义/零值/nil、`List[T]`/`Map[K,V]`（字面量、下标、
@@ -1644,14 +1664,14 @@ tests/run-tests.ps1          -Update 可用当前编译器重新生成 .out
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
 以及 95 个错误/诊断用例（共 138 个用例）。
 
-`tests/test-c-backend.ps1` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 40/40（`.mode` 的 dump 用例不适用，会跳过；
+`knot-tests --suite c` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
+stdout 必须和同一个 `.out` 逐字节相等：当前 56/56（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-加 `-Gc` 就是同一批 40 个用例在 Boehm 收集器下再跑一遍，一样 40/40。
+`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 56/56。
 
-`tests/test-gc.ps1` 是收集器的两个断言：不加/加 `--gc` 的两次构建**输出必须相同**，且 `--gc` 的
-**峰值工作集要小一个数量级以上**（本机 256.6 MiB → 5.2 MiB，49×）。工具链上没有 bdwgc 时脚本直接
-跳过（退出码 0），不会误报失败。
+`knot-tests --suite gc` 是收集器自己的断言：不加/加 `--gc` 的两次构建**输出必须相同**，`--gc` 的
+**峰值工作集小 5 倍以上**（本机 264.8 MiB → 8.0 MiB，33×），收集器要自报收集次数与归还字节，
+而 `KNOT_GC_STRESS=1`（每次分配都收集）的输出与原版一致、收集次数远多于普通模式。
 
 ### 差分测试：解释器 vs C++ 后端
 
@@ -1770,7 +1790,7 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
 （含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）
 + **包与模块**（`package` / `knot.mod` / `import`）+ **C 后端**（`knot build` → 原生 exe，
-可选 Boehm GC，闭包 C3 与解释器逐字节一致）。
+`--gc` 自带精确 mark-sweep 收集器，闭包 C3 与解释器逐字节一致）。
 
 **包与模块（已落地，Go 风格）**：
 
