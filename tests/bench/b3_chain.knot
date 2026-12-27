@@ -1,0 +1,24 @@
+package b3
+
+class Link {
+    public v int64
+    public next Link
+}
+
+public func main() {
+    total := 0
+    for round := 0; round < 60; round++ {
+        head := Link{v: 0, next: nil}
+        for i := 1; i < 50000; i++ {
+            head = Link{v: i, next: head}
+        }
+        n := 0
+        cur := head
+        for cur != nil {
+            n++
+            cur = cur.next
+        }
+        total = total + n
+    }
+    println(total)
+}

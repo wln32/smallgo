@@ -12,6 +12,7 @@
     <!-- the server is not part of the CLI: no LSP loop, no System.Text.Json, no regex engine -->
     <Compile Remove="Compiler\Lsp\**\*.cs" />
     <Compile Remove="lsp\**\*.cs" />
+    <Compile Remove="tools\**\*.cs" />
   </ItemGroup>
 
   <ItemGroup>

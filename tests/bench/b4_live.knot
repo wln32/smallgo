@@ -1,0 +1,21 @@
+package b4
+
+public func main() {
+    // 200k live strings kept alive for the whole run
+    var live List[string] = List[string]{}
+    for i := 0; i < 200000; i++ {
+        live = append(live, "item-" + str(i))
+    }
+    // and a steady stream of garbage next to it
+    total := 0
+    for round := 0; round < 300; round++ {
+        s := "x"
+        for k := 0; k < 10; k++ {
+            s = s + s
+        }
+        total = total + len(s)
+    }
+    println(total)
+    println(len(live))
+    println(live[199999])
+}

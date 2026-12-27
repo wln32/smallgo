@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The test runner. It is a tool, not part of the compiler, so it is kept out of knot.csproj's
+    compile items (see knot.csproj) and builds on its own:
+
+      dotnet build tools/knot-tests -c Release
+      tools/knot-tests/bin/Release/net10.0/knot-tests.exe
+
+    Why C# and not a shell script: a suite is 'start a process, wait for it, compare its output',
+    and there are hundreds of them. A shell script does one at a time and spends most of its time
+    starting interpreters; this runs one case per core and gives every case a deadline.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>knot-tests</AssemblyName>
+    <RootNamespace>KnotTests</RootNamespace>
+    <PublishAot>false</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+</Project>
