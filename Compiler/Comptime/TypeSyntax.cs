@@ -83,11 +83,27 @@ public sealed class TypeSyntax {
         return Head + "[" + string.Join(", ", Args.Select(a => a.ToString())) + "]";
     }
 
+    /// <summary>
+    /// Same shape, ignoring how it was written: (same-type? "List[ int64 ]" "List[int64]") is
+    /// true. Parsing already trims, so this is head-and-args equality - and it is what
+    /// '(same-type? a b)' answers, where plain string comparison would depend on spacing.
+    /// </summary>
+    public bool SameAs(TypeSyntax other) {
+        if (Head != other.Head) return false;
+        if (Args.Count != other.Args.Count) return false;
+        for (int i = 0; i < Args.Count; i++) {
+            if (!Args[i].SameAs(other.Args[i])) return false;
+        }
+        return true;
+    }
+
     public LVal ToLisp() => LValOps.List(new[] { (LVal)new LString(Head) }
         .Concat(Args.Select(a => a.ToLisp())));
 
     /// <summary>Reads the lisp shape back: ("List" ("int64")) is List[int64].</summary>
     public static TypeSyntax? FromLisp(LVal value) {
+        // a bare string is a name with no arguments
+        if (value is LString plain) return new TypeSyntax(plain.Value, Array.Empty<TypeSyntax>());
         if (!LValOps.TryToArray(value, out LVal[] parts) || parts.Length == 0) return null;
         if (parts[0] is LString head) {
             var args = new List<TypeSyntax>();
@@ -98,8 +114,6 @@ public sealed class TypeSyntax {
             }
             return new TypeSyntax(head.Value, args);
         }
-        // a bare string is a name with no arguments
-        if (value is LString plain) return new TypeSyntax(plain.Value, Array.Empty<TypeSyntax>());
         return null;
     }
 }

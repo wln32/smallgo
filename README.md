@@ -1630,6 +1630,9 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 | `(type-of "List[int64]")` | 类型名拆成**形状**：`("List" ("int64"))` —— 约束里唯一的看法是拿整串比，有了形状才能往里看一层 |
 | `(type-head ...)` / `(type-args ...)` | 形状的头部（`"List"`）与参数（`(("int64"))`） |
 | `(type-string ...)` | 形状拼回类型名：`"List[int64]"` |
+| `(types)` | 编译器知道的所有类型名：标量 + 程序里的类 + trait |
+| `(type-exists? "List[int64]")` | 这个名字是不是一个能解析的类型（含泛型参数个数对不对） |
+| `(same-type? "List[ int64 ]" "List[int64]")` | 两个写法是不是同一个类型（按形状比，不看空白） |
 
 ```go
 const ShapeCount = comptime (length (classes))

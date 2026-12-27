@@ -178,11 +178,54 @@ public static class HostBuiltins {
             if (a[0] is LString name) return new LString(name.Value);
             return new LString(Shape(a[0], "type-string").ToString());
         });
+
+        // ---- the same shapes, read-only: what types exist, and whether two names mean one type.
+        // The table stays the compiler's; this is a window onto it, not a copy of it.
+        Define(g, "types", 0, 0, (e, a) => LValOps.ListFrom(
+            new[] { "int64", "int32", "float64", "bool", "string" }
+                .Concat(host.ClassNames)
+                .Concat(host.TraitNames)
+                .ToArray()));
+        Define(g, "type-exists?", 1, 1, (e, a) =>
+            LBool.Of(TypeKnown(host, Shape(a[0], "type-exists?"))));
+        Define(g, "same-type?", 2, 2, (e, a) =>
+            LBool.Of(Shape(a[0], "same-type?").SameAs(Shape(a[1], "same-type?"))));
     }
 
-    private static TypeSyntax Shape(LVal value, string who) =>
-        TypeSyntax.FromLisp(value) ?? throw new LispException(
+    /// <summary>
+    /// Is this a type the compiler knows? Scalars, the four containers with arguments that are
+    /// themselves types, a class with the right number of type arguments, or a trait. It answers
+    /// "would that name resolve", which is what a constraint wants before it starts looking inside.
+    /// </summary>
+    private static bool TypeKnown(IComptimeHost host, TypeSyntax shape) {
+        switch (shape.Head) {
+            case "int64": case "int32": case "float64": case "bool": case "string":
+                return shape.Args.Count == 0;
+            case "List": case "Nullable":
+                return shape.Args.Count == 1 && TypeKnown(host, shape.Args[0]);
+            case "Map":
+                return shape.Args.Count == 2 && TypeKnown(host, shape.Args[0]) && TypeKnown(host, shape.Args[1]);
+            case "Tuple":
+                return shape.Args.Count > 0 && shape.Args.All(x => TypeKnown(host, x));
+            case "func":
+                return shape.Args.All(x => TypeKnown(host, x));
+        }
+        if (host.IsTrait(shape.Head)) return shape.Args.Count == 0;
+        if (!host.HasClass(shape.Head)) return false;
+        var typeParams = host.TypeParams(shape.Head) ?? Array.Empty<string>();
+        return shape.Args.Count == typeParams.Count && shape.Args.All(x => TypeKnown(host, x));
+    }
+
+    /// <summary>
+    /// A type as a shape, from either way of writing one: the name ("List[int64]") or the shape
+    /// ("List" ("int64")). Both mean the same thing, so every procedure that takes a type accepts
+    /// either - a constraint may have a name in hand (a type parameter) or a shape (from type-of).
+    /// </summary>
+    private static TypeSyntax Shape(LVal value, string who) {
+        if (value is LString name) return TypeSyntax.Parse(name.Value);
+        return TypeSyntax.FromLisp(value) ?? throw new LispException(
             $"{who} expects a type: a name or a shape like (\"List\" (\"int64\")), got {value.Print(true)}");
+    }
 
     private static void Define(LispEnv g, string name, int min, int max, LispBuiltinFn fn) =>
         g.Define(name, new LBuiltin(name, min, max, fn));
