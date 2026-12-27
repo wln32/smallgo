@@ -1,0 +1,4 @@
+type argument 'Box' for 'T' does not implement trait 'Show'
+unknown constraint 'noSuchThing': it is neither a trait nor a lisp procedure
+!unknown trait
+!unknown type

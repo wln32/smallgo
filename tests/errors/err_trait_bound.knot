@@ -1,0 +1,23 @@
+// A bound on a trait's own type parameter gates its instantiation, the same way a class's or a
+// function's does - and a constraint that names nothing is reported where it is written.
+trait Show { func Show() string }
+
+trait Holder[T: Show] {
+    func Get() T
+}
+
+class Box {
+    public s string
+}
+
+func main() {
+    b := Box{s: "x"}
+    // Box does not implement Show, so 'Holder[Box]' does not exist
+    var h Holder[Box] = b
+    println(h.Get())
+}
+
+// a bound that names neither a trait nor a lisp procedure
+trait Broken[T: noSuchThing] {
+    func Get() T
+}

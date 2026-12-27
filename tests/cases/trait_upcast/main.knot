@@ -15,6 +15,12 @@ trait Down[T] {
     func Step() T
 }
 
+// A trait whose own type parameter is constrained: Tagged[Marker] exists because Marker is
+// something that can be shown, and a class that is not could not be named here at all.
+trait Tagged[T: shapes.Show] {
+    func Tag() string
+}
+
 class A {
     public n int64
 }
@@ -46,6 +52,18 @@ impl Down[int64] for Countdown {
     }
 }
 
+class Marker {
+    public n int64
+}
+
+impl shapes.Show for Marker {
+    public func Show() string { return "marker" }
+}
+
+impl Tagged[Marker] for Countdown {
+    public func Tag() string { return "tagged" }
+}
+
 // 'T: shapes.Show' is a constraint naming a trait of an imported package
 func Describe[T: shapes.Show](v T) string {
     return "described " + v.Show()
@@ -74,4 +92,7 @@ func main() {
     it := Down[int64](cd)
     println(it.Step())
     println(it.Step())
+
+    // a constrained trait instantiated with something that satisfies it
+    println(cd.Tag())
 }

@@ -75,6 +75,12 @@ public sealed class ComptimeExpander {
                 if (cls.IsGeneric) DryRunConstraints(cls.TypeParams, cls.Where);
                 break;
 
+            case TraitDecl trait:
+                // the same for a trait's own type parameters: 'trait Holder[T: numeric?]' is decided
+                // where it is instantiated, so all that happens here is the typo check
+                if (trait.IsGeneric) DryRunConstraints(trait.TypeParams, null);
+                break;
+
             case FuncDecl fn:
                 // generic bodies are expanded later, once per instantiation, with the type
                 // parameters bound in the lisp environment

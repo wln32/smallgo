@@ -473,6 +473,13 @@ public sealed class Checker {
         string instanceName = InstanceName(Qualified(generic.Name, generic.File), argTypes);
         if (_result.Traits.TryGetValue(instanceName, out var existing)) return existing.Name;
 
+        // a trait's own type parameters carry the same constraints a class's or a function's do
+        // ('trait Holder[T: Show]'), and they gate the instantiation the same way: an instance whose
+        // arguments do not satisfy them does not exist, so nothing can name or implement it
+        if (!ConstraintsSatisfied(generic.TypeParams, argTypes, null, Qualified(generic.Name, generic.File), usePos, generic.File)) {
+            return null;
+        }
+
         var substitution = BuildSubstitution(generic.TypeParams, argTypes, usePos);
         var specialized = new Specializer(substitution).Trait(generic, instanceName);
         var info = new TraitInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
