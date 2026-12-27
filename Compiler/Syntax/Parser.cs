@@ -1286,25 +1286,27 @@ public sealed class Parser {
             case TokenKind.Func:
                 return ParseFuncLiteral();
 
+            // Every primary expression records where it ends: a '?' in the editor asks 'what type
+            // is the expression before this dot', and an expression with no end cannot be the answer.
             case TokenKind.Int:
                 Advance();
-                return new IntLit(token.Pos, long.Parse(token.Text, CultureInfo.InvariantCulture));
+                return Finish(new IntLit(token.Pos, long.Parse(token.Text, CultureInfo.InvariantCulture)));
 
             case TokenKind.Float:
                 Advance();
-                return new FloatLit(token.Pos, double.Parse(token.Text, CultureInfo.InvariantCulture));
+                return Finish(new FloatLit(token.Pos, double.Parse(token.Text, CultureInfo.InvariantCulture)));
 
             case TokenKind.String:
                 Advance();
-                return new StringLit(token.Pos, token.Text);
+                return Finish(new StringLit(token.Pos, token.Text));
 
             case TokenKind.Rune:
                 Advance();
-                return new RuneLit(token.Pos, int.Parse(token.Text, CultureInfo.InvariantCulture));
+                return Finish(new RuneLit(token.Pos, int.Parse(token.Text, CultureInfo.InvariantCulture)));
 
             case TokenKind.True:
                 Advance();
-                return new BoolLit(token.Pos, true);
+                return Finish(new BoolLit(token.Pos, true));
 
             case TokenKind.False:
                 Advance();
@@ -1312,7 +1314,7 @@ public sealed class Parser {
 
             case TokenKind.Nil:
                 Advance();
-                return new NilLit(token.Pos);
+                return Finish(new NilLit(token.Pos));
 
             case TokenKind.Comptime: {
                 Advance();
@@ -1331,7 +1333,7 @@ public sealed class Parser {
                 }
                 if (!_noLiteral && QualifiedLiteralAhead()) return ParseCompositeLiteral();
                 Advance();
-                return new IdentExpr(token.Pos, token.Text);
+                return Finish(new IdentExpr(token.Pos, token.Text));
             }
 
             case TokenKind.LParen: {

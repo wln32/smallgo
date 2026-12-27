@@ -6,8 +6,8 @@ import "std/strings"
 public func main() {
     parts := "a,b,c".Split(",")
     println(parts.Join("-"))
+    println("knot".ToUpper())
     s := "knot"
-    println(s.ToUpper())
     println(s[1:3])
     println(len(s))
 }

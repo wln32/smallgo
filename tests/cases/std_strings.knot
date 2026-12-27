@@ -64,4 +64,5 @@ public func main() {
     println("a".IsLetter(), "é".IsLetter())
     println("A".IsUpper(), "A".IsLower())
     println(" ".IsSpace(), "x".IsSpace())
+    
 }

@@ -231,13 +231,13 @@ $session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"
 # completion inside the import path offers the standard library
 $session += Frame ('{"jsonrpc":"2.0","id":90,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":3,"character":8}}}')
 # line 8 (0-based): println("knot".ToUpper()) - completion after the dot of a string value
-$session += Frame ('{"jsonrpc":"2.0","id":91,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":14}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":91,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":8,"character":19}}}')
 # hover and definition on ToUpper: the jump has to land in a file that exists
-$session += Frame ('{"jsonrpc":"2.0","id":92,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":93,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":92,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":8,"character":21}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":93,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":8,"character":21}}}')
 # rename must be refused: the library's source is not a file this program owns
-$session += Frame ('{"jsonrpc":"2.0","id":94,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":95,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16},"newName":"Cat"}}')
+$session += Frame ('{"jsonrpc":"2.0","id":94,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":8,"character":21}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":95,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":8,"character":21},"newName":"Cat"}}')
 # line 11 (0-based 10): println(s[1:3]) - the 's' of the substring is an ordinary identifier
 $session += Frame ('{"jsonrpc":"2.0","id":96,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":10,"character":12}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":97,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $stdUri + '"}}}')
@@ -682,7 +682,7 @@ $stdImportItem = @(($messages | Where-Object { $_.id -eq 90 } | Select-Object -F
 Check ($stdImportItem.detail -eq 'standard library') "stdlib: the import completion says it is the standard library"
 
 $stdMembers = @(($messages | Where-Object { $_.id -eq 91 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
-Check ($stdMembers -contains 'ToUpper') "stdlib: completion after a string offers the methods 'impl string' declares"
+Check ($stdMembers -contains 'ToUpper') "stdlib: completion after a string LITERAL offers the methods 'impl string' declares"
 Check ($stdMembers -contains 'Split') "stdlib: completion after a string offers all of them"
 Check ($stdMembers -notcontains 'Join') "stdlib: a List method is not offered on a string"
 

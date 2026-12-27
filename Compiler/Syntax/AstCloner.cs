@@ -189,7 +189,18 @@ public static class AstCloner {
         }
     }
 
+    /// <summary>
+    /// A copy of an expression. The span comes along with it: the checker records its answers
+    /// against the copy, and an editor asks those copies "what ends at this dot" - a copy with no
+    /// end would answer nothing ('"knot".ToUpper()' had no member completion for that reason).
+    /// </summary>
     public static Expr Expr(Expr expr) {
+        var copy = ExprCopy(expr);
+        copy.End = expr.End;
+        return copy;
+    }
+
+    private static Expr ExprCopy(Expr expr) {
         switch (expr) {
             case IntLit x: return new IntLit(x.Pos, x.Value);
             case FloatLit x: return new FloatLit(x.Pos, x.Value);

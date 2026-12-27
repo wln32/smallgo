@@ -146,7 +146,17 @@ internal sealed class Specializer {
         }
     }
 
+    /// <summary>
+    /// A copy of an expression, span and all: the checker hangs its answers on the copy, and an
+    /// editor asks those copies what ends at a dot (see <see cref="AstCloner.Expr"/>).
+    /// </summary>
     private Expr ExprCopy(Expr expr) {
+        var copy = ExprCopyCore(expr);
+        copy.End = expr.End;
+        return copy;
+    }
+
+    private Expr ExprCopyCore(Expr expr) {
         switch (expr) {
             case IntLit x: return new IntLit(x.Pos, x.Value);
             case FloatLit x: return new FloatLit(x.Pos, x.Value);
