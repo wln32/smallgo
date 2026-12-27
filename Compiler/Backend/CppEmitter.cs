@@ -248,7 +248,11 @@ public sealed class CppEmitter {
     private void RootLocal(string name, string cppType) {
         if (IsScalarCpp(cppType)) return;
         _rootedNames.Add(name);
-        Line($"kn_fr_.add((void*)&{name}, KnTrace<{cppType}>::desc());");
+        // The index is the emitter's own: the frame is a run of slots, and this variable always
+        // lives in the same one of them, however many times a loop runs the declaration. The slot
+        // is only written when the type can hold a pointer at all - '(int64, bool)' and
+        // 'Nullable[int64]' have none, so registering them would tell the collector nothing.
+        Line($"if constexpr (KnTrace<{cppType}>::has_ptrs) kn_fr_.add({_gcSlots}, (void*)&{name}, KnTrace<{cppType}>::desc());");
         _gcSlots++;
     }
     private string Cpp(KnType t) {
@@ -658,7 +662,7 @@ public sealed class CppEmitter {
         }
         BindParameters(fn);
         EmitDeferScope(fn.Decl.Body);
-        _fn.Insert(0, $"    {FrameDecl()}\n");
+        OpenFrame();
         sb.Append(_fn).Append("}\n\n");
         _bodies.Append(sb);
     }
@@ -737,8 +741,7 @@ public sealed class CppEmitter {
             string value = ExprInto(global.Init, global.Type);
             Line($"{_globalId[global.Name]} = {value};");
         }
-        // an initialiser may allocate, so this is a frame like any other
-        _fn.Insert(0, $"    {FrameDecl()}\n");
+        OpenFrame();
         sb.Append(_fn);
         sb.Append("}\n\n");
         _bodies.Append(sb);
@@ -777,8 +780,7 @@ public sealed class CppEmitter {
         sb.Append(") {\n");
         BindParameters(fn);
         EmitDeferScope(fn.Decl.Body);
-        // the frame is declared once the body has said how many roots it registers
-        _fn.Insert(0, $"    {FrameDecl()}\n");
+        OpenFrame();
         sb.Append(_fn).Append("}\n\n");
         _bodies.Append(sb);
     }
@@ -830,7 +832,7 @@ public sealed class CppEmitter {
         Bind("this", "this");
         BindParameters(method);
         EmitDeferScope(method.Decl.Body);
-        _fn.Insert(0, $"    {FrameDecl()}\n");
+        OpenFrame();
         sb.Append(_fn).Append("}\n\n");
         _bodies.Append(sb);
     }
@@ -2390,10 +2392,19 @@ public sealed class CppEmitter {
     private readonly List<(string Name, string CppType)> _materialized = new();
 
     /// <summary>The frame a function opens: a slot array on its own stack plus the guard.</summary>
-    private string FrameDecl() {
-        int n = _gcSlots > 0 ? _gcSlots : 1;
-        return $"GcRef kn_slots_[{n}]; GcFrame kn_fr_(kn_slots_, {n});";
+    /// <summary>
+    /// The frame a function opens: a run of _gcSlots roots in the one global array. A function with
+    /// no roots gets nothing at all - no frame, no array, no call on entry or exit.
+    /// </summary>
+    /// <summary>
+    /// Puts the frame at the top of the function body, now that the body has said how many roots it
+    /// registers. A body with none gets no frame at all.
+    /// </summary>
+    private void OpenFrame() {
+        string decl = FrameDecl();
+        if (decl.Length > 0) _fn.Insert(0, $"    {decl}\n");
     }
+    private string FrameDecl() => _gcSlots > 0 ? $"GcFrame kn_fr_({_gcSlots});" : "";
 
     private string Temp(string type, string init) {
         string name = $"t{_temp++}";

@@ -139,9 +139,10 @@ static char* kn_copy_message(const char* message) {
  * nowhere else: in the locals of a frame, in the globals, and in the fields of the objects it
  * allocated. So the collector is told about all three instead of guessing:
  *
- *   stack    GcFrame - one per function, holding the *addresses* of the variables that may point
- *            at an object. An address, not the value: a variable assigned a new object is still
- *            the same slot, so a reassignment costs nothing and can never be missed.
+ *   stack    kn_roots, one array for every frame: each function opens a run of slots, writes the
+ *            *addresses* of its variables into it, and closes the run when it returns. An address,
+ *            not the value: a variable assigned a new object is still the same slot, so a
+ *            reassignment costs nothing and can never be missed.
  *   globals  the array the generated main hands to kn_gc_register_globals() at startup.
  *   heap     the objects themselves, walked through a GcDesc each: which words are pointers.
  *
@@ -164,55 +165,50 @@ struct GcRef {
     const GcDesc* desc;
 };
 
-/* The innermost frame: a thread has one chain of them, and the collector walks it from here. */
-struct GcFrame;
-static GcFrame* kn_frame = nullptr;
+/* Every frame's roots live in this one array, and the collector reads it from 0 to the cursor:
+   there is no chain of frames to walk and nothing per frame to allocate.
 
-/* A frame: a fixed array of roots on the stack of the function that owns it, plus a spill list on
-   the C heap for the rare frame that outgrows it. The spill list is malloc'd, never allocated from
-   the collected heap: adding a root must not be able to trigger a collection, or the very pointer
-   being added could be collected on the way in. */
-struct GcFrame {
-    GcFrame* prev;
-    GcRef*   slots;
-    int      count;
-    int      cap;
-    GcRef*   spill;
-    int      spillCount;
-    int      spillCap;
+   A function opens a run of slots on entry, writes its variables into that run by index while it
+   runs, and closes the run on exit. The indices are static - the generator knows the index of every
+   variable it registers - so a loop body rewrites the same slots instead of pushing new ones, and
+   the array only grows when the recursion gets deeper than it ever has been. */
+class GcRoots {
+public:
+    std::size_t open(std::size_t n) {
+        std::size_t saved = top_;
+        if (slots_.size() < saved + n) slots_.resize(saved + n, GcRef{ nullptr, nullptr });
+        top_ = saved + n;
+        return saved;
+    }
+    void close(std::size_t saved) { top_ = saved; }
+    void set(std::size_t saved, int index, void* base, const GcDesc* desc) {
+        slots_[saved + (std::size_t)index] = GcRef{ base, desc };
+    }
+    std::size_t size() const { return top_; }
+    GcRef at(std::size_t i) const { return slots_[i]; }
 
-    GcFrame(GcRef* buf, int n)
-        : prev(kn_frame), slots(buf), count(0), cap(n), spill(nullptr), spillCount(0), spillCap(0) {
-        kn_frame = this;
-    }
-    ~GcFrame() {
-        kn_frame = prev;
-        if (spill) std::free(spill);
-    }
+private:
+    std::vector<GcRef> slots_;      /* only ever grows: a slot is written, never pushed */
+    std::size_t        top_ = 0;    /* how many of them a frame is using right now */
+};
+
+static GcRoots kn_roots;
+
+/* A frame is a mark on that array. It is RAII on purpose: a return, a break, and a panic unwinding
+   all run the destructor, so "the function has left, its roots are gone" holds on every path out
+   without a single call next to a return. */
+class GcFrame {
+public:
+    explicit GcFrame(int slots) : saved_(kn_roots.open((std::size_t)slots)) {}
+    ~GcFrame() { kn_roots.close(saved_); }
     GcFrame(const GcFrame&) = delete;
     GcFrame& operator=(const GcFrame&) = delete;
 
-    /* Adding the same variable twice does nothing: a loop body runs the same declaration again and
-       again, and its variable is the same address every time. That the address *is* the identity is
-       what keeps a frame a handful of entries instead of one per iteration. */
-    void add(void* base, const GcDesc* desc) {
-        for (int i = 0; i < count; i++) if (slots[i].base == base) return;
-        for (int i = 0; i < spillCount; i++) if (spill[i].base == base) return;
-        GcRef ref{ base, desc };
-        if (count < cap) { slots[count++] = ref; return; }
-        if (spillCount == spillCap) {
-            int next = spillCap ? spillCap * 2 : 8;
-            GcRef* grown = (GcRef*)std::realloc(spill, (std::size_t)next * sizeof(GcRef));
-            if (!grown) kn_oom();
-            spill = grown;
-            spillCap = next;
-        }
-        spill[spillCount++] = ref;
-    }
-    int size() const { return count + spillCount; }
-    GcRef at(int i) const { return i < count ? slots[i] : spill[i - count]; }
-};
+    void add(int index, void* base, const GcDesc* desc) { kn_roots.set(saved_, index, base, desc); }
 
+private:
+    std::size_t saved_;
+};
 /* A global whose words need scanning: where it is and how to read it. A plain 'KnList<T>*' global
    is one slot at offset 0; a global of a value type that holds pointers - a KnString, a tuple - is
    described the way an object is. */
@@ -389,19 +385,16 @@ static void kn_collect() {
     kn_collections++;
     bool trace = false;
     if (const char* t = std::getenv("KNOT_GC_TRACE")) trace = t[0] == '1';
-    int frameCount = 0, rootCount = 0;
+    int rootCount = 0;
     std::vector<void*> work;                       /* malloc'd on purpose: never the collected heap */
-    for (GcFrame* f = kn_frame; f; f = f->prev) {
-        frameCount++;
-        for (int i = 0; i < f->size(); i++) {
-            rootCount++;
-            GcRef ref = f->at(i);
-            kn_scan(ref.desc, (char*)ref.base, 0, work);
-        }
+    for (std::size_t i = 0; i < kn_roots.size(); i++) {
+        rootCount++;
+        GcRef ref = kn_roots.at(i);
+        kn_scan(ref.desc, (char*)ref.base, 0, work);
     }
     if (trace) {
-        std::fprintf(stderr, "[gc] collect %zu: %d frames, %d roots, %zu marked, live so far %zu bytes\n",
-                     kn_collections, frameCount, rootCount, work.size(), kn_live_bytes);
+        std::fprintf(stderr, "[gc] collect %zu: %d roots, %zu marked, live so far %zu bytes\n",
+                     kn_collections, rootCount, work.size(), kn_live_bytes);
         std::fflush(stderr);
     }
     for (int i = 0; i < kn_global_root_count; i++) {
@@ -531,9 +524,8 @@ static void* kn_alloc_array(std::size_t bytes, const GcDesc* arrayDesc) {
 template <class T, class... A>
 static T* kn_new(A&&... args) {
     T* p = (T*)kn_gc_alloc(sizeof(T), KnTrace<T>::desc());
-    GcRef slot[1];
-    GcFrame frame(slot, 1);
-    frame.add((void*)&p, KnTrace<T*>::desc());
+    GcFrame frame(1);
+    frame.add(0, (void*)&p, &kGcPointer);
     new (p) T(std::forward<A>(args)...);
     return p;
 }
@@ -541,7 +533,6 @@ static T* kn_new(A&&... args) {
 /* ---- what the generated program calls ---- */
 
 static void kn_gc_init() {
-    kn_frame = nullptr;
     if (const char* stress = std::getenv("KNOT_GC_STRESS")) kn_gc_stress = stress[0] == '1';
     if (const char* stats = std::getenv("KNOT_GC_STATS")) {
         if (stats[0] == '1') {

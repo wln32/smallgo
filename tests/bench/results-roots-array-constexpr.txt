@@ -1,0 +1,14 @@
+== roots-array-constexpr  (knot.exe)
+program        build       peak MiB       ms  output
+b1_strings     plain       266.0      497  131072000
+b1_strings     gc            8.0      182  131072000
+               stats: [gc] 1 live, 65553 bytes live, 63 collections, 261372495 bytes freed
+b2_lists       plain       219.8      680  1500000
+b2_lists       gc            7.8      311  1500000
+               stats: [gc] 30 live, 1256 bytes live, 54 collections, 181642940 bytes freed
+b3_chain       plain       135.4      144  3000000
+b3_chain       gc            9.9      160  3000000
+               stats: [gc] 42834 live, 1713360 bytes live, 35 collections, 118000000 bytes freed
+b4_live        plain        23.4       43  307200 | 200000 | item-199999
+b4_live        gc           24.3       69  307200 | 200000 | item-199999
+               stats: [gc] 200003 live, 11780931 bytes live, 6 collections, 11264128 bytes freed

@@ -328,10 +328,14 @@ KnFn0_R_i64 t1 = {}; t1.thunk = &knf_closure_10; t1.env = t0; t1.name = "closure
 
 **根只有三处**，所以收集器不用猜：
 
-- **栈**：每个函数开头一个 `GcFrame`，登记的是**变量的地址**（`GcRef{ base, desc }`）。地址就是根，
-  赋值不需要任何指令，也永远不会漏。
+- **栈**：所有帧的根放在一个数组里（`GcRoots`，0..游标 是活的）。函数进门时 `GcFrame` 向前挪一段
+  槽位、出门时 RAII 回退；槽里存的是**变量的地址**（`GcRef{ base, desc }`），下标由生成器静态给出，
+  所以循环体是重写同一格而不是每次 push。地址就是根，赋值不需要任何指令，也永远不会漏。
 - **全局**：生成的 `kn_global_roots[]`，`main` 里 `kn_gc_register_globals(...)` 注册一次。
 - **堆**：每个对象带一个描述符，说清哪些字是指针。
+
+没有根的函数一行帧都不发；结构里没有指针的量（`(int64, bool)`、`Nullable[int64]`）在登记处被
+`if constexpr (KnTrace<T>::has_ptrs)` 直接折掉。
 
 **描述符**由 `KnTrace<T>` 给出（`has_ptrs` / `nslots` / `collect` / `desc()` / `array_desc()`），
 偏移全部来自 C++ 编译器自己的 `offsetof`：生成器给每个类、元组、闭包环境、defer 环境、函数值各发
