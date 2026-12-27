@@ -83,21 +83,24 @@ public sealed class Interpreter {
     ///     argument list, and a generic call no longer has to build its instantiation name.
     /// </summary>
     private void PrepareAst() {
-        foreach (var (node, type) in _info.Types) {
+        // one pass over what the checker recorded: every node it annotated is visited once, and
+        // both answers (a coercion, a callee) come out of the same visit
+        foreach (var (node, info) in _info.Annotated) {
             if (node is not Expr expr) continue;
-            expr.Coercion = type.Kind switch {
-                TypeKind.Int32 => CoerceKind.Int32,
-                TypeKind.Int => CoerceKind.Int,
-                TypeKind.Float or TypeKind.UntypedFloat => CoerceKind.Float,
-                _ => CoerceKind.None,
-            };
-            if (expr is IdentExpr id) id.ResolvedName = NameIn(id.Name, id.Pos.File);
-        }
-        foreach (var (node, resolved) in _info.PackageRefs) {
-            if (node is not CallExpr call) continue;
-            if (!_info.Functions.TryGetValue(resolved, out var function)) continue;
-            call.CalleeIndex = _callees.Count;
-            _callees.Add(function);
+            if (info.Type is { } type) {
+                expr.Coercion = type.Kind switch {
+                    TypeKind.Int32 => CoerceKind.Int32,
+                    TypeKind.Int => CoerceKind.Int,
+                    TypeKind.Float or TypeKind.UntypedFloat => CoerceKind.Float,
+                    _ => CoerceKind.None,
+                };
+                if (expr is IdentExpr id) id.ResolvedName = NameIn(id.Name, id.Pos.File);
+            }
+            if (info.PackageRef is { } resolved && expr is CallExpr call &&
+                _info.Functions.TryGetValue(resolved, out var function)) {
+                call.CalleeIndex = _callees.Count;
+                _callees.Add(function);
+            }
         }
     }
 
@@ -265,7 +268,7 @@ public sealed class Interpreter {
                 if (v.Init != null) {
                     value = Eval(v.Init, env);
                 } else {
-                    value = _info.Types.TryGetValue(v, out var t) ? KnValue.Zero(t) : KnValue.Nil;
+                    value = _info.TypeOf(v) is { } t ? KnValue.Zero(t) : KnValue.Nil;
                 }
                 env.Define(v.Name, value);
                 break;
@@ -451,8 +454,8 @@ public sealed class Interpreter {
 
         // An iterator: call Next() until it says the sequence is over. The loop needs no check for
         // a nil List or Map - a nil iterator is a nil receiver, which is an error like any other.
-        if (_info.RangeIterators.TryGetValue(range, out var iterator)) {
-            string subjectName = _info.Types.TryGetValue(range.Subject, out var subjectStatic)
+        if (_info.RangeIteratorAt(range) is { } iterator) {
+            string subjectName = _info.TypeOf(range.Subject) is { } subjectStatic
                 ? subjectStatic.Display : "value";
             if (subject.Kind == KnKind.Nil) {
                 throw new KnRuntimeError(range.Pos,
@@ -628,7 +631,7 @@ public sealed class Interpreter {
                     CallIndexer(container.ObjectValue!, idx, env, value, idx.Pos);
                     break;
                 }
-                if (container.Kind == KnKind.Nil && _info.Types.TryGetValue(idx.Target, out var classType) && classType.IsClass) {
+                if (container.Kind == KnKind.Nil && _info.TypeOf(idx.Target) is { } classType && classType.IsClass) {
                     throw new KnRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {classType.Display}");
                 }
                 var index = Eval(idx.Indices[0], env);
@@ -647,7 +650,7 @@ public sealed class Interpreter {
                     break;
                 }
                 if (container.Kind == KnKind.Nil) {
-                    if (_info.Types.TryGetValue(idx.Target, out var targetType) && targetType.Kind == TypeKind.Map) {
+                    if (_info.TypeOf(idx.Target) is { } targetType && targetType.Kind == TypeKind.Map) {
                         throw new KnRuntimeError(idx.Pos, "assignment to entry in a nil map (create one with Map[K, V]{})");
                     }
                     throw new KnRuntimeError(idx.Pos, "index out of range: cannot assign into a nil list");
@@ -836,7 +839,7 @@ public sealed class Interpreter {
     /// variable changes the variable the enclosing function sees.
     /// </summary>
     private KnValue EvalFuncLiteral(FuncLitExpr lit, Env env) {
-        if (!_info.Literals.TryGetValue(lit, out var info)) {
+        if (_info.LiteralAt(lit) is not { } info) {
             throw new KnRuntimeError(lit.Pos, "internal error: a function literal was not checked");
         }
         return KnValue.Closure(info, env);
@@ -851,7 +854,7 @@ public sealed class Interpreter {
         return ExecuteBody(fn, env, callPos);
     }
     private KnValue EvalIs(IsExpr isExpr, Env env) {
-        if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return KnValue.Bool(false);
+        if (_info.IsCheckAt(isExpr) is not { } check) return KnValue.Bool(false);
         if (check.Static) return KnValue.Bool(check.Result);
         return KnValue.Bool(MatchesType(Eval(isExpr.Target, env), check.Type));
     }
@@ -871,7 +874,7 @@ public sealed class Interpreter {
     }
     private KnValue EvalSelector(SelectorExpr sel, Env env) {
         // 'shapes.Limit': the package name is not a value, the checker recorded what it resolved to
-        if (_info.PackageRefs.TryGetValue(sel, out var packageGlobal)) {
+        if (_info.PackageRefOf(sel) is { } packageGlobal) {
             // 'Point.new' / 'shapes.Distance' as a value is a function, everything else is a global
             if (_info.Functions.TryGetValue(packageGlobal, out var resolvedFunction)) {
                 return KnValue.Function(resolvedFunction);
@@ -883,14 +886,14 @@ public sealed class Interpreter {
 
         // tuple element access: the checker recorded which element this selector means
         if (target.Kind == KnKind.Tuple) {
-            if (_info.TupleIndices.TryGetValue(sel, out int tupleIndex)) {
+            if (_info.TupleIndexOf(sel) is var tupleIndex && tupleIndex >= 0) {
                 return target.TupleItems![tupleIndex];
             }
             throw new KnRuntimeError(sel.Pos, $"internal error: unresolved tuple element '{sel.Name}'");
         }
 
         // Nullable[T] members (C# aligned): a Nullable value is either nil or the inner value
-        if (_info.Types.TryGetValue(sel.Target, out var targetType) && targetType.IsNullableType) {
+        if (_info.TypeOf(sel.Target) is { } targetType && targetType.IsNullableType) {
             switch (sel.Name) {
                 case "HasValue": return KnValue.Bool(target.Kind != KnKind.Nil);
                 case "Value":
@@ -903,7 +906,7 @@ public sealed class Interpreter {
 
         if (target.Kind == KnKind.Nil) {
             // '?.' starts a null-safe chain; the rest of a chain is skipped once it produced nil
-            if (sel.IsNullSafe || _info.Nullable.Contains(sel)) return KnValue.Nil;
+            if (sel.IsNullSafe || _info.IsNullable(sel)) return KnValue.Nil;
             throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot read property '{sel.Name}' of a nil {TypeName(sel.Target)}");
         }
         if (target.Kind != KnKind.Object) {
@@ -915,7 +918,7 @@ public sealed class Interpreter {
 
     private KnValue EvalClassLiteral(ClassLitExpr cl, Env env) {
         // the checker recorded which class the literal builds (its name may be package-qualified)
-        string className = _info.PackageRefs.TryGetValue(cl, out var resolved) ? resolved : MapName(cl.ClassName);
+        string className = _info.PackageRefOf(cl) is { } resolved ? resolved : MapName(cl.ClassName);
         if (!_info.Classes.TryGetValue(className, out var cls)) {
             throw new KnRuntimeError(cl.Pos, $"internal error: unknown class '{className}'");
         }
@@ -960,7 +963,7 @@ public sealed class Interpreter {
             var obj = target.ObjectValue!;
             return CallIndexer(obj, idx, env, null, idx.Pos);
         }
-        if (target.Kind == KnKind.Nil && _info.Types.TryGetValue(idx.Target, out var nullType) && nullType.IsClass) {
+        if (target.Kind == KnKind.Nil && _info.TypeOf(idx.Target) is { } nullType && nullType.IsClass) {
             throw new KnRuntimeError(idx.Pos, $"nil pointer dereference: cannot index a nil {nullType.Display}");
         }
 
@@ -991,15 +994,15 @@ public sealed class Interpreter {
         if (target.Kind == KnKind.Map) {            var key = KnMapKey.Of(index, idx.Pos);
             if (target.MapValue!.TryGetValue(key, out var value)) return value;
             // a missing key reads as the zero value of the map's value type
-            return _info.Types.TryGetValue(idx, out var elemType) ? KnValue.Zero(elemType) : KnValue.Nil;
+            return _info.TypeOf(idx) is { } elemType ? KnValue.Zero(elemType) : KnValue.Nil;
         }
 
         if (target.Kind == KnKind.Nil) {
             // reading from a nil map yields the zero value; indexing a nil list is an error
-            if (_info.Types.TryGetValue(idx.Target, out var targetType) && targetType.Kind != TypeKind.Map) {
+            if (_info.TypeOf(idx.Target) is { } targetType && targetType.Kind != TypeKind.Map) {
                 throw new KnRuntimeError(idx.Pos, $"index out of range: cannot index a nil {targetType.Display}");
             }
-            return _info.Types.TryGetValue(idx, out var nilElem) ? KnValue.Zero(nilElem) : KnValue.Nil;
+            return _info.TypeOf(idx) is { } nilElem ? KnValue.Zero(nilElem) : KnValue.Nil;
         }
 
         throw new KnRuntimeError(idx.Pos, $"internal error: cannot index {TypeWords.Describe(target.Kind)}");
@@ -1093,7 +1096,7 @@ public sealed class Interpreter {
     }
 
     private KnValue EvalTupleLiteral(TupleLitExpr lit, Env env) {
-        if (!_info.Types.TryGetValue(lit, out var type) || !type.IsTuple) {
+        if (_info.TypeOf(lit) is not { } type || !type.IsTuple) {
             throw new KnRuntimeError(lit.Pos, "internal error: tuple literal without a tuple type");
         }
         var names = type.ElementNames;
@@ -1157,7 +1160,7 @@ public sealed class Interpreter {
 
             // a static function of the class the caller belongs to, called by its bare name
             // ('new(0, 0)' inside 'Point.new'); the checker recorded which function it is
-            if (_info.PackageRefs.TryGetValue(call, out var staticFunction) &&
+            if (_info.PackageRefOf(call) is { } staticFunction &&
                 _info.Functions.TryGetValue(staticFunction, out var sibling)) {
                 return CallFunction(sibling, EvalArgs(call.Args, env), call.Pos);
             }
@@ -1187,7 +1190,7 @@ public sealed class Interpreter {
 
         if (call.Callee is SelectorExpr sel) {
             // 'shapes.Distance(a, b)': a function of an imported package
-            if (_info.PackageRefs.TryGetValue(call, out var packageFunction)) {
+            if (_info.PackageRefOf(call) is { } packageFunction) {
                 if (_info.Functions.TryGetValue(packageFunction, out var imported)) {
                     return CallFunction(imported, EvalArgs(call.Args, env), call.Pos);
                 }
@@ -1196,7 +1199,7 @@ public sealed class Interpreter {
 
             var target = Eval(sel.Target, env);
             if (target.Kind == KnKind.Nil) {
-                if (sel.IsNullSafe || _info.Nullable.Contains(call)) return KnValue.Nil;
+                if (sel.IsNullSafe || _info.IsNullable(call)) return KnValue.Nil;
                 throw new KnRuntimeError(sel.Pos, $"nil pointer dereference: cannot call method '{sel.Name}' on a nil {TypeName(sel.Target)}");
             }
             if (target.Kind != KnKind.Object) {
@@ -1296,7 +1299,7 @@ public sealed class Interpreter {
                 pending.Args = EvalArgs(call.Args, env);
                 return pending;
             }
-            if (_info.PackageRefs.TryGetValue(call, out var resolved) &&
+            if (_info.PackageRefOf(call) is { } resolved &&
                 _info.Functions.TryGetValue(resolved, out var recorded)) {
                 pending.Function = recorded;               // a static function, or one of a package
                 pending.Args = EvalArgs(call.Args, env);
@@ -1316,7 +1319,7 @@ public sealed class Interpreter {
                 }
             }
         } else if (call.Callee is SelectorExpr sel) {
-            if (_info.PackageRefs.TryGetValue(call, out var resolvedPackage) &&
+            if (_info.PackageRefOf(call) is { } resolvedPackage &&
                 _info.Functions.TryGetValue(resolvedPackage, out var packageFunction)) {
                 pending.Function = packageFunction;
                 pending.Args = EvalArgs(call.Args, env);
@@ -1488,7 +1491,7 @@ public sealed class Interpreter {
     }
 
     private string TypeName(Expr target) {
-        return _info.Types.TryGetValue(target, out var t) ? t.Display : "value";
+        return _info.TypeOf(target) is { } t ? t.Display : "value";
     }
 
     /// <summary>Keeps only the low 32 bits, sign-extended - what an int32 operation does.</summary>

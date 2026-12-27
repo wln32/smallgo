@@ -775,7 +775,7 @@ public sealed class Checker {
         if (c.TypeArgs.Count > 0) {
             Error(c.Pos, $"'{cls.Name}.{sel.Name}' is not generic: remove the type arguments");
         }
-        _result.PackageRefs[c] = key;
+        _result.For(c).PackageRef = key;
         CheckArguments(c, $"{cls.Name}.{sel.Name}", fn.ParamTypes);
         return fn.ReturnType;
     }
@@ -788,7 +788,7 @@ public sealed class Checker {
             Error(sel.Pos, $"class '{cls.Name}' has no static function '{sel.Name}'");
             return KnType.Error;
         }
-        _result.PackageRefs[sel] = key;
+        _result.For(sel).PackageRef = key;
         return KnType.FunctionOf(fn.ParamTypes.ToList(), fn.ReturnType);
     }
 
@@ -2378,7 +2378,7 @@ public sealed class Checker {
                 if (!_scope.Define(v.Name, type, v.IsConst, localSymbol)) {
                     Error(v.NamePos.Line > 0 ? v.NamePos : v.Pos, $"'{v.Name}' is already declared in this block");
                 }
-                _result.Types[v] = type;
+                _result.For(v).Type = type;
                 break;
             }
 
@@ -2390,7 +2390,7 @@ public sealed class Checker {
                 if (!_scope.Define(sd.Name, type, isConst: false, shortSymbol)) {
                     Error(sd.Pos, $"'{sd.Name}' is already declared in this block");
                 }
-                _result.Types[sd] = type;
+                _result.For(sd).Type = type;
                 break;
             }
 
@@ -2403,7 +2403,7 @@ public sealed class Checker {
                 if (targetType.Kind != TypeKind.Error && !targetType.IsNumeric) {
                     Error(id.Pos, $"operator '{(id.IsIncrement ? "++" : "--")}' is not defined for type {targetType.Display}");
                 }
-                _result.Types[id] = targetType;
+                _result.For(id).Type = targetType;
                 break;
             }
 
@@ -2487,7 +2487,7 @@ public sealed class Checker {
                         keyType = element;
                         valueType = element;
                     }
-                    _result.RangeIterators[r] = record;
+                    _result.For(r).Range = record;
                 } else if (subjectType.Kind != TypeKind.Error) {
                     Error(r.Pos, $"cannot range over {subjectType.Display} (List[T], Map[K, V], string, a count " +
                                  $"(int64 or int32) and an iterator - a class or trait with 'func Next() (T, bool)' - can be ranged over)");
@@ -2573,7 +2573,7 @@ public sealed class Checker {
 
             case MultiAssignStmt m: {
                 var valueType = CheckExpr(m.Value);
-                _result.Types[m] = KnType.Void;
+                _result.For(m).Type = KnType.Void;
                 if (valueType.Kind == TypeKind.Error) break;
                 if (!valueType.IsTuple) {
                     Error(m.Pos, $"{valueType.Display} is not a tuple: 'a, b := ...' needs a Tuple[T1, T2] on the right side");
@@ -2636,7 +2636,7 @@ public sealed class Checker {
         var targetType = CheckAssignTarget(a.Target);
         var valueType = CheckExpr(a.Value);
         if (targetType.Kind == TypeKind.Error || valueType.Kind == TypeKind.Error) {
-            _result.Types[a] = targetType;
+            _result.For(a).Type = targetType;
             return;
         }
         if (a.Op == "=") {
@@ -2652,7 +2652,7 @@ public sealed class Checker {
         } else {
             Error(a.Pos, $"invalid operation: {targetType.Display} {a.Op} {valueType.Display}");
         }
-        _result.Types[a] = targetType;
+        _result.For(a).Type = targetType;
     }
 
     private KnType CheckAssignTarget(Expr target) {
@@ -2661,13 +2661,13 @@ public sealed class Checker {
                 var local = _scope.Lookup(id.Name);
                 if (local != null) {
                     if (local.IsConst) Error(id.Pos, $"cannot assign to constant '{id.Name}'");
-                    _result.Types[id] = local.Type;
+                    _result.For(id).Type = local.Type;
                     return local.Type;
                 }
                 if (_result.Globals.TryGetValue(id.Name, out var g)) {
                     if (g.IsConst) Error(id.Pos, $"cannot assign to constant '{id.Name}'");
                     CheckGlobalVisibility(g, id.Pos);
-                    _result.Types[id] = g.Type;
+                    _result.For(id).Type = g.Type;
                     return g.Type;
                 }
                 Error(id.Pos, $"undefined: {id.Name}");
@@ -2738,20 +2738,20 @@ public sealed class Checker {
     // ------------------------------------------------------------ expressions
 
     private KnType Set(Expr e, KnType t) {
-        _result.Types[e] = t;
+        _result.For(e).Type = t;
         return t;
     }
 
     /// <summary>True when the expression is the result of a <c>?.</c> chain and may be nil.</summary>
-    private bool IsNullable(Expr e) => _result.Nullable.Contains(e);
+    private bool IsNullable(Expr e) => _result.IsNullable(e);
 
-    private void MarkNullable(Expr e) => _result.Nullable.Add(e);
+    private void MarkNullable(Expr e) => _result.For(e).Nullable = true;
 
 
 
     private KnType CheckExpr(Expr e) {
         var t = CheckExprCore(e);
-        _result.Types[e] = t;
+        _result.For(e).Type = t;
         return t;
     }
 
@@ -3456,7 +3456,7 @@ public sealed class Checker {
         // the sibling 'new(0, 0)' needs no class name
         if (SiblingStatic(name) is { } sibling) {
             UseSymbol(name, id.Pos, sibling.Symbol);
-            _result.PackageRefs[c] = sibling.Name;
+            _result.For(c).PackageRef = sibling.Name;
             CheckArguments(c, sibling.DisplayName, sibling.ParamTypes);
             return sibling.ReturnType;
         }
@@ -3490,7 +3490,7 @@ public sealed class Checker {
                 return KnType.Error;
             }
             CheckArguments(c, InstanceName(LocalRef(name), argTypes), instance.ParamTypes);
-            _result.PackageRefs[c] = instance.Name;      // the instance this call is, for the interpreter
+            _result.For(c).PackageRef = instance.Name;      // the instance this call is, for the interpreter
             return instance.ReturnType;
         }
 
@@ -3508,7 +3508,7 @@ public sealed class Checker {
                 Error(id.Pos, $"function '{name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
             }
             CheckArguments(c, name, fn.ParamTypes);
-            _result.PackageRefs[c] = fn.Name;            // the function this call is, for the interpreter
+            _result.For(c).PackageRef = fn.Name;            // the function this call is, for the interpreter
             return fn.ReturnType;
         }
 
@@ -3605,7 +3605,7 @@ public sealed class Checker {
             CheckExpr(c.Args[i]);
             Pin(c.Args[i], instance.ParamTypes[i], c.Args[i].Pos, $"argument {i} of '{sel.Name}'");
         }
-        _result.PackageRefs[c] = instance.Name;
+        _result.For(c).PackageRef = instance.Name;
         return instance.ReturnType;
     }
 
@@ -3694,7 +3694,7 @@ public sealed class Checker {
 
         if (_result.Globals.TryGetValue(qualified, out var global)) {
             UseSymbol(sel.Name, namePos, global.Symbol);
-            _result.PackageRefs[sel] = qualified;
+            _result.For(sel).PackageRef = qualified;
             if (!Visible(global.IsPublic, global.File)) {
                 Error(sel.Pos, $"'{sel.Name}' is private to package '{PackageOf(global.File)}' (declared in {global.File})");
                 return KnType.Error;
@@ -3750,13 +3750,13 @@ public sealed class Checker {
                 return KnType.Error;
             }
             CheckArguments(c, InstanceName(qualified, argTypes), instance.ParamTypes);
-            _result.PackageRefs[c] = instance.Name;
+            _result.For(c).PackageRef = instance.Name;
             return instance.ReturnType;
         }
 
         if (_result.Functions.TryGetValue(qualified, out var fn)) {
             UseSymbol(sel.Name, namePos, fn.Symbol);
-            _result.PackageRefs[c] = fn.Name;
+            _result.For(c).PackageRef = fn.Name;
             if (!Visible(fn.IsPublic, fn.File)) {
                 Error(sel.Pos, $"function '{sel.Name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
             }
@@ -3804,7 +3804,7 @@ public sealed class Checker {
             ParamTypes = parameters.ToArray(),
             ReturnType = returnType,
         };
-        _result.Literals[lit] = info;
+        _result.For(lit).Literal = info;
 
         // the body is checked with the enclosing scope as its parent
         var savedScope = _scope;
@@ -3843,7 +3843,7 @@ public sealed class Checker {
         var target = CheckExpr(isExpr.Target);
         var wanted = ResolveType(isExpr.Type);
         var check = new IsCheck(wanted);
-        _result.IsChecks[isExpr] = check;
+        _result.For(isExpr).Is = check;
         if (target.Kind == TypeKind.Error || wanted.Kind == TypeKind.Error) {
             check.Static = true;
             return Set(isExpr, KnType.Bool);
@@ -3903,7 +3903,7 @@ public sealed class Checker {
         }
         if (cond is not IsExpr isExpr || isExpr.Target is not IdentExpr id) return null;
         if (negated == !flipped) return null;                    // narrowing belongs to the other branch
-        if (!_result.IsChecks.TryGetValue(isExpr, out var check)) return null;
+        if (_result.IsCheckAt(isExpr) is not { } check) return null;
         if (check.Static) return null;                            // nothing to narrow: it was already decided
         if (check.Type.Kind == TypeKind.Error || check.Type.IsTrait) return null;   // only a class/builtin type
         return (id.Name, check.Type);
@@ -3952,7 +3952,7 @@ public sealed class Checker {
                 Error(sel.Pos, $"{targetType.Display} has no element '{sel.Name}'{hint}");
                 return KnType.Error;
             }
-            _result.TupleIndices[sel] = elementIndex;
+            _result.For(sel).TupleIndex = elementIndex;
             return targetType.Elements![elementIndex];
         }
 
@@ -4225,7 +4225,7 @@ public sealed class Checker {
             return KnType.Error;
         }
         var cls = _result.Classes[literalType.ClassName!];
-        _result.PackageRefs[cl] = cls.Name;      // the literal builds this class, whatever its local name
+        _result.For(cl).PackageRef = cls.Name;      // the literal builds this class, whatever its local name
         if (!Visible(cls.IsPublic, cls.File)) {
             Error(cl.Pos, $"class '{cls.Name}' is private to package '{PackageOf(cls.File)}' (declared in {cls.File})");
         }
@@ -4279,7 +4279,7 @@ public sealed class Checker {
     /// required. Untyped constants are converted (and their operand subtrees pinned with them).
     /// </summary>
     private void Pin(Expr e, KnType target, SourcePos usePos, string context) {
-        if (!_result.Types.TryGetValue(e, out var t)) return;
+        if (_result.TypeOf(e) is not { } t) return;
         if (t.Kind == TypeKind.Error || target.Kind == TypeKind.Error) return;
         if (t.SameAs(target)) return;
         if (t.Kind == TypeKind.Nil && (target.IsReference || target.IsNullableType)) return;
@@ -4299,7 +4299,7 @@ public sealed class Checker {
         if (target.IsNullableType && t.IsUntyped) {
             var lifted = target.Underlying!;
             if (lifted.Kind is TypeKind.Int or TypeKind.Int32 or TypeKind.Float) {
-                _result.Types[e] = lifted;
+                _result.For(e).Type = lifted;
                 PinChildren(e, lifted, context);
                 return;
             }
@@ -4308,23 +4308,23 @@ public sealed class Checker {
         if (t.IsNullableType) {
             Error(usePos,
                 $"cannot use {t.Display} as {target.Display} in {context}: use '??' to give it a fallback value or '.Value' to unwrap it");
-            _result.Types[e] = KnType.Error;
+            _result.For(e).Type = KnType.Error;
             return;
         }
 
         if (t.IsUntyped) {
             if (target.Kind == TypeKind.UntypedFloat && t.Kind == TypeKind.UntypedInt) {
-                _result.Types[e] = KnType.UntypedFloat;
+                _result.For(e).Type = KnType.UntypedFloat;
                 PinChildren(e, KnType.UntypedFloat, context);
                 return;
             }
             if (target.Kind is TypeKind.Int or TypeKind.Int32 && t.Kind == TypeKind.UntypedInt) {
-                _result.Types[e] = target;
+                _result.For(e).Type = target;
                 PinChildren(e, target, context);
                 return;
             }
             if (target.Kind == TypeKind.Float) {
-                _result.Types[e] = KnType.Float;
+                _result.For(e).Type = KnType.Float;
                 PinChildren(e, KnType.Float, context);
                 return;
             }

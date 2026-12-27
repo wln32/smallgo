@@ -99,7 +99,7 @@ public static class Driver {
             foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file));
         }
         if (opts.DumpTypes) {
-            foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file, info.Types));
+            foreach (var file in files) opts.Out.Write(AstPrinter.PrintFile(file, info));
         }
         if (opts.DumpSymbols) {
             opts.Out.Write(SymbolPrinter.Print(info));

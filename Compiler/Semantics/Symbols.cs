@@ -329,43 +329,79 @@ public sealed class RangeIterator {
     public bool Destructured { get; set; }
 }
 
-public sealed class CheckResult {
-    /// <summary>What each <c>is</c> expression tests, and whether the checker answered it already.</summary>
-    public Dictionary<Node, IsCheck> IsChecks { get; } = new();
-
-    /// <summary>
-    /// The <c>for ... range</c> loops that iterate an <c>Iterator</c> rather than a List or a Map.
-    /// A loop missing from here is a container loop, so both backends can tell the two apart
-    /// without re-deriving the protocol.
-    /// </summary>
-    public Dictionary<Node, RangeIterator> RangeIterators { get; } = new();
-    /// <summary>
-    /// The anonymous function behind each function literal (<c>func(x int64) int64 { … }</c>). It
-    /// has no name in the source, so it is not in <see cref="Functions"/>.
-    /// </summary>
-    public Dictionary<Node, FuncInfo> Literals { get; } = new();
-
-    /// <summary>True when the program has a function literal, i.e. a closure.</summary>
-    public bool HasClosures => Literals.Count > 0;
-    /// <summary>Resolved type per AST node; missing entries mean "no coercion needed".</summary>
-    public Dictionary<Node, KnType> Types { get; } = new();
-
-    /// <summary>
-    /// Nodes whose value may be nil because they came out of a <c>?.</c> chain. A reference type
-    /// can hold nil anyway; a value type (int64...) is only usable after <c>??</c> gives it a
-    /// fallback. The interpreter uses the same set to skip the rest of a chain.
-    /// </summary>
-    public HashSet<Node> Nullable { get; } = new();
-
-    /// <summary>For a <c>t.sum</c> / <c>t.Item2</c> node: which tuple element it selects.</summary>
-    public Dictionary<Node, int> TupleIndices { get; } = new();
+/// <summary>
+/// What the checker learned about one node beyond its own shape. It is written while checking and
+/// only read afterwards, so all of it lives in one record: adding a fact is a field here, not
+/// another dictionary that three consumers each have to remember to consult - which is how
+/// <c>Types</c>, <c>Nullable</c>, <c>PackageRefs</c>, <c>IsChecks</c>, <c>RangeIterators</c>,
+/// <c>Literals</c> and <c>TupleIndices</c> used to grow, one per feature.
+/// </summary>
+public sealed class NodeInfo {
+    /// <summary>The type the node was checked to have. Null while it is not known yet.</summary>
+    public KnType? Type { get; set; }
 
     /// <summary>
     /// For a package-qualified node (<c>shapes.Distance(..)</c>, <c>shapes.Limit</c>): the name it
-    /// resolves to inside the program, e.g. <c>shapes.Distance</c>. The interpreter needs it
-    /// because "shapes" itself is not a value.
+    /// resolves to inside the program. The interpreter needs it because "shapes" is not a value.
     /// </summary>
-    public Dictionary<Node, string> PackageRefs { get; } = new();
+    public string? PackageRef { get; set; }
+
+    /// <summary>For an <c>is</c> expression: what it tests, and whether the checker answered it.</summary>
+    public IsCheck? Is { get; set; }
+
+    /// <summary>
+    /// For a <c>for ... range</c> that walks an <c>Iterator</c> rather than a List or a Map: what
+    /// <c>Next()</c> yields. A loop with no record here is a container loop.
+    /// </summary>
+    public RangeIterator? Range { get; set; }
+
+    /// <summary>The anonymous function behind a function literal - it has no name to be in Functions.</summary>
+    public FuncInfo? Literal { get; set; }
+
+    /// <summary>For a <c>t.sum</c> / <c>t.Item2</c> node: which tuple element it selects, else -1.</summary>
+    public int TupleIndex { get; set; } = -1;
+
+    /// <summary>
+    /// True when the value may be nil because it came out of a <c>?.</c> chain. A reference type
+    /// can hold nil anyway; a value type (int64...) is only usable after <c>??</c> gives it a
+    /// fallback. The interpreter uses the same fact to skip the rest of a chain.
+    /// </summary>
+    public bool Nullable { get; set; }
+}
+
+public sealed class CheckResult {
+    private readonly Dictionary<Node, NodeInfo> _nodes = new();
+
+    /// <summary>What is known about a node, or null when the checker recorded nothing about it.</summary>
+    public NodeInfo? Of(Node node) => _nodes.TryGetValue(node, out var info) ? info : null;
+
+    /// <summary>The record for a node, created on first use. This is the checker's way in.</summary>
+    public NodeInfo For(Node node) {
+        if (!_nodes.TryGetValue(node, out var info)) {
+            info = new NodeInfo();
+            _nodes[node] = info;
+        }
+        return info;
+    }
+
+    /// <summary>Every node the checker has something to say about, for a backend's one-time pass.</summary>
+    public IEnumerable<KeyValuePair<Node, NodeInfo>> Annotated => _nodes;
+
+    // ---- the questions the backends and the editor ask -------------------------------------
+
+    public KnType? TypeOf(Node node) => Of(node)?.Type;
+    public string? PackageRefOf(Node node) => Of(node)?.PackageRef;
+    public bool IsNullable(Node node) => Of(node)?.Nullable ?? false;
+    public int TupleIndexOf(Node node) => Of(node)?.TupleIndex ?? -1;
+    public IsCheck? IsCheckAt(Node node) => Of(node)?.Is;
+    public RangeIterator? RangeIteratorAt(Node node) => Of(node)?.Range;
+    public FuncInfo? LiteralAt(Node node) => Of(node)?.Literal;
+
+    /// <summary>Every function literal of the program, in the order they were checked.</summary>
+    public IEnumerable<FuncInfo> Literals => _nodes.Values.Where(i => i.Literal != null).Select(i => i.Literal!);
+
+    /// <summary>True when the program has a function literal, i.e. a closure.</summary>
+    public bool HasClosures => _nodes.Values.Any(i => i.Literal != null);
 
     /// <summary>
     /// Every place a package name is written (<c>shapes</c> in <c>shapes.Point</c>, and the path of

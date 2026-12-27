@@ -6,7 +6,7 @@ namespace Knot.Syntax;
 
 /// <summary>Renders an AST (and optionally the resolved type of every expression) as text.</summary>
 public static class AstPrinter {
-    public static string PrintFile(ParsedFile file, Dictionary<Node, KnType>? types = null) {
+    public static string PrintFile(ParsedFile file, Knot.Semantics.CheckResult? types = null) {
         var sb = new StringBuilder();
         foreach (var decl in file.Program.Decls) PrintDecl(sb, decl, types, 0);
         return sb.ToString();
@@ -22,10 +22,10 @@ public static class AstPrinter {
     private static string WhereText(ComptimeExpr? where) =>
         where == null ? "" : $" where{where.Source}";
 
-    private static string TypeOf(Node node, Dictionary<Node, KnType>? types) =>
-        types != null && types.TryGetValue(node, out var t) ? $" : {t.Display}" : "";
+    private static string TypeOf(Node node, Knot.Semantics.CheckResult? types) =>
+        types?.TypeOf(node) is { } t ? $" : {t.Display}" : "";
 
-    private static void PrintDecl(StringBuilder sb, Decl decl, Dictionary<Node, KnType>? types, int depth) {
+    private static void PrintDecl(StringBuilder sb, Decl decl, Knot.Semantics.CheckResult? types, int depth) {
         string pad = Indent(depth);
         switch (decl) {
             case TopLevelComptime tc:
@@ -108,13 +108,13 @@ public static class AstPrinter {
         }
     }
 
-    private static void PrintBlock(StringBuilder sb, BlockStmt block, Dictionary<Node, KnType>? types, int depth) {
+    private static void PrintBlock(StringBuilder sb, BlockStmt block, Knot.Semantics.CheckResult? types, int depth) {
         sb.AppendLine($"{Indent(depth)}{{");
         foreach (var s in block.Stmts) PrintStmt(sb, s, types, depth + 1);
         sb.AppendLine($"{Indent(depth)}}}");
     }
 
-    private static void PrintStmt(StringBuilder sb, Stmt stmt, Dictionary<Node, KnType>? types, int depth) {
+    private static void PrintStmt(StringBuilder sb, Stmt stmt, Knot.Semantics.CheckResult? types, int depth) {
         string pad = Indent(depth);
         switch (stmt) {
             case BlockStmt b:
@@ -177,16 +177,16 @@ public static class AstPrinter {
         }
     }
 
-    private static void PrintExprLine(StringBuilder sb, string label, Expr expr, Dictionary<Node, KnType>? types, int depth) {
+    private static void PrintExprLine(StringBuilder sb, string label, Expr expr, Knot.Semantics.CheckResult? types, int depth) {
         sb.AppendLine($"{Indent(depth)}{label} {ExprText(expr, types)}");
     }
 
-    public static string ExprText(Expr expr, Dictionary<Node, KnType>? types = null) {
+    public static string ExprText(Expr expr, Knot.Semantics.CheckResult? types = null) {
         string text = Raw(expr, types);
-        return types != null && types.TryGetValue(expr, out var t) ? $"{text} : {t.Display}" : text;
+        return types?.TypeOf(expr) is { } t ? $"{text} : {t.Display}" : text;
     }
 
-    private static string Raw(Expr expr, Dictionary<Node, KnType>? types) {
+    private static string Raw(Expr expr, Knot.Semantics.CheckResult? types) {
         switch (expr) {
             case IntLit i: return i.Value.ToString(CultureInfo.InvariantCulture);
             case FloatLit f: return f.Value.ToString("R", CultureInfo.InvariantCulture);

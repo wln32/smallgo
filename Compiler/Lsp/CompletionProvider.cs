@@ -273,15 +273,14 @@ public static class CompletionProvider {
     public static KnType? ReceiverTypeAt(Compilation compilation, string path, int dotOffset) {
         var result = compilation.Result;
         Node? best = null;
-        foreach (var node in result.Types.Keys) {
-            if (node.Pos.File != path) continue;
+        foreach (var (node, info) in result.Annotated) {
+            if (info.Type == null || node.Pos.File != path) continue;
             int start = node.Pos.Offset;
             int end = node.End.Offset > start ? node.End.Offset : start;
             if (end != dotOffset || start >= end) continue;
             if (best == null || start > best.Pos.Offset) best = node;
         }
-        if (best == null) return null;
-        return result.Types.TryGetValue(best, out var type) ? type : null;
+        return best == null ? null : result.TypeOf(best);
     }
 
     /// <summary>

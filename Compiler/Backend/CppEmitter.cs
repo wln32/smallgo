@@ -147,7 +147,7 @@ public sealed class CppEmitter {
         foreach (var global in _info.GlobalOrder) {
             _globalId[global.Name] = Unique("kng_" + Mangle(global.Name));
         }
-        foreach (var literal in _info.Literals.Values) _literals.Add(literal);
+        foreach (var literal in _info.Literals) _literals.Add(literal);
     }
 
     private string Unique(string name) {
@@ -462,7 +462,7 @@ public sealed class CppEmitter {
     private void EmitFunctions() {
         foreach (var fn in _info.Functions.Values) EmitPrototype(fn);
         // the anonymous function behind every function literal is a function like any other here
-        foreach (var fn in _info.Literals.Values) EmitPrototype(fn);
+        foreach (var fn in _info.Literals) EmitPrototype(fn);
         EmitGlobalInit();
 
         foreach (var fn in _info.Functions.Values) {
@@ -472,7 +472,7 @@ public sealed class CppEmitter {
         foreach (var cls in _info.ClassOrder) {
             foreach (var method in cls.MethodOrder) EmitMethodBody(cls, method);
         }
-        foreach (var fn in _info.Literals.Values) EmitLiteralBody(fn);
+        foreach (var fn in _info.Literals) EmitLiteralBody(fn);
     }
 
     /// <summary>
@@ -1039,7 +1039,7 @@ public sealed class CppEmitter {
     }
 
     private void EmitForRange(ForRangeStmt range) {
-        if (_info.RangeIterators.TryGetValue(range, out var iterator)) {
+        if (_info.RangeIteratorAt(range) is { } iterator) {
             EmitIteratorRange(range, iterator);
             return;
         }
@@ -1654,7 +1654,7 @@ public sealed class CppEmitter {
     /// nothing allocates no environment.
     /// </summary>
     private string FunctionLiteral(FuncLitExpr lit) {
-        if (!_info.Literals.TryGetValue(lit, out var info)) return "0";
+        if (_info.LiteralAt(lit) is not { } info) return "0";
         var type = TypeOfNode(lit);
         string fnType = FunctionValueCpp(type);
 
@@ -1721,7 +1721,7 @@ public sealed class CppEmitter {
 
     private string Selector(SelectorExpr selector) {
         // a package-qualified name is one entity, not a member access
-        if (_info.PackageRefs.TryGetValue(selector, out string? resolved)) return ResolvedName(resolved);
+        if (_info.PackageRefOf(selector) is { } resolved) return ResolvedName(resolved);
         var targetType = TypeOfNode(selector.Target);
         var resultType = TypeOfNode(selector);
 
@@ -1732,7 +1732,7 @@ public sealed class CppEmitter {
             return Temp(Cpp(resultType), $"{opt}.value");
         }
         if (targetType.Kind == TypeKind.Tuple) {
-            int index = _info.TupleIndices.TryGetValue(selector, out int i) ? i : 0;
+            int index = _info.TupleIndexOf(selector) is var i && i >= 0 ? i : 0;
             string tuple = Expr(selector.Target);
             return Temp(Cpp(resultType), $"{tuple}.f{index}");
         }
@@ -1749,7 +1749,7 @@ public sealed class CppEmitter {
 
     /// <summary>True for a node that sits in a '?.' chain and may therefore hold no value.</summary>
     private bool MayBeNil(Node node) =>
-        _info.Nullable.Contains(node) || (node is SelectorExpr selector && selector.IsNullSafe);
+        _info.IsNullable(node) || (node is SelectorExpr selector && selector.IsNullSafe);
 
     /// <summary>
     /// 'a?.b': when the chain's target turns out to be nil the node yields the zero value - nil
@@ -1853,7 +1853,7 @@ public sealed class CppEmitter {
         // package, or a method of a builtin container, which is the same thing once it has been
         // turned into a call of the generic function that implements it. Either way the instance
         // name is the answer, whatever the call looks like.
-        if (_info.PackageRefs.TryGetValue(call, out string? exact)) {
+        if (_info.PackageRefOf(call) is { } exact) {
             var exactFn = FindFunction(exact, call);
             if (exactFn != null) return CallFunction(exactFn, call);
         }
@@ -1874,7 +1874,7 @@ public sealed class CppEmitter {
             return "0";
         }
         if (call.Callee is SelectorExpr selector) {
-            if (_info.PackageRefs.TryGetValue(selector, out string? resolved)) {
+            if (_info.PackageRefOf(selector) is { } resolved) {
                 var fn = FindFunction(resolved, call);
                 return fn != null ? CallFunction(fn, call) : "0";
             }
@@ -1895,7 +1895,7 @@ public sealed class CppEmitter {
                     // a static function is called through the class name and has no receiver
                     if (method.IsStatic) return CallFunction(method, call);
                     // inside a '?.' chain a nil receiver skips the call entirely - arguments and all
-                    if (selector.IsNullSafe || _info.Nullable.Contains(call)) {
+                    if (selector.IsNullSafe || _info.IsNullable(call)) {
                         string target = Expr(selector.Target);
                         return Guarded(target, TypeOfNode(call),
                             () => $"{target}->{Mangle(method.Name)}({ArgumentList(call, method.ParamTypes)})");
@@ -1958,7 +1958,7 @@ public sealed class CppEmitter {
             parameters = declared.ParamTypes;
         }
         // inside a '?.' chain a nil receiver skips the call entirely, arguments and all
-        if (selector.IsNullSafe || _info.Nullable.Contains(call)) {
+        if (selector.IsNullSafe || _info.IsNullable(call)) {
             string receiver = Expr(selector.Target);
             return Guarded(receiver, TypeOfNode(call),
                 () => $"{receiver}->{Mangle(selector.Name)}({ArgumentList(call, parameters)})");
@@ -2058,17 +2058,17 @@ public sealed class CppEmitter {
 
     private bool DynamicIs(IsExpr isExpr, out KnType tested) {
         tested = KnType.Bool;
-        if (!_info.IsChecks.TryGetValue(isExpr, out var check)) return false;
+        if (_info.IsCheckAt(isExpr) is not { } check) return false;
         tested = check.Type;
         return !check.Static;
     }
 
     private string IsTest(IsExpr isExpr) {
-        if (_info.IsChecks.TryGetValue(isExpr, out var check) && check.Static) {
+        if (_info.IsCheckAt(isExpr) is { } check && check.Static) {
             return check.Result ? "true" : "false";
         }
         string target = Expr(isExpr.Target);
-        var wanted = _info.IsChecks.TryGetValue(isExpr, out var dynamic) ? dynamic.Type : KnType.Bool;
+        var wanted = _info.IsCheckAt(isExpr) is { } dynamic ? dynamic.Type : KnType.Bool;
         if (wanted.Kind is TypeKind.Class or TypeKind.Trait) {
             return $"(dynamic_cast<{Cpp(wanted)}>({target}) != nullptr)";
         }
@@ -2351,7 +2351,7 @@ public sealed class CppEmitter {
     private void Line(string text) => _fn.Append(' ', _indent * 4).Append(text).Append('\n');
 
     private KnType TypeOfNode(Node node) =>
-        _info.Types.TryGetValue(node, out var type) ? Normalize(type) : KnType.Error;
+        _info.TypeOf(node) is { } type ? Normalize(type) : KnType.Error;
 
     private static KnType Normalize(KnType type) => type.Kind switch {
         TypeKind.UntypedInt => KnType.Int,
