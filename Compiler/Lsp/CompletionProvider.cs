@@ -320,7 +320,7 @@ public static class CompletionProvider {
             }
             // a method that declares type parameters of its own ('b.Map[string](f)') has no single
             // signature, so what is offered is the one it was written with
-            if (result.GenericMethods.TryGetValue(result.OwnerKeyOf(cls), out var generic)) {
+            if (result.MethodTemplates.TryGetValue(result.OwnerKeyOf(cls), out var generic)) {
                 foreach (var method in generic) {
                     items.Add(Item(method.Name, KindMethod, method.DisplayType));
                 }
@@ -348,7 +348,7 @@ public static class CompletionProvider {
         // a List or a Map: the methods its impl block in the standard library declares
         if (receiver.Kind is TypeKind.List or TypeKind.Map) {
             string container = receiver.Kind == TypeKind.List ? "List" : "Map";
-            if (result.ContainerMethods.TryGetValue(container, out var containerMethods)) {
+            if (result.MethodTemplates.TryGetValue(container, out var containerMethods)) {
                 foreach (var method in containerMethods) {
                     items.Add(Item(method.Name, KindMethod, method.DisplayType));
                 }

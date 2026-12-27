@@ -466,19 +466,12 @@ public sealed class CheckResult {
     public Dictionary<string, TraitInfo> Traits { get; } = new();
 
     /// <summary>
-    /// The methods the standard library gives the builtin containers, in declaration order:
-    /// 'List' → Contains, IndexOf, … and 'Map' → Get, Copy, …. They belong to no class - that is
-    /// the point of an impl block on a container - so the editor asks for them by container name.
+    /// Every method that is a family of functions rather than one, by the owner's stored name:
+    /// 'List' → Contains, Map, …, 'string' → Split, Trim, …, 'Box' → Map, Pair. They belong to no
+    /// <see cref="ClassInfo.Methods"/>, so the editor asks for them by owner - the same way it asks
+    /// a class for its properties and plain methods.
     /// </summary>
-    public Dictionary<string, List<Symbol>> ContainerMethods { get; } = new();
-
-    /// <summary>
-    /// The methods a class declares with type parameters of their own, by the class's stored name:
-    /// <c>Box</c> → Map, Pair. They are generic functions rather than entries of
-    /// <see cref="ClassInfo.Methods"/>, so the editor asks for them here - the same way it asks for
-    /// a container's methods.
-    /// </summary>
-    public Dictionary<string, List<Symbol>> GenericMethods { get; } = new();
+    public Dictionary<string, List<Symbol>> MethodTemplates { get; } = new();
 
     /// <summary>
     /// The name a class's methods with type parameters are registered under: the template's name
