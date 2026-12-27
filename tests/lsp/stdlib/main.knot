@@ -1,12 +1,13 @@
 package main
 
+import "std/list"
 import "std/strings"
 
 public func main() {
-    parts := strings.Split("a,b,c", ",")
-    println(strings.Join(parts, "-"))
-    println(strings.ToUpper("knot"))
-    s := "aé漢b"
+    parts := "a,b,c".Split(",")
+    println(parts.Join("-"))
+    s := "knot"
+    println(s.ToUpper())
     println(s[1:3])
     println(len(s))
 }

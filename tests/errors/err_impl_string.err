@@ -1,0 +1,3 @@
+cannot add methods to 'string': the builtin types belong to the standard library
+'impl string' can only be written in a package under std/
+type string has no method 'Shout'

@@ -295,6 +295,18 @@ impl List[T] {
         }
         return best, true
     }
+
+    /// Join: the parts written one after another, separated by sep (a list of strings).
+    public func Join(sep string) string where (= T "string") {
+        var out string = ""
+        for i, part := range this {
+            if i > 0 {
+                out = out + sep
+            }
+            out = out + part
+        }
+        return out
+    }
 }
 
 /// Flatten: one list out of a list of lists. It cannot be a method of List[T]: its receiver would

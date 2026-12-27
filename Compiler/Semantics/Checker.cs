@@ -835,9 +835,14 @@ public sealed class Checker {
     /// no receiver and are called through the class name - so a constructor is just a static function
     /// called <c>new</c>, and a factory is any other name.
     /// </summary>
-    /// <summary>True for an impl block on one of the builtin containers: <c>impl List[T]</c>.</summary>
+    /// <summary>
+    /// True for an impl block on one of the builtin types: <c>impl List[T]</c>, <c>impl Map[K, V]</c>
+    /// or <c>impl string</c>. No package declares them, so the standard library owns their methods.
+    /// A container names the type parameters its methods work for; a scalar has none to name.
+    /// </summary>
     private static bool IsContainerType(TypeRef receiver) =>
-        receiver.Args.Count > 0 && receiver.Name is "List" or "Map";
+        receiver.Name is "List" or "Map" ? receiver.Args.Count > 0
+            : receiver.Name is "string" or "int64" or "int32" or "float64" or "bool";
 
     /// <summary>
     /// Methods on the builtin containers. <c>impl List[T] { func Contains(v T) bool }</c> becomes a
@@ -853,9 +858,9 @@ public sealed class Checker {
         var receiver = impl.Receiver;
         if (!Knot.Stdlib.Stdlib.IsStdPath(impl.File)) {
             Error(impl.Pos,
-                $"cannot add methods to '{receiver}': the builtin containers belong to the standard library\n" +
-                $"  'impl {receiver.Name}[{string.Join(", ", receiver.Args.Select(a => a.Name))}]' can only be written in a " +
-                "package under std/ (import \"std/list\" or \"std/map\" and use the methods they declare)");
+                $"cannot add methods to '{receiver}': the builtin types belong to the standard library\n" +
+                $"  'impl {receiver}' can only be written in a package under std/ (import the standard " +
+                "library package that declares the methods and use them)");
             return;
         }
         foreach (var arg in receiver.Args) {
@@ -906,23 +911,41 @@ public sealed class Checker {
             decl.TypeParams.Add(own);
         }
 
-        _genericFunctions[storedName] = decl;
         _methodTemplates[(receiver.Name, method.Name)] = new MethodTemplate(decl, 1, receiver.Args.Count);
         _methodTemplateNames.Add(method.Name);
         var symbol = DeclareSymbol(method.Name, SymbolKind.Method,
             method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos, KnType.Error, method.IsPublic, null, method.End);
         // a method of List[T] works for whatever T the list holds, so it has no single type to
-        // show: the editor gets the signature as it was written instead of an unresolved one
+        // show: the editor gets the signature it was written with instead of an unresolved one
         var ownerParams = receiver.Args.Select(a => a.Name).Concat(method.TypeParams.Select(t => t.Name));
         symbol.Signature = SignatureOf("func", ownerParams, method.Params, method.ReturnType);
-        _genericFunctionSymbols[storedName] = symbol;
+
+        if (decl.TypeParams.Count == 0) {
+            // 'impl string { public func Split(sep string) … }': nothing is left to instantiate - the
+            // method is one function, its receiver the first parameter, and the call of a method is
+            // the call of that function with the receiver in front
+            string key = Qualified(decl.Name, decl.File);
+            var info = new FuncInfo(key, method.IsPublic, method.File, method.Pos, decl) { Symbol = symbol };
+            info.ParamNames = decl.Params.Select(p => p.Name).ToArray();
+            info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
+            info.ReturnType = decl.ReturnType == null ? KnType.Void : ResolveType(decl.ReturnType);
+            if (_result.Functions.TryGetValue(key, out var existing)) {
+                Error(method.NamePos, $"'{key}' is already declared at {existing.Pos}");
+            } else {
+                _result.Functions[key] = info;
+            }
+        } else {
+            // a container's method: the receiver's type arguments are the function's first type
+            // parameters, and any the method declares for itself follow - that is the order a call
+            // fills them in ('xs.Map[string](f)': T from the receiver, U written out)
+            _genericFunctions[storedName] = decl;
+            _genericFunctionSymbols[storedName] = symbol;
+            DeclareTypeParameters(decl, decl.TypeParams, symbol);
+        }
         if (!_result.MethodTemplates.TryGetValue(receiver.Name, out var ownerMethods)) {
             _result.MethodTemplates[receiver.Name] = ownerMethods = new List<Symbol>();
         }
         ownerMethods.Add(symbol);
-        // the block's own type parameters are named by the receiver, so the editor has something to
-        // hover and complete inside it
-        DeclareTypeParameters(decl, decl.TypeParams, symbol);
     }
 
     /// <summary>
@@ -3407,6 +3430,22 @@ public sealed class Checker {
     }
 
     /// <summary>
+    /// Counts the import of the package that declared a method as used. A method of a builtin type
+    /// is called through the value and never through the package's name - 's.Split(",")' does not
+    /// mention 'strings' - so nothing else in the file would mark that import as used.
+    /// </summary>
+    private void MarkImportUsedFor(string file) {
+        string package = PackageOf(file);
+        if (package.Length == 0 || package == _currentPackage) return;
+        if (!_importsOf.TryGetValue(_currentFile, out var bindings)) return;
+        foreach (var import in bindings.Values) {
+            if ((import.Target.Name ?? import.Target.DefaultName) != package) continue;
+            import.Used = true;
+            return;
+        }
+    }
+
+    /// <summary>
     /// The owner a method of this type is registered under: "List" / "Map" for the containers, the
     /// type's own name for a builtin the standard library gave methods to, and the class's stored
     /// name - the template's, for an instance - for a class.
@@ -3777,7 +3816,16 @@ public sealed class Checker {
         if (!Visible(decl.IsPublic, decl.File)) {
             Error(sel.Pos, $"method '{sel.Name}' is private to package '{PackageOf(decl.File)}' (declared in {decl.File})");
         }
-        var instance = InstantiateFunction(decl, argTypes, argRefs, c.Pos);
+        // the package that declared the method is used by calling it, even though the call never
+        // names it: 's.Split(",")' is what 'import "std/strings"' is for
+        MarkImportUsedFor(decl.File);
+        FuncInfo? instance;
+        if (wanted == 0) {
+            // a method on a builtin scalar: one function, nothing to instantiate
+            _result.Functions.TryGetValue(Qualified(decl.Name, decl.File), out instance);
+        } else {
+            instance = InstantiateFunction(decl, argTypes, argRefs, c.Pos);
+        }
         if (instance == null) {
             foreach (var a in c.Args) CheckExpr(a);
             return KnType.Error;

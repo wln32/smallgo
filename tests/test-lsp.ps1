@@ -229,17 +229,17 @@ $stdUri = 'file:///' + ((Resolve-Path $stdFile).Path.Substring(0, 1).ToLower()) 
 $stdText = ([System.IO.File]::ReadAllText($stdFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
 $session += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $stdUri + '","languageId":"knot","version":1,"text":"' + $stdText + '"}}}')
 # completion inside the import path offers the standard library
-$session += Frame ('{"jsonrpc":"2.0","id":90,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":2,"character":8}}}')
-# line 5 (0-based): println(strings.Join(parts, "-")) - completion after "strings."
-$session += Frame ('{"jsonrpc":"2.0","id":91,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":20}}}')
-# hover and definition on Join: the jump has to land in a file that exists
-$session += Frame ('{"jsonrpc":"2.0","id":92,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":93,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":90,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":3,"character":8}}}')
+# line 8 (0-based): println("knot".ToUpper()) - completion after the dot of a string value
+$session += Frame ('{"jsonrpc":"2.0","id":91,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":14}}}')
+# hover and definition on ToUpper: the jump has to land in a file that exists
+$session += Frame ('{"jsonrpc":"2.0","id":92,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":93,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16}}}')
 # rename must be refused: the library's source is not a file this program owns
-$session += Frame ('{"jsonrpc":"2.0","id":94,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22}}}')
-$session += Frame ('{"jsonrpc":"2.0","id":95,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":6,"character":22},"newName":"Cat"}}')
-# line 10 (0-based 9): println(s[1:3]) - the 's' of the substring is an ordinary identifier
-$session += Frame ('{"jsonrpc":"2.0","id":96,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":12}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":94,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16}}}')
+$session += Frame ('{"jsonrpc":"2.0","id":95,"method":"textDocument/rename","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":9,"character":16},"newName":"Cat"}}')
+# line 11 (0-based 10): println(s[1:3]) - the 's' of the substring is an ordinary identifier
+$session += Frame ('{"jsonrpc":"2.0","id":96,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $stdUri + '"},"position":{"line":10,"character":12}}}')
 $session += Frame ('{"jsonrpc":"2.0","id":97,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $stdUri + '"}}}')
 
 # ---- a method of a builtin container: what it is, and what it is offered as
@@ -682,12 +682,13 @@ $stdImportItem = @(($messages | Where-Object { $_.id -eq 90 } | Select-Object -F
 Check ($stdImportItem.detail -eq 'standard library') "stdlib: the import completion says it is the standard library"
 
 $stdMembers = @(($messages | Where-Object { $_.id -eq 91 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
-Check ($stdMembers -contains 'Join') "stdlib: completion after 'strings.' offers the package's functions"
-Check ($stdMembers -contains 'Split') "stdlib: completion after 'strings.' offers all of them"
+Check ($stdMembers -contains 'ToUpper') "stdlib: completion after a string offers the methods 'impl string' declares"
+Check ($stdMembers -contains 'Split') "stdlib: completion after a string offers all of them"
+Check ($stdMembers -notcontains 'Join') "stdlib: a List method is not offered on a string"
 
 $stdHoverText = ($messages | Where-Object { $_.id -eq 92 } | Select-Object -First 1).result.contents.value
-Check ($stdHoverText.Contains('Join : func(parts List[string], sep string) string')) "stdlib: hover on strings.Join says what it is"
-Check ($stdHoverText -like '*standard library (std/strings/strings.knot)*') "stdlib: hover names the package the function comes from"
+Check ($stdHoverText.Contains('ToUpper : func() string')) "stdlib: hover on a string method says what it is"
+Check ($stdHoverText -like '*standard library (std/strings/strings.knot)*') "stdlib: hover names the package the method comes from"
 
 $stdDefinition = ($messages | Where-Object { $_.id -eq 93 } | Select-Object -First 1).result
 Check ($null -ne $stdDefinition.uri) "stdlib: definition on a standard library function answers a location"

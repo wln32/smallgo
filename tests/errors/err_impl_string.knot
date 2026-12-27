@@ -1,0 +1,8 @@
+// The builtin types belong to the standard library: a program cannot add methods to string either.
+impl string {
+    public func Shout() string { return this + "!" }
+}
+
+public func main() {
+    println("hi".Shout())
+}

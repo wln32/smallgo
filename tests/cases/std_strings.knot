@@ -6,61 +6,62 @@
 
 package main
 
+import "std/list"
 import "std/strings"
 
 public func main() {
     const text = "aé漢b"                 // 1 + 2 + 3 + 1 = 7 bytes, 4 characters
 
     // length: bytes and characters are different numbers
-    println(strings.Len(text), strings.RuneCount(text))
-    println(strings.Chars(text))
-    println(strings.At(text, 2))
-    println(strings.At(text, 4))
-    println(strings.At(text, -1))
-    println(strings.ByteAt(text, 1), strings.ByteAt(text, 7))
+    println(text.Len(), text.RuneCount())
+    println(text.Chars())
+    println(text.At(2))
+    println(text.At(4))
+    println(text.At(-1))
+    println(text.ByteAt(1), text.ByteAt(7))
 
     // a substring in byte offsets; a bad end is answered, not panicked
-    println(strings.Sub(text, 1, 3))
-    println(strings.Sub(text, 1, 2))    // not on a character boundary
-    println(strings.Sub(text, 3, 0))    // backwards
-    println(strings.SubTo(text, 1), strings.SubFrom(text, 6))
-    println(strings.IsBoundary(text, 2), strings.IsBoundary(text, 3))
+    println(text.Sub(1, 3))
+    println(text.Sub(1, 2))    // not on a character boundary
+    println(text.Sub(3, 0))    // backwards
+    println(text.SubTo(1), text.SubFrom(6))
+    println(text.IsBoundary(2), text.IsBoundary(3))
 
     // searching
-    println(strings.Index("banana", "an"), strings.LastIndex("banana", "an"))
-    println(strings.Contains("banana", "nan"), strings.Contains("banana", "xyz"))
-    println(strings.Count("banana", "an"), strings.Count("banana", ""))
-    println(strings.HasPrefix("hello", "he"), strings.HasSuffix("hello", "lo"))
-    println(strings.HasSuffix("é", "a"))          // one byte short of a character boundary
+    println("banana".Index("an"), "banana".LastIndex("an"))
+    println("banana".Contains("nan"), "banana".Contains("xyz"))
+    println("banana".Count("an"), "banana".Count(""))
+    println("hello".HasPrefix("he"), "hello".HasSuffix("lo"))
+    println("é".HasSuffix("a"))          // one byte short of a character boundary
 
     // splitting and joining
-    println(strings.Split("a,b,,c", ","))
-    println(strings.Split("aé漢", ""))
-    println(strings.Fields("  one   two\tthree\n"))
-    println(strings.Join(List[string]{"x", "y", "z"}, "-"))
-    println(strings.Repeat("ab", 3), strings.Repeat("ab", 0))
+    println("a,b,,c".Split(","))
+    println("aé漢".Split(""))
+    println("  one   two\tthree\n".Fields())
+    println(List[string]{"x", "y", "z"}.Join("-"))
+    println("ab".Repeat(3), "ab".Repeat(0))
 
     // replacing
-    println(strings.Replace("a-b-c", "-", "+"))
-    println(strings.Replace("aaa", "aa", "b"))
+    println("a-b-c".Replace("-", "+"))
+    println("aaa".Replace("aa", "b"))
 
     // trimming
-    println(strings.TrimSpace("  padded  ") + "|")
-    println(strings.Trim("xxhelloxx", "x"), strings.TrimPrefix("knot-lang", "knot-"))
-    println(strings.TrimSuffix("file.knot", ".knot"), strings.TrimPrefix("no", "yes"))
+    println("  padded  ".TrimSpace() + "|")
+    println("xxhelloxx".Trim("x"), "knot-lang".TrimPrefix("knot-"))
+    println("file.knot".TrimSuffix(".knot"), "no".TrimPrefix("yes"))
 
     // case, comparison, reversing
-    println(strings.ToUpper("héllo wörld"), strings.ToLower("HÉLLO"))
-    println(strings.EqualFold("HeLLo", "hello"), strings.Compare("a", "b"), strings.Compare("a", "a"))
-    println(strings.Reverse(text))
+    println("héllo wörld".ToUpper(), "HÉLLO".ToLower())
+    println("HeLLo".EqualFold("hello"), "a".Compare("b"), "a".Compare("a"))
+    println(text.Reverse())
 
     // padding counts characters, not bytes
-    println(strings.PadLeft("7", 3, "0"), "|", strings.PadRight("ab", 4, "."))
-    println(strings.PadLeft("é", 3, "0"))
+    println("7".PadLeft(3, "0"), "|", "ab".PadRight(4, "."))
+    println("é".PadLeft(3, "0"))
 
     // one-character tests
-    println(strings.IsDigit("7"), strings.IsDigit("a"))
-    println(strings.IsLetter("a"), strings.IsLetter("é"))
-    println(strings.IsUpper("A"), strings.IsLower("A"))
-    println(strings.IsSpace(" "), strings.IsSpace("x"))
+    println("7".IsDigit(), "a".IsDigit())
+    println("a".IsLetter(), "é".IsLetter())
+    println("A".IsUpper(), "A".IsLower())
+    println(" ".IsSpace(), "x".IsSpace())
 }

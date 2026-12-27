@@ -1256,9 +1256,16 @@ import "std/strconv"
 import "std/list"
 import "std/map"
 
-strings.Join(parts, ", ")                      // 包名 = 文件名
+parts.Join(", ")                               // std/strings 给 string 加了方法（impl string）
+"a,b,c".Split(",")                             // 调用写 s.Split(",")，不再是 strings.Split(s, ",")
 list.SortInts(List[int64]{3, 1, 2})            // 泛型函数的类型实参要写全（v1 规则）
 ```
+
+**内置类型的方法**：`impl List[T]` / `impl Map[K, V]` / `impl string` 只能写在 `std/` 里（内置类型
+没有声明包，孤儿规则把它们交给标准库）。方法被改写成"接收者作第一个实参"的函数，所以
+`s.Split(",")` 就是 `Split(s, ",")`，两个后端不需要知道有过方法。`std/strings` 里剩下的包函数只有
+私有助手（`bytesAt` / `isSpaceByte` / `leadWidth` / `charStartBefore`）；`Join` 在 `impl List[T]` 里
+（`where (= T "string")`），因为它是 List 的方法。
 
 **为什么用 Knot 写**：解释器和 C++ 后端编译的是**同一份源码**，所以标准库里不可能出现"两个后端
 不一致"这种 bug。只有语言本身表达不了的那几步（`parseFloat` 的最后一次转换）才落到原语上，而那几步由

@@ -345,11 +345,17 @@ public static class CompletionProvider {
             return;
         }
 
-        // a List or a Map: the methods its impl block in the standard library declares
-        if (receiver.Kind is TypeKind.List or TypeKind.Map) {
-            string container = receiver.Kind == TypeKind.List ? "List" : "Map";
-            if (result.MethodTemplates.TryGetValue(container, out var containerMethods)) {
-                foreach (var method in containerMethods) {
+        // a builtin type - List, Map, string, int64 …: the methods its impl block in the standard
+        // library declares. They belong to no class, so the owner's name is the key.
+        string? builtin = receiver.Kind switch {
+            TypeKind.List => "List",
+            TypeKind.Map => "Map",
+            TypeKind.String or TypeKind.Int or TypeKind.Int32 or TypeKind.Float or TypeKind.Bool => receiver.Display,
+            _ => null,
+        };
+        if (builtin != null) {
+            if (result.MethodTemplates.TryGetValue(builtin, out var builtinMethods)) {
+                foreach (var method in builtinMethods) {
                     items.Add(Item(method.Name, KindMethod, method.DisplayType));
                 }
             }
