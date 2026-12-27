@@ -1,0 +1,19 @@
+package b5
+
+// Three million short-lived value objects: built, read, and dropped inside the loop body. Nothing
+// escapes - the object is never passed anywhere, never stored, never returned - so with escape
+// analysis it does not have to be a heap block at all.
+
+class Point {
+    public x int64
+    public y int64
+}
+
+public func main() {
+    total := 0
+    for i := 0; i < 300000; i++ {
+        v := Point{x: i, y: i * 2}
+        total = total + v.x + v.y
+    }
+    println(total)
+}

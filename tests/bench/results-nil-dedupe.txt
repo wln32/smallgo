@@ -1,0 +1,17 @@
+== nil-dedupe  (knot.exe)
+program        build       peak MiB       ms  output
+b1_strings     plain       263.6      482  131072000
+b1_strings     gc            8.0      177  131072000
+               stats: [gc] 1 live, 65553 bytes live, 63 collections, 261372495 bytes freed
+b2_lists       plain       218.4      384  1500000
+b2_lists       gc            7.8      321  1500000
+               stats: [gc] 30 live, 1256 bytes live, 54 collections, 181642940 bytes freed
+b3_chain       plain       142.7      278  3000000
+b3_chain       gc            9.9      160  3000000
+               stats: [gc] 42834 live, 1713360 bytes live, 35 collections, 118000000 bytes freed
+b4_live        plain        26.9       42  307200 | 200000 | item-199999
+b4_live        gc           25.6       76  307200 | 200000 | item-199999
+               stats: [gc] 200003 live, 11780931 bytes live, 6 collections, 11264128 bytes freed
+b5_values      plain         2.5        9  134999550000
+b5_values      gc            3.1       20  134999550000
+               stats: [gc] 0 live, 0 bytes live, 0 collections, 0 bytes freed

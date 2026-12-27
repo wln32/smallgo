@@ -177,6 +177,7 @@ struct GcRef {
    not need it (a stale slot can only keep an object alive a little longer) - and on with
    KNOT_GC_DEBUG_MEMSET=1 (or -DKNOT_GC_DEBUG_MEMSET), because a program that depends on the
    difference has a bug somewhere else. */
+static bool kn_gc_trace = false;
 static bool kn_gc_debug_memset =
 #ifdef KNOT_GC_DEBUG_MEMSET
     true;
@@ -281,7 +282,9 @@ template <class T> struct KnTrace {
     static void collect(uint16_t*, int&, uint16_t) {}
     static const GcDesc* desc() { return &kGcAtomic; }
     static const GcDesc* array_desc() {
-        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0, desc(), nullptr };
+        /* no pointer in an element means no pointer in the buffer: elem = nullptr, and kn_scan()
+           skips the whole array instead of walking it one element at a time */
+        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0, nullptr, nullptr };
         return &a;
     }
 };
@@ -398,8 +401,7 @@ static int kn_low_bit(uint64_t bits) {
 
 static void kn_collect() {
     kn_collections++;
-    bool trace = false;
-    if (const char* t = std::getenv("KNOT_GC_TRACE")) trace = t[0] == '1';
+    bool trace = kn_gc_trace;
     int rootCount = 0;
     std::vector<void*> work;                       /* malloc'd on purpose: never the collected heap */
     for (std::size_t i = 0; i < kn_roots.size(); i++) {
@@ -430,7 +432,11 @@ static void kn_collect() {
     while (*link) {
         GcChunk* c = *link;
         std::size_t liveHere = 0;
-        for (std::size_t word = 0; word < c->bitmapWords; word++) {
+        /* only the words a block was ever put in: a chunk that is half full has as many empty
+           words behind the bump pointer, and they say nothing */
+        std::size_t usedWords = (c->used / kGcAlign + 63) / 64;
+        if (usedWords > c->bitmapWords) usedWords = c->bitmapWords;
+        for (std::size_t word = 0; word < usedWords; word++) {
             uint64_t bits = c->starts[word];
             uint64_t keep = bits;
             while (bits) {
@@ -549,6 +555,7 @@ static T* kn_new(A&&... args) {
 
 static void kn_gc_init() {
     if (const char* stress = std::getenv("KNOT_GC_STRESS")) kn_gc_stress = stress[0] == '1';
+    if (const char* trace = std::getenv("KNOT_GC_TRACE")) kn_gc_trace = trace[0] == '1';
     if (const char* memset_ = std::getenv("KNOT_GC_DEBUG_MEMSET")) kn_gc_debug_memset = memset_[0] == '1';
     if (const char* stats = std::getenv("KNOT_GC_STATS")) {
         if (stats[0] == '1') {
@@ -1049,7 +1056,8 @@ template <class T> struct KnTraceObject {
         return &d;
     }
     static const GcDesc* array_desc() {
-        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0, desc(), nullptr };
+        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0,
+                               KnTrace<T>::has_ptrs ? desc() : nullptr, nullptr };
         return &a;
     }
 };

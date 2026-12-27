@@ -146,8 +146,12 @@ public sealed class CppEmitter {
     private void NameEntities() {
         // the runtime's own names are off limits for anything the program declares
         foreach (string reserved in new[] {
-            "KnObj", "KnString", "KnList", "KnMap", "KnOpt", "KnBuf", "KnEntry", "KnKey",
-            "KnDeferScope", "KnDeferEntry", "KnPanic", "KnRuntimeError", "KnAllocator", "KnIsAtomic",
+            "KnObj", "KnString", "KnList", "KnMap", "KnOpt", "KnBuf", "KnEntry", "KnKey", "KnVec",
+            "KnCell", "KnTrace", "KnTraceObject", "KnPos", "KnDeferScope", "KnDeferEntry",
+            "KnPanic", "KnRuntimeError", "KnGcRoot",
+            // the collector's own names: a class called Vec became KnVec and collided with the
+            // runtime's growable array, which is exactly what this list is here to prevent
+            "GcRef", "GcFrame", "GcRoots", "GcDesc", "GcHeader", "GcChunk",
         }) _taken.Add(reserved);
 
         foreach (var cls in _info.ClassOrder) {
@@ -644,6 +648,8 @@ public sealed class CppEmitter {
         BeginFunction(fn.File);
         _current = fn;
         _captured = CapturedNames(fn.Decl.Body);
+        _stackLocals.Clear();
+        foreach (string name in FindStackLocals(fn.Decl.Body)) _stackLocals.Add(name);
         _literalCaptures.TryGetValue(fn, out var captures);
         var sb = new StringBuilder();
         sb.Append($"static {Cpp(fn.ReturnType)} {FuncName(fn)}(void* __env");
@@ -735,6 +741,9 @@ public sealed class CppEmitter {
         _loops.Clear();
         _gcSlots = 0;
         _rootedNames.Clear();
+        _stackLocals.Clear();
+        _notNull.Clear();
+        _notNullUndo.Clear();
         PushScope();
         foreach (var global in _info.GlobalOrder) {
             if (global.Init == null) continue;
@@ -760,6 +769,9 @@ public sealed class CppEmitter {
         _temp = 0;
         _gcSlots = 0;
         _rootedNames.Clear();
+        _stackLocals.Clear();
+        _notNull.Clear();
+        _notNullUndo.Clear();
         _label = 0;
         _scopes.Clear();
         _loops.Clear();
@@ -771,6 +783,8 @@ public sealed class CppEmitter {
         BeginFunction(fn.File);
         _current = fn;
         _captured = CapturedNames(fn.Decl.Body);
+        _stackLocals.Clear();
+        foreach (string name in FindStackLocals(fn.Decl.Body)) _stackLocals.Add(name);
         var sb = new StringBuilder();
         sb.Append($"static {Cpp(fn.ReturnType)} {FuncName(fn)}(");
         for (int i = 0; i < fn.ParamTypes.Length; i++) {
@@ -818,6 +832,8 @@ public sealed class CppEmitter {
         BeginFunction(method.File);
         _current = method;
         _captured = CapturedNames(method.Decl.Body);
+        _stackLocals.Clear();
+        foreach (string name in FindStackLocals(method.Decl.Body)) _stackLocals.Add(name);
         var sb = new StringBuilder();
         sb.Append($"{Cpp(method.ReturnType)} {ClassName(cls.Name)}::{Mangle(method.Name)}(");
         for (int i = 0; i < method.ParamTypes.Length; i++) {
@@ -865,7 +881,9 @@ public sealed class CppEmitter {
 
     private void EmitBlock(BlockStmt block) {
         PushScope();
+        PushNotNull();
         foreach (var stmt in block.Stmts) EmitStmt(stmt);
+        PopNotNull();
         PopScope();
     }
 
@@ -880,12 +898,22 @@ public sealed class CppEmitter {
                 break;
             case LocalVarDecl decl: {
                 var type = TypeOfNode(decl);
+                if (decl.Init is ClassLitExpr stackLit && _stackLocals.Contains(decl.Name)
+                    && type.Kind == TypeKind.Class) {
+                    DeclareStackValue(decl.Name, type, stackLit);
+                    break;
+                }
                 string value = decl.Init != null ? ExprInto(decl.Init, type) : Zero(type);
                 DeclareLocalValue(decl.Name, type, value);
                 break;
             }
             case ShortDeclStmt shortDecl: {
                 var type = TypeOfNode(shortDecl);
+                if (shortDecl.Init is ClassLitExpr stackLit && _stackLocals.Contains(shortDecl.Name)
+                    && type.Kind == TypeKind.Class) {
+                    DeclareStackValue(shortDecl.Name, type, stackLit);
+                    break;
+                }
                 string value = ExprInto(shortDecl.Init, type);
                 DeclareLocalValue(shortDecl.Name, type, value);
                 break;
@@ -1101,7 +1129,7 @@ public sealed class CppEmitter {
         _indent++;
         PushScope();
         string it = Temp(Cpp(subjectType), Expr(range.Subject));
-        Line($"kn_need({it}, \"cannot call method 'Next' on a nil {Escape(TypeNameOf(range.Subject))}\", {Here(range.Subject)});");
+        NeedCheck(it, $"cannot call method 'Next' on a nil {Escape(TypeNameOf(range.Subject))}", range.Subject);
         _loops.Push((true, "", ""));
         Line("for (;;) {");
         _indent++;
@@ -1418,6 +1446,7 @@ public sealed class CppEmitter {
         if (bindable) {
             string names = string.Join(", ", multi.Names.Select(SafeLocalName));
             Line($"auto [{names}] = {value};");
+            foreach (string bound in multi.Names) ForgetNotNull(SafeLocalName(bound));
             var elements = type.Elements ?? Array.Empty<KnType>();
             for (int i = 0; i < multi.Names.Count; i++) {
                 Bind(multi.Names[i], SafeLocalName(multi.Names[i]),
@@ -1474,14 +1503,17 @@ public sealed class CppEmitter {
     /// <summary>Stores a value into whatever the target names.</summary>
     private void AssignTo(Expr target, string value) {
         switch (target) {
-            case IdentExpr ident:
-                Line($"{IdentName(ident.Name)} = {value};");
+            case IdentExpr ident: {
+                string assigned = IdentName(ident.Name);
+                Line($"{assigned} = {value};");
+                ForgetNotNull(assigned);
                 break;
+            }
             case SelectorExpr selector:
                 // a computed property has no slot: assigning to it calls its setter
                 if (ComputedProperty(selector) is { Setter: { } setter }) {
                     string receiver = Expr(selector.Target);
-                    Line($"kn_need({receiver}, \"cannot write property '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
+                    NeedCheck(receiver, $"cannot write property '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}", selector);
                     Line($"{receiver}->{Mangle(setter.Name)}({value});");
                 } else {
                     Line($"{FieldAccess(selector, "write")} = {value};");
@@ -1526,7 +1558,7 @@ public sealed class CppEmitter {
                 break;
             default:
                 if (IndexerOf(targetType) is { Setter: { } setter }) {
-                    Line($"kn_need({target}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\", {Here(index)});");
+                    NeedCheck(target, $"cannot index a nil {Escape(TypeNameOf(index.Target))}", index);
                     Line($"{target}->{Mangle(setter.Name)}({string.Join(", ", indices)}, {value});");
                 }
                 break;
@@ -2089,7 +2121,7 @@ public sealed class CppEmitter {
     private string FieldAccess(SelectorExpr selector, string what) {
         string target = Expr(selector.Target);
         string verb = what == "write" ? "write property" : "read property";
-        Line($"kn_need({target}, \"cannot {verb} '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
+        NeedCheck(target, $"cannot {verb} '{Escape(selector.Name)}' of a nil {Escape(TypeNameOf(selector.Target))}", selector);
         return PropertyRead(selector, target);
     }
 
@@ -2110,7 +2142,7 @@ public sealed class CppEmitter {
             }
             default:
                 if (IndexerOf(targetType) is { Getter: { } getter }) {
-                    Line($"kn_need({target}, \"cannot index a nil {Escape(TypeNameOf(index.Target))}\", {Here(index)});");
+                    NeedCheck(target, $"cannot index a nil {Escape(TypeNameOf(index.Target))}", index);
                     return Temp(Cpp(TypeOfNode(index)), $"{target}->{Mangle(getter.Name)}({string.Join(", ", indices)})");
                 }
                 return "0";
@@ -2240,7 +2272,7 @@ public sealed class CppEmitter {
 
     private string CallMethod(SelectorExpr selector, FuncInfo method, CallExpr call) {
         string target = Expr(selector.Target);
-        Line($"kn_need({target}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
+        NeedCheck(target, $"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}", selector);
         return $"{target}->{Mangle(method.Name)}({ArgumentList(call, method.ParamTypes)})";
     }
 
@@ -2265,7 +2297,7 @@ public sealed class CppEmitter {
             return Guarded(receiver, TypeOfNode(call), () => Through(receiver));
         }
         string target = Expr(selector.Target);
-        Line($"kn_need({target}, \"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}\", {Here(selector)});");
+        NeedCheck(target, $"cannot call method '{Escape(selector.Name)}' on a nil {Escape(TypeNameOf(selector.Target))}", selector);
         return Through(target);
     }
 
@@ -2386,6 +2418,19 @@ public sealed class CppEmitter {
     private int _gcSlots;
     /// <summary>The locals and temporaries of the function being emitted that the frame roots.</summary>
     private readonly HashSet<string> _rootedNames = new(StringComparer.Ordinal);
+    /// <summary>Locals of this function that live on the stack instead of the collected heap.</summary>
+    private readonly HashSet<string> _stackLocals = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Receiver names already checked for nil at this point in the emitted code. 'a.x' and 'a.y'
+    /// ask the same question of the same variable, and the second answer can only be the first one
+    /// again - the check is a branch, not a computation. Only a plain name is tracked: 'a.next' is
+    /// a field read that an assignment can change, so it is asked every time.
+    /// </summary>
+    private readonly HashSet<string> _notNull = new(StringComparer.Ordinal);
+    /// <summary>What _notNull held before the branch being emitted; a branch may or may not run.</summary>
+    private readonly Stack<HashSet<string>> _notNullUndo = new();
+    /// <summary>The body the escape analysis is looking at (for the literal-setter check).</summary>
+    private BlockStmt? _currentBody;
     /// <summary>Set while a 'defer' is being captured: every value it names becomes a temporary.</summary>
     private bool _materialize;
     /// <summary>The temporaries that capture created, in the order they were made.</summary>
@@ -2413,6 +2458,40 @@ public sealed class CppEmitter {
         return name;
     }
 
+    /// <summary>
+    /// A class instance that lives on the stack: the storage is an ordinary C++ local of the
+    /// class's own type, and the Knot name is still a pointer to it, so every use in the program
+    /// means exactly what it meant before. No allocation, no block header, no root - the analysis
+    /// in FindStackLocals has already shown that the address cannot get out of the frame and that
+    /// the class holds nothing for the collector to mark.
+    /// </summary>
+    private void DeclareStackValue(string knotName, KnType type, ClassLitExpr lit) {
+        string cls = ClassName(type.ClassName!);
+        _info.Classes.TryGetValue(type.ClassName ?? "", out var info);
+        string storage = $"kn_st{_temp++}";
+        Line($"{cls} {storage}{{}};");
+        string local = SafeLocal(Mangle(knotName));
+        ForgetNotNull(local);
+        Line($"{cls}* {local} = &{storage};");
+        Bind(knotName, local, type: type);
+        int positional = 0;
+        foreach (var init in lit.Inits) {
+            string name = init.Name ?? (info != null && positional < info.Fields.Count
+                ? info.Fields[positional].Name : "f" + positional);
+            if (init.Name == null) positional++;
+            // an auto-property is a slot and is written directly; a computed one has no slot, so
+            // the write is the setter call it would have been on a heap object
+            PropertyInfo? property = null;
+            if (info != null) info.PropertyByName.TryGetValue(name, out property);
+            var fieldType = property?.Type
+                ?? (info != null && info.FieldByName.TryGetValue(name, out var field)
+                    ? field.Type : TypeOfNode(init.Value));
+            bool setter = property != null && !property.IsAuto && property.Setter != null;
+            string member = setter ? Mangle(property!.Setter!.Name) : Mangle(name);
+            string value = ExprInto(init.Value, fieldType);
+            Line(setter ? $"{storage}.{member}({value});" : $"{storage}.{member} = {value};");
+        }
+    }
     private string DeclareLocal(string knotName) {
         string name = SafeLocal(Mangle(knotName));
         Bind(knotName, name);
@@ -2425,6 +2504,7 @@ public sealed class CppEmitter {
     /// </summary>
     private string DeclareLocalValue(string knotName, KnType type, string value) {
         string name = SafeLocal(Mangle(knotName));
+        ForgetNotNull(name);
         if (_captured.Contains(knotName)) {
             Line($"KnCell<{Cpp(type)}>* {name} = kn_cell<{Cpp(type)}>({value});");
             Bind(knotName, name, isCell: true, type);
@@ -2475,6 +2555,303 @@ public sealed class CppEmitter {
     /// Every local of this function that a closure written inside it refers to. Those are the
     /// variables that have to live in a cell rather than on the stack.
     /// </summary>
+    /// <summary>
+    /// Locals that can live on the stack instead of in the collected heap.
+    ///
+    /// The rules are deliberately narrow, because everything except "yes" has to be safe:
+    ///   - the local is a class instance built by a literal (not a nil, not a copy of something),
+    ///   - the class holds no pointer at all, so there is nothing in it for the collector to mark,
+    ///   - the name is declared once in the function, so that "every use" means one variable,
+    ///   - no use of it lets the address out: only 'x.field' (read or write) and 'x == nil'.
+    ///
+    /// A use that is not on that list - an argument, a return, an assignment to another variable,
+    /// a container or field initialiser, a closure capture, a method call, an 'is' test - puts the
+    /// *address* somewhere this function cannot see, and then the object has to be a heap block
+    /// like any other. With the address on the stack, the collector could never tell its fields
+    /// were still reachable.
+    /// </summary>
+    private HashSet<string> FindStackLocals(BlockStmt body) {
+        _currentBody = body;
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        var declared = new Dictionary<string, int>(StringComparer.Ordinal);
+        var candidates = new List<(string Name, ClassInfo Cls)>();
+        CollectStackCandidates(body, declared, candidates);
+        foreach (var (name, cls) in candidates) {
+            string why = "";
+            if (declared.TryGetValue(name, out int count) && count > 1) why = "declared " + count + " times";
+            else if (_captured.Contains(name)) why = "captured";
+            else if (cls.Fields.Any(f => !IsScalarCpp(Cpp(f.Type)))) why = "has pointer field";
+            else if (Leaks(body, name, cls)) why = "leaks";
+            else if (LiteralUsesUnsafeSetter(name, cls)) why = "literal calls a setter that keeps this";
+            if (Environment.GetEnvironmentVariable("KNOT_ESCAPE_TRACE") == "1")
+                Console.Error.WriteLine($"[escape] {name}: {(why.Length == 0 ? "stack" : why)}");
+            if (why.Length == 0) found.Add(name);
+        }
+        return found;
+    }
+
+    /// <summary>Every local name declared in the function, and the class literals among them.</summary>
+    private void CollectStackCandidates(Stmt? stmt, Dictionary<string, int> declared,
+                                        List<(string Name, ClassInfo Cls)> candidates) {
+        switch (stmt) {
+            case null: return;
+            case BlockStmt block:
+                foreach (var inner in block.Stmts) CollectStackCandidates(inner, declared, candidates);
+                return;
+            case LocalVarDecl decl: {
+                Count(declared, decl.Name);
+                if (decl.Init is ClassLitExpr lit && TypeOfNode(decl) is { Kind: TypeKind.Class } t
+                    && _info.Classes.TryGetValue(t.ClassName ?? "", out var cls)) {
+                    candidates.Add((decl.Name, cls));
+                }
+                CollectStackCandidates(decl.Init, declared, candidates);
+                return;
+            }
+            case ShortDeclStmt shortDecl: {
+                Count(declared, shortDecl.Name);
+                if (shortDecl.Init is ClassLitExpr lit && TypeOfNode(shortDecl) is { Kind: TypeKind.Class } t
+                    && _info.Classes.TryGetValue(t.ClassName ?? "", out var cls)) {
+                    candidates.Add((shortDecl.Name, cls));
+                }
+                CollectStackCandidates(shortDecl.Init, declared, candidates);
+                return;
+            }
+            case MultiAssignStmt multi:
+                if (multi.IsDefine) foreach (string name in multi.Names) Count(declared, name);
+                CollectStackCandidates(multi.Value, declared, candidates);
+                return;
+            case AssignStmt assign:
+                CollectStackCandidates(assign.Target, declared, candidates);
+                CollectStackCandidates(assign.Value, declared, candidates);
+                return;
+            case IncDecStmt incDec: CollectStackCandidates(incDec.Target, declared, candidates); return;
+            case ExprStmt exprStmt: CollectStackCandidates(exprStmt.Value, declared, candidates); return;
+            case IfStmt ifStmt:
+                CollectStackCandidates(ifStmt.Cond, declared, candidates);
+                CollectStackCandidates(ifStmt.Then, declared, candidates);
+                CollectStackCandidates(ifStmt.Else, declared, candidates);
+                return;
+            case ForStmt forStmt:
+                CollectStackCandidates(forStmt.Init, declared, candidates);
+                CollectStackCandidates(forStmt.Cond, declared, candidates);
+                CollectStackCandidates(forStmt.Post, declared, candidates);
+                CollectStackCandidates(forStmt.Body, declared, candidates);
+                return;
+            case ForRangeStmt range:
+                Count(declared, range.KeyName);
+                Count(declared, range.ValueName);
+                CollectStackCandidates(range.Subject, declared, candidates);
+                CollectStackCandidates(range.Body, declared, candidates);
+                return;
+            case DeferStmt defer: CollectStackCandidates(defer.Call, declared, candidates); return;
+            case ReturnStmt ret:
+                foreach (var value in ret.Values) CollectStackCandidates(value, declared, candidates);
+                return;
+        }
+    }
+
+    /// <summary>An expression cannot declare a local of this function, so there is nothing to find
+    /// in one - only declarations make candidates.</summary>
+    private void CollectStackCandidates(Expr? expr, Dictionary<string, int> declared,
+                                       List<(string Name, ClassInfo Cls)> candidates) { }
+
+    /// <summary>
+    /// Does this local's literal initialiser fill a computed property whose setter could keep the
+    /// receiver? (The setter runs on the object being built, so it sees the address before the
+    /// variable is even bound.)
+    /// </summary>
+    private bool LiteralUsesUnsafeSetter(string name, ClassInfo cls) {
+        ClassLitExpr? lit = FindLiteralInit(_currentBody, name);
+        if (lit == null) return false;
+        foreach (var init in lit.Inits) {
+            if (init.Name == null) continue;
+            if (!cls.PropertyByName.TryGetValue(init.Name, out var property)) continue;
+            if (property.IsAuto) continue;
+            if (!SetterKeepsReceiver(cls, property)) return true;
+        }
+        return false;
+    }
+
+    private ClassLitExpr? FindLiteralInit(Stmt? stmt, string name) {
+        switch (stmt) {
+            case null: return null;
+            case BlockStmt block:
+                foreach (var inner in block.Stmts) {
+                    var found = FindLiteralInit(inner, name);
+                    if (found != null) return found;
+                }
+                return null;
+            case LocalVarDecl decl:
+                if (decl.Name == name && decl.Init is ClassLitExpr l1) return l1;
+                return FindLiteralInit(decl.Init, name);
+            case ShortDeclStmt shortDecl:
+                if (shortDecl.Name == name && shortDecl.Init is ClassLitExpr l2) return l2;
+                return FindLiteralInit(shortDecl.Init, name);
+            case IfStmt ifStmt:
+                return FindLiteralInit(ifStmt.Then, name) ?? FindLiteralInit(ifStmt.Else, name);
+            case ForStmt forStmt:
+                return FindLiteralInit(forStmt.Init, name) ?? FindLiteralInit(forStmt.Body, name);
+            case ForRangeStmt range: return FindLiteralInit(range.Body, name);
+            default: return null;
+        }
+    }
+
+    private ClassLitExpr? FindLiteralInit(Expr? expr, string name) => null;
+
+    private static void Count(Dictionary<string, int> declared, string name) {
+        if (string.IsNullOrEmpty(name)) return;
+        declared.TryGetValue(name, out int count);
+        declared[name] = count + 1;
+    }
+
+    /// <summary>
+    /// Does this use of the name let the address out of the frame? Only 'x.field' (read or write)
+    /// and 'x == nil' / 'x != nil' are allowed; everything else leaks.
+    /// </summary>
+    private bool Leaks(Stmt? stmt, string name, ClassInfo cls) {
+        switch (stmt) {
+            case null: return false;
+            case BlockStmt block:
+                foreach (var inner in block.Stmts) if (Leaks(inner, name, cls)) return true;
+                return false;
+            case LocalVarDecl decl: return Leaks(decl.Init, name, cls);
+            case ShortDeclStmt shortDecl: return Leaks(shortDecl.Init, name, cls);
+            case MultiAssignStmt multi:
+                if (!multi.IsDefine && multi.Names.Contains(name)) return true;
+                return Leaks(multi.Value, name, cls);
+            case AssignStmt assign:
+                if (assign.Target is SelectorExpr sel && sel.Target is IdentExpr owner && owner.Name == name)
+                    return !IsFieldOf(cls, sel.Name) || Leaks(assign.Value, name, cls);
+                return Leaks(assign.Target, name, cls) || Leaks(assign.Value, name, cls);
+            case IncDecStmt incDec:
+                if (incDec.Target is SelectorExpr inc && inc.Target is IdentExpr incOwner && incOwner.Name == name)
+                    return !IsFieldOf(cls, inc.Name);
+                return Leaks(incDec.Target, name, cls);
+            case ExprStmt exprStmt: return Leaks(exprStmt.Value, name, cls);
+            case IfStmt ifStmt:
+                return Leaks(ifStmt.Cond, name, cls) || Leaks(ifStmt.Then, name, cls) || Leaks(ifStmt.Else, name, cls);
+            case ForStmt forStmt:
+                return Leaks(forStmt.Init, name, cls) || Leaks(forStmt.Cond, name, cls)
+                    || Leaks(forStmt.Post, name, cls) || Leaks(forStmt.Body, name, cls);
+            case ForRangeStmt range:
+                return Leaks(range.Subject, name, cls) || Leaks(range.Body, name, cls);
+            case DeferStmt defer: return Leaks(defer.Call, name, cls);
+            case ReturnStmt ret:
+                foreach (var value in ret.Values) if (Leaks(value, name, cls)) return true;
+                return false;
+            default: return false;
+        }
+    }
+
+    private bool Leaks(Expr? expr, string name, ClassInfo cls) {
+        switch (expr) {
+            case null: return false;
+            case IdentExpr ident: return ident.Name == name;
+            case SelectorExpr selector:
+                // 'x.field' is a use that stays inside the object
+                if (selector.Target is IdentExpr owner && owner.Name == name) return !IsFieldOf(cls, selector.Name);
+                return Leaks(selector.Target, name, cls);
+            case BinaryExpr binary:
+                // 'x == nil' / 'x != nil' asks nothing of the address
+                if (binary.Op is "==" or "!=" &&
+                    ((binary.Left is IdentExpr l && l.Name == name && binary.Right is NilLit) ||
+                     (binary.Right is IdentExpr r && r.Name == name && binary.Left is NilLit))) return false;
+                return Leaks(binary.Left, name, cls) || Leaks(binary.Right, name, cls);
+            case UnaryExpr unary: return Leaks(unary.Operand, name, cls);
+            case CallExpr call:
+                // a method call hands 'this' to code this function cannot see
+                if (call.Callee is SelectorExpr csel && csel.Target is IdentExpr cowner && cowner.Name == name)
+                    return true;
+                if (Leaks(call.Callee, name, cls)) return true;
+                foreach (var arg in call.Args) if (Leaks(arg, name, cls)) return true;
+                return false;
+            case IsExpr isExpr: return Leaks(isExpr.Target, name, cls);
+            case IndexExpr index:
+                if (Leaks(index.Target, name, cls)) return true;
+                foreach (var part in index.Indices) if (Leaks(part, name, cls)) return true;
+                return false;
+            case SliceExpr slice:
+                return Leaks(slice.Target, name, cls) || Leaks(slice.From, name, cls) || Leaks(slice.To, name, cls);
+            case ListLitExpr listLit:
+                foreach (var item in listLit.Items) if (Leaks(item, name, cls)) return true;
+                return false;
+            case MapLitExpr mapLit:
+                foreach (var entry in mapLit.Entries)
+                    if (Leaks(entry.Key, name, cls) || Leaks(entry.Value, name, cls)) return true;
+                return false;
+            case TupleLitExpr tupleLit:
+                foreach (var item in tupleLit.Items) if (Leaks(item.Value, name, cls)) return true;
+                return false;
+            case ClassLitExpr classLit:
+                foreach (var init in classLit.Inits) if (Leaks(init.Value, name, cls)) return true;
+                return false;
+            case FuncLitExpr literal: {
+                // a closure is a value that can outlive the frame: any use inside one leaks
+                var bound = new HashSet<string>(StringComparer.Ordinal) { "this" };
+                foreach (var parameter in literal.Params) bound.Add(parameter.Name);
+                var free = new HashSet<string>(StringComparer.Ordinal);
+                ScanStmt(literal.Body, bound, free);
+                return free.Contains(name);
+            }
+            default: return false;
+        }
+    }
+
+    private static bool IsFieldOf(ClassInfo cls, string member) => cls.FieldByName.ContainsKey(member);
+
+    /// <summary>
+    /// The nil check in front of one access. Emitted the first time a variable is dereferenced in
+    /// a straight line of code, skipped after that: if the check would fail it has already failed,
+    /// so the later uses cannot see a different answer.
+    /// </summary>
+    private void NeedCheck(string target, string message, Node node) {
+
+        if (_notNull.Contains(target)) return;
+        Line($"kn_need({target}, \"{message}\", {Here(node)});");
+        if (IsPlainName(target)) _notNull.Add(target);
+    }
+
+    private static bool IsPlainName(string text) {
+        if (text.Length == 0) return false;
+        for (int i = 0; i < text.Length; i++) {
+            char c = text[i];
+            if (c == '_' || char.IsLetterOrDigit(c)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Entering a branch: what it learns about a variable is not known afterwards.</summary>
+    private void PushNotNull() => _notNullUndo.Push(new HashSet<string>(_notNull, StringComparer.Ordinal));
+
+    private void PopNotNull() {
+        if (_notNullUndo.Count == 0) return;
+        _notNull.Clear();
+        foreach (string name in _notNullUndo.Pop()) _notNull.Add(name);
+    }
+
+    /// <summary>A variable was assigned: whatever was known about it is gone, inside and outside
+    /// the branches being emitted.</summary>
+    private void ForgetNotNull(string name) {
+        if (name.Length == 0) return;
+        _notNull.Remove(name);
+        foreach (var snapshot in _notNullUndo) snapshot.Remove(name);
+    }
+
+    /// <summary>
+    /// Can the setter of a computed property run against an object on the stack? It receives
+    /// 'this', so it is only safe when its body keeps the receiver to itself - the same rule that
+    /// decides whether a local may live on the stack at all.
+    /// </summary>
+    private bool SetterKeepsReceiver(ClassInfo cls, PropertyInfo property) {
+        if (property.Setter == null) return true;
+        var body = property.Setter.Decl.Body;
+        if (body == null) return false;
+        if (Leaks(body, "this", cls)) return false;
+        string? receiver = property.Setter.ReceiverName;
+        if (!string.IsNullOrEmpty(receiver) && receiver != "this" && Leaks(body, receiver!, cls)) return false;
+        return true;
+    }
     private static HashSet<string> CapturedNames(BlockStmt body) {
         var captured = new HashSet<string>(StringComparer.Ordinal);
         var literals = new List<FuncLitExpr>();
