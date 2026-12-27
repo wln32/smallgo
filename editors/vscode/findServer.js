@@ -4,10 +4,13 @@
 // The server is its own executable, knot-lsp.exe. Two build shapes exist:
 //   lsp/bin/<config>/<tfm>/<rid>/publish/knot-lsp.exe   NativeAOT single file (what "Release" means here)
 //   lsp/bin/<config>/<tfm>/knot-lsp.exe                 framework-dependent build (Debug from `dotnet build`)
-// Release comes first because the native build answers in milliseconds, where the Debug build pays
-// for the .NET runtime and JIT warm-up on every start. Debug is the fallback for a checkout that
-// was only `dotnet build`-ed. `knot.exe` is not a candidate any more: it is the compiler CLI and
-// has no language server in it.
+//
+// The *newest* one wins. A fixed preference for the published binary meant a checkout that had been
+// `dotnet build`-ed but not published ran a server from before the last change: the editor showed
+// errors the compiler no longer had, and every rebuild looked like it had done nothing. Among
+// binaries of the same age the published one wins, because the native build answers in milliseconds
+// where the Debug build pays for the .NET runtime and JIT warm-up on every start. `knot.exe` is not
+// a candidate any more: it is the compiler CLI and has no language server in it.
 const path = require('path');
 const fs = require('fs');
 
@@ -15,7 +18,8 @@ const SERVER_EXE_NAME = process.platform === 'win32' ? 'knot-lsp.exe' : 'knot-ls
 const MAX_WALK_UP = 8;
 
 /**
- * Preferred order for build configurations: Release first, then Debug, then anything else.
+ * Preferred order for build configurations: Release first, then Debug, then anything else. Only
+ * breaks ties - the modification time decides.
  */
 function configRank(name) {
     const lower = name.toLowerCase();
@@ -63,16 +67,23 @@ function buildOutputs(base, exeName) {
 }
 
 /**
- * Search order: the configured path, then lsp/bin/... in each root and its parents (so opening a
- * sub-folder of the compiler repo still works), then PATH.
+ * Search: the configured path, then lsp/bin/... in each root and its parents (so opening a
+ * sub-folder of the compiler repo still works), then PATH. Of the candidates found, the newest
+ * file wins - a published binary that predates the last `dotnet build` is not what the user wants.
  * @param {string[]} roots folders to start the walk from (workspace root, document folder)
  * @param {string} configured value of the "knot.path" setting
  * @param {string} pathEnv the PATH environment variable
  */
 function findServer(roots, configured, pathEnv) {
-    const candidates = [];
-    if (configured) candidates.push(configured);
+    if (configured) {
+        try {
+            if (fs.existsSync(configured) && fs.statSync(configured).isFile()) return configured;
+        } catch (err) {
+            // a bad setting falls through to the search
+        }
+    }
 
+    const candidates = [];
     for (const root of roots || []) {
         if (!root) continue;
         let directory = path.resolve(root);
@@ -90,14 +101,24 @@ function findServer(roots, configured, pathEnv) {
         if (entry) candidates.push(path.join(entry, SERVER_EXE_NAME));
     }
 
+    let best = null;
+    let bestTime = -1;
     for (const candidate of candidates) {
+        let stat;
         try {
-            if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+            if (!candidate || !fs.existsSync(candidate)) continue;
+            stat = fs.statSync(candidate);
+            if (!stat.isFile()) continue;
         } catch (err) {
-            // keep looking
+            continue;                                   // keep looking
+        }
+        // strictly newer, so the order above still decides a tie
+        if (stat.mtimeMs > bestTime) {
+            bestTime = stat.mtimeMs;
+            best = candidate;
         }
     }
-    return null;
+    return best;
 }
 
 module.exports = { findServer, buildOutputs, SERVER_EXE_NAME };

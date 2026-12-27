@@ -58,10 +58,17 @@ dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true   # 
 System.Text.Json、System.Text.RegularExpressions、线程和整套 JSON-RPC 就都不进 CLI 的二进制了
 （1.90 MB 而不是 2.90 MB）。
 
-**编辑器只认 `knot-lsp.exe`**（`knot.exe` 是编译器，里面没有语言服务器）。查找顺序（VS Code
-客户端和 `tests/test-lsp.ps1` 一致）：**Release 原生发布 → Release 构建 → Debug 构建**，因为前
-两个是原生 AOT，快一个数量级；Debug 只是"只 `dotnet build` 过、没发布"时的兜底。`knot.path`
-可以覆盖这个选择。
+**编辑器只认 `knot-lsp.exe`**（`knot.exe` 是编译器，里面没有语言服务器）。选择规则（VS Code
+客户端和 `tests/test-lsp.ps1` 一致）：**三个候选里挑最新的那个**——Release 原生发布 / Release
+构建 / Debug 构建，同样新时原生优先（快一个数量级）。**按时间挑而不是按固定优先级**：一个比最近
+一次 `dotnet build` 还旧的发布版，等于拿上个版本的服务器来诊断，报的错编译器早就没有了。
+`knot.path` 可以覆盖这个选择。
+
+改完编译器用一条命令刷新这两个产物（会先停掉正在跑的 `knot-lsp.exe`，它锁着 exe）：
+
+```powershell
+pwsh publish.ps1            # 两个都发；-LspOnly 只发语言服务器
+```
 
 ### Release 比 Debug 快多少
 

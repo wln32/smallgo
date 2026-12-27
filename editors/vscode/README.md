@@ -17,9 +17,16 @@ dotnet publish lsp\knot-lsp.csproj -c Release -r win-x64 -p:KnotNative=true
 Test-Path .\lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe   # must print True
 ```
 
-The client looks for, in order: **Release native publish → Release build → Debug build**
-(`lsp\bin\<config>\<tfm>\...\knot-lsp.exe`), and only then `PATH`. `knot.exe` is the compiler CLI
-and is not a candidate: it has no language server in it.
+The client runs the **newest** `knot-lsp.exe` it finds among the three build shapes - Release
+native publish, Release build, Debug build (`lsp\bin\<config>\<tfm>\...`) - and only then `PATH`.
+Newest rather than a fixed order: a published binary that predates your last `dotnet build` is a
+server from before your last change, and it reports errors the compiler no longer has. Among
+binaries of the same age the native one wins, because it answers in milliseconds. `knot.exe` is the
+compiler CLI and is not a candidate: it has no language server in it.
+
+After changing the compiler, refresh what the editor and the command line run with
+`pwsh publish.ps1` (stops the running server, publishes both binaries, and reports whether they are
+newer than every source file), then run `Knot: Restart Language Server`.
 
 Measured on this machine: the first compile of the 6-file test package takes 135 ms with the
 Debug build and **2 ms** with the native one; a whole client session 291 ms vs 60 ms.
@@ -110,15 +117,14 @@ way to see which path the server ended up with.
 
 - The extension is an **unpacked** development extension: it is not signed and not from the
   marketplace, which is fine for local use.
-- **一个目录 = 一个包**：服务器默认把"当前文件所在目录的 `*.knot` + 所有打开过的缓冲区"当作
-  **入口包**，其余包由文件里的 `import` 声明自己拉进来（和命令行一套规则）。这样仓库里放很多互不
-  相关的例子/测试也不会互相干扰。
-- **`knot.scope`**（设置项，默认 `package`）决定"编译哪些文件"：
-  `package` = 当前文件所在目录（和命令行一致，推荐）；`folder` = 整个工作区当一个程序；
-  `file` = 只看当前这一个文件，邻居都不看。**如果一个目录里堆着互不相干的样例**，按包编译会把它们
-  的同名 `class`/`func` 判成重复声明（`class 'Shape' is already declared at ...`）——那不是编译器在
-  乱报，而是"一个目录 = 一个包"的必然结果：命令行 `knot x.knot` 只编译一个文件，编辑器替你编译了
-  整个目录。要么把样例分到各自的子目录，要么把 `knot.scope` 调成 `file`。
+- **一个目录 = 一个包**——除非它不在模块里。在模块里（上方有 `knot.mod`），服务器把"当前文件所在
+  目录的 `*.knot` + 所有打开过的缓冲区"当作**入口包**，其余包由文件里的 `import` 声明自己拉进来
+  （和命令行一套规则）。**没有 `knot.mod` 的目录是一堆松散文件**：每个文件各自编译，因为这种目录里
+  谁也 import 不了谁——这也正是一堆互不相干的样例/测试需要的（以前它们会被并成一个包，把共用的
+  `class`/`func` 名字判成重复声明，真正要看的那条错误反而被埋掉）。
+- **`knot.scope`**（设置项，默认 `package`）决定"什么算一个程序"：
+  `package` = 当前文件所在目录（上面那条规则照旧生效）；`folder` = 整个工作区当一个程序；
+  `file` = 只看当前这一个文件。现在基本不用动它了；只有在模块里也想让样例互不相干时才需要设成 `file`。
 - **跨包也能跳**：`shapes.Point` 上按 F12 会跳到 `shapes/` 目录里那个类的声明；`shapes.` 后面按
   补全会列出那个包 `public` 的东西（私有名不会出现）。模块边界由 `knot.mod` 决定，所以打开
   `examples/packages/` 下的文件时，编辑器知道 `demo/shapes` 指的是哪个目录。

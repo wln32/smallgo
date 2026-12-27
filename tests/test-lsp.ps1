@@ -10,14 +10,21 @@
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
+# The editor runs the newest server it can find (see editors/vscode/findServer.js): the native
+# publish when it is the newest, the plain build otherwise. These tests have to run the same one,
+# or they pass against a server the user never sees.
 $exe = $env:KNOT_LSP
 if (-not $exe) {
+    $newestTime = [datetime]::MinValue
     foreach ($candidate in @(
             'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe',
             'lsp\bin\Release\net10.0\knot-lsp.exe',
             'lsp\bin\Debug\net10.0\knot-lsp.exe')) {
         $full = Join-Path $repo $candidate
-        if (Test-Path $full) { $exe = $full; break }
+        if (-not (Test-Path $full)) { continue }
+        $time = (Get-Item $full).LastWriteTime
+        # the list above is the tie-break: the faster native build wins when both are as new
+        if ($time -gt $newestTime) { $newestTime = $time; $exe = $full }
     }
 }
 if (-not $exe -or -not (Test-Path $exe)) {
