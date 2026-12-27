@@ -144,21 +144,16 @@ public sealed class CppEmitter {
     }
 
     private void NameEntities() {
-        // the runtime's own names are off limits for anything the program declares
-        foreach (string reserved in new[] {
-            "KnObj", "KnString", "KnList", "KnMap", "KnOpt", "KnBuf", "KnEntry", "KnKey", "KnVec",
-            "KnCell", "KnTrace", "KnTraceObject", "KnPos", "KnDeferScope", "KnDeferEntry",
-            "KnPanic", "KnRuntimeError", "KnGcRoot",
-            // the collector's own names: a class called Vec became KnVec and collided with the
-            // runtime's growable array, which is exactly what this list is here to prevent
-            "GcRef", "GcFrame", "GcRoots", "GcDesc", "GcHeader", "GcChunk",
-        }) _taken.Add(reserved);
-
+        // A class the program declares is named KnC_<name> and a trait KnT_<name>. The underscore
+        // is what keeps them apart from everything the runtime and the generator call their own:
+        // those are Kn-with-a-capital (KnString, KnVec, KnTrace, KnTuple2_i64_bool, ...) and never
+        // contain "KnC_" or "KnT_". A list of reserved names would have to be kept up to date
+        // against the runtime; a prefix cannot go stale.
         foreach (var cls in _info.ClassOrder) {
-            _classId[cls.Name] = Unique("Kn" + TypeName(cls.Name));
+            _classId[cls.Name] = Unique("KnC_" + TypeName(cls.Name));
         }
         foreach (var trait in _info.Traits.Values) {
-            if (!_traitId.ContainsKey(trait.Name)) _traitId[trait.Name] = Unique("Kn" + TypeName(trait.Name));
+            if (!_traitId.ContainsKey(trait.Name)) _traitId[trait.Name] = Unique("KnT_" + TypeName(trait.Name));
         }
         foreach (var (key, fn) in _info.Functions) {
             if (!_funcId.ContainsKey(fn)) _funcId[fn] = Unique("knf_" + Mangle(key));

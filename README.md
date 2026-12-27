@@ -210,7 +210,7 @@ knot build app.knot -o app.exe --keep-c out        # 整个放到目录里，文
 目标是"看起来像人写的 C++"，所以**标量运算就是运算符**、字符串就是值、容器和对象就是指针：
 
 ```cpp
-static KnString knf_describe(KnPoint* p) {
+static KnString knf_describe(KnC_Point* p) {
     if (p == nullptr) return kn_lit_1;                      // "nil point"
     kn_need(p, "cannot read property 'x' of a nil Point", {"hello.knot", 21, 28});
     kn_int64 t0 = p->x;
@@ -263,13 +263,13 @@ static KnString knf_describe(KnPoint* p) {
 | `string` | `KnString` | **值类型**（`data` + `len` 两个机器字）：不可变原生 UTF-8，字节放在一块「不含指针」的块里（收集器不扫它）；没有 hash 缓存 |
 | `List[T]` | `KnList<T>*` | `std::vector<T, KnAllocator<T>>`，**元素不装箱**：`List[int64]` 就是 `vector<kn_int64>` |
 | `Map[K,V]` | `KnMap<K,V>*` | 扁平 `vector<KnEntry<K,V>>` + 线性查找；键只有 `int64`/`bool`/`string`，所以 `KnKey<K>` 三个特化就是全部，不需要 variant 键 |
-| `class C` | `struct KnC` | 字段即数据成员、方法即成员函数、`static func` 即 static 成员函数 |
+| `class C` | `struct KnC_C` | 字段即数据成员、方法即成员函数、`static func` 即 static 成员函数 |
 | `Tuple[A,B]` | `KnTuple2_A_B` | 值类型 struct，逐字段打印、逐字段比较 |
 | `Nullable[T]` | `KnOpt<T>` | `{kn_bool has; T value{}}` 聚合体，`has` 就是全部标签 |
-| `trait T` | `KnT` 抽象基类 | 虚方法；`KnObj` 是虚基类，所以 trait 指针本身就是对象指针 |
+| `trait T` | `KnT_T` 抽象基类 | 虚方法；`KnObj` 是虚基类，所以 trait 指针本身就是对象指针 |
 | `func(P...) R` | `KnFn1_P_R` | `{thunk, env, name}`；**不捕获任何东西时 `env == nullptr`** |
 
-`class C : virtual KnObj, <它实现的 trait...>`，而 `KnObj` 只要求一个 `kn_print`——这就是
+`class C : virtual KnObj, <它实现的 trait...>`（`KnC_` / `KnT_` 这两个前缀让程序声明的类型和运行时、生成器的名字永不相撞：那些是 `Kn` 后跟大写字母，从不下划线），而 `KnObj` 只要求一个 `kn_print`——这就是
 "一个静态类型是 trait 的值也能打印成它真正的那个类"的全部机制。`x == y`、`println(x)` 因此在
 trait 值上不需要任何额外分支。
 
