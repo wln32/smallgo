@@ -1165,14 +1165,11 @@ public sealed class Interpreter {
                 return CallFunction(sibling, EvalArgs(call.Args, env), call.Pos);
             }
 
-            // generic function call: the checker registered the monomorphized instance under
-            // its instantiation name, e.g. "First[int64]"
+            // A generic call never reaches this point: the checker resolved it to the instance it
+            // calls (PackageRefs → CalleeIndex), so its name is not rebuilt here from the type
+            // arguments - one place builds an instantiation name, and the interpreter reads it.
             if (call.TypeArgs.Count > 0) {
-                string instanceName = MapName(id.Name) + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
-                if (_info.Functions.TryGetValue(instanceName, out var instance)) {
-                    return CallFunction(instance, EvalArgs(call.Args, env), call.Pos);
-                }
-                throw new KnRuntimeError(call.Pos, $"internal error: no instantiation '{instanceName}'");
+                throw new KnRuntimeError(call.Pos, $"internal error: the call of '{id.Name}' was not resolved to an instance");
             }
             // a function value in a variable: 'f(1)' where f is func(int64) int64
             var calleeValue = Eval(call.Callee, env);
@@ -1309,14 +1306,6 @@ public sealed class Interpreter {
                 pending.Function = direct;
                 pending.Args = EvalArgs(call.Args, env);
                 return pending;
-            }
-            if (call.TypeArgs.Count > 0) {
-                string instanceName = MapName(id.Name) + "[" + string.Join(", ", call.TypeArgs.Select(t => t.ToString())) + "]";
-                if (_info.Functions.TryGetValue(instanceName, out var instance)) {
-                    pending.Function = instance;
-                    pending.Args = EvalArgs(call.Args, env);
-                    return pending;
-                }
             }
         } else if (call.Callee is SelectorExpr sel) {
             if (_info.PackageRefOf(call) is { } resolvedPackage &&

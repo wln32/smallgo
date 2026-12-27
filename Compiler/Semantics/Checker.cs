@@ -1379,6 +1379,15 @@ public sealed class Checker {
         }
     }
 
+    /// <summary>
+    /// The name a monomorphized copy is stored under: <c>First[int64]</c>, <c>Box[string]</c>,
+    /// <c>Iterator[int64]</c>. This is the only place such a name is built. It is a display name as
+    /// much as a key - the tables of functions, classes and traits are keyed by it, the backends
+    /// spell it, error messages quote it - and nothing reads it back: the template, the type
+    /// arguments and the symbol behind an instance are known where the instance is created, so no
+    /// code has to take the name apart to recover them. (The template's stored name includes its
+    /// package, and no two types of one program display alike, so two instances cannot collide.)
+    /// </summary>
     public static string InstanceName(string name, IEnumerable<KnType> argTypes) =>
         $"{name}[{string.Join(", ", argTypes.Select(t => t.Display))}]";
 
@@ -3496,14 +3505,10 @@ public sealed class Checker {
 
         // user functions
         if (_result.Functions.TryGetValue(localName, out var fn)) {
-            // an instantiation name (First[int64]) refers to the template's symbol
-            var callSymbol = fn.Symbol;
-            if (callSymbol == null) {
-                int bracket = name.IndexOf('[');
-                string templateName = bracket > 0 ? name.Substring(0, bracket) : name;
-                if (_genericFunctionSymbols.TryGetValue(LocalRef(templateName), out var templateSymbol)) callSymbol = templateSymbol;
-            }
-            UseSymbol(name, id.Pos, callSymbol);
+            // A monomorphized copy ('First[int64]') is keyed by a name no source can write, so this
+            // lookup only ever finds a function the program declared - whose own symbol is the one
+            // the editor wants. Nothing has to be read back out of an instance's name.
+            UseSymbol(name, id.Pos, fn.Symbol);
             if (!Visible(fn.IsPublic, fn.File)) {
                 Error(id.Pos, $"function '{name}' is private to package '{PackageOf(fn.File)}' (declared in {fn.File})");
             }
