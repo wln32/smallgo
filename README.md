@@ -337,10 +337,88 @@ KnFn0_R_i64 t1 = {}; t1.thunk = &knf_closure_10; t1.env = t0; t1.name = "closure
 没有根的函数一行帧都不发；结构里没有指针的量（`(int64, bool)`、`Nullable[int64]`）在登记处被
 `if constexpr (KnTrace<T>::has_ptrs)` 直接折掉。
 
-**描述符**由 `KnTrace<T>` 给出（`has_ptrs` / `nslots` / `collect` / `desc()` / `array_desc()`），
-偏移全部来自 C++ 编译器自己的 `offsetof`：生成器给每个类、元组、闭包环境、defer 环境、函数值各发
-一份；运行时自带 `KnString`、`KnList<T>`、`KnMap<K,V>`、`KnEntry<K,V>`、`KnCell<T>`、`KnOpt<T>`、
-`KnDeferEntry`、`KnDeferScope` 的。
+**描述符**由 `KnTrace<T>` 给出，见下一节。
+
+##### `KnTrace<T>`：一个类型的指针布局说明书
+
+它就是「这个类型里哪几个字是指针」这件事，一个模板回答四个问题：
+
+```cpp
+template <class T> struct KnTrace {          // 主模板 = 没有指针（兜住全部标量）
+    static constexpr kn_bool has_ptrs = false;                  // 里面有没有指针字
+    static constexpr int nslots = 0;                            // 有几个
+    static void collect(uint16_t* out, int& n, uint16_t base);  // 把它们相对 base 的偏移写出来
+    static const GcDesc* desc();                                // 「一个 T」的描述符（算一次，之后 O(1)）
+    static const GcDesc* array_desc();                          // 「T 的数组」的描述符（KnVec 的 buffer 用）
+};
+```
+
+`collect` 是**递归**的：每一层只把「自己这层的偏移」交给字段自己的 `KnTrace`，偏移由 C++ 编译器
+算（`offsetof`），生成器从不自己算布局（对齐、vtable 指针、字段重排都是编译器的事）：
+
+```cpp
+/* how the collector reads a KnLog */
+template <> struct KnTrace<KnLog> : KnTraceObject<KnLog> {
+    using Self = KnLog;
+    static constexpr int nslots = KnTrace<KnString>::nslots;       // 1
+    static constexpr kn_bool has_ptrs = nslots > 0;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        KnTrace<KnString>::collect(out, n, (uint16_t)(base + offsetof(Self, name)));
+    }
+};
+```
+
+`KnTrace<KnString>` 的 `collect` 只登记**偏移 16 的 `block`**，不登记 `data`（`data` 可能是字面量
+的静态区地址，也可能是子串视图的中间位置）。所以 `KnTrace<KnLog>` 根本不需要知道 `KnString` 里面
+长什么样：`offsetof` 一层层加起来，最后落到 `slots[]` 里的就是「相对对象头」的绝对偏移，`nslots`
+自然也等于各字段 `nslots` 之和。
+
+**`desc()` 是从 `collect` 变出来的**，在运行时基类里，一次算好、缓存住：
+
+```cpp
+template <class T> struct KnTraceObject {
+    static const GcDesc* desc() {
+        static uint16_t slots[KnTrace<T>::nslots > 0 ? KnTrace<T>::nslots : 1];
+        static const GcDesc d = [] {
+            int n = 0;
+            KnTrace<T>::collect(slots, n, 0);        // 第一次用到时跑一遍，把偏移填进 slots
+            return GcDesc{ GcKind::Fixed, 0, (uint16_t)n, nullptr, slots };
+        }();
+        return &d;
+    }
+};
+```
+
+于是标记一个对象就是三步：指针 → `payload`（`kn_payload_of` 校验它是不是块起点，并顺便给出块头）
+→ 块头里的 `desc` 和 `size` → 照着 `slots[]` 读指针字。**生成器只需要发 `collect`（外加
+`nslots`/`has_ptrs`），描述符的结构、缓存、数组版全由运行时包了。**
+
+注意到 `kn_payload_of` 那一步并不因为「布局精确」就可以省：精确说的是**哪些字该被当指针看**，
+不保证这个指针字里的**值**就是我们堆里的块起点——它可能是 `nullptr`（字面量字符串的 `block`）、
+静态区地址、或者上一帧留下的残渣。校验层把那些一律丢掉，只有真的块起点才继续。
+
+谁写哪一份：
+
+| 类型 | 谁写 `KnTrace` | 例子 |
+|---|---|---|
+| 标量 `int64/float64/bool/KnPos` | 主模板（`nslots = 0`），什么都不用做 | `KnTrace<kn_int64>` |
+| 任意指针 `T*` | 运行时一个偏特化：1 个字、偏移 0 | `KnTrace<KnNode*>`、`KnTrace<KnList<int64>*>` |
+| `KnString` | 运行时：1 个字，`offsetof(KnString, block)` | |
+| `KnList<T>` / `KnMap<K,V>` | 运行时：1 个字 = 那个 `KnVec` 的 `data` | |
+| `KnCell<T>` / `KnOpt<T>` | 运行时：委托给 `KnTrace<T>`（`+ offsetof(..., value)`） | |
+| `KnEntry<K,V>`（Map 的键值对） | 运行时：key、value 各委托一次 | |
+| `KnDeferEntry` / `KnDeferScope` | 运行时：`env` / `pending.data` | |
+| **程序里的 class** | **生成器** `EmitTrace(name, cls.Fields)` | `KnTrace<KnLog>` |
+| **元组** | **生成器** `EmitTupleShape` → `EmitTrace` | `KnTrace<KnTuple2_i64_bool>`（`nslots = 0`） |
+| **闭包环境** | **生成器** `EmitEnvStruct` → `EmitTrace` | `KnTrace<KnEnv_N>`（每个 `KnCell<T>*` 一槽） |
+| **defer 环境** | **生成器** 同一条 `EmitTrace` | `KnTrace<KnEnvDef_N>` |
+| **函数值** | **生成器** | `KnTrace<KnFn1_i64_R_bool>`：**只有 `env` 一槽**；`thunk`（代码地址）和 `name`（静态串）都不登记 |
+
+生成器只有一个入口 `EmitTrace(name, fields)`，它对每个字段发一行「这一层交给字段自己的
+`KnTrace`」。生成的 trace 必须排在它引用的 trace **之后**（元组里套元组就会遇到），`FlushTraces()`
+为此做了一遍拓扑排序。`has_ptrs` 就是 `nslots > 0`，它有两个用处：登记根时
+`if constexpr (KnTrace<T>::has_ptrs)` 编译期折掉（`(int64, bool)` 这种长度 0 的不必登记），以及
+`KnTrace<KnOpt<T>>` 之类把「有没有指针」从内层透传上来。
 
 **安全点只有一个**：分配的顶部（先收集，再分配）。所以「调用把值返回、调用者马上把它 root 住」
 之间不存在能被收集的缝隙；反过来，只活在 C++ 寄存器里的中间值也不行——`(a+b)+c` 的左边、
@@ -358,7 +436,7 @@ defer 调用时由生成的 thunk 读回。lambda 的布局是 C++ 编译器的�
 | 变量 | 作用 |
 |---|---|
 | `KNOT_GC_STATS=1` | 退出时在 stderr 打一行：存活对象数、存活字节、收集次数、归还字节 |
-| `KNOT_GC_TRACE=1` | 每次收集打一行：帧数、根数、标记数 |
+| `KNOT_GC_TRACE=1` | 每次收集打一行：根数、标记数、当时存活字节 |
 | `KNOT_GC_STRESS=1` | **每次分配都收集**——漏根会立刻崩，而不是变成一个谜 |
 | `KNOT_GC_DEBUG_MEMSET=1` | 每次进函数把新帧的槽清零（默认关）。槽是变量地址，帧退出只回退游标、不清内容，所以「这一帧没写过的槽」会留着上一帧的残渣——校验层会把它当非对象丢掉，这个开关让那种情形根本不出现；`--link-arg -DKNOT_GC_DEBUG_MEMSET` 也能在编译期打开。Stress 模式下 200 ms → 423 ms，平时测不出来 |
 
@@ -374,8 +452,8 @@ defer 调用时由生成的 thunk 读回。lambda 的布局是 C++ 编译器的�
 峰值那 8 MiB 的主要来源；想更省内存就调小它，代价是收集更频繁。
 #### 验证
 
-- `.\tools\knot-tests\bin\Release\net10.0\knot-tests.exe`：**286/286**（interp 174 + c 56 +
-  stress 56，约 46 秒），逐个比 `.out`
+- `.\tools\knot-tests\bin\Release\net10.0\knot-tests.exe`：**294/294**（interp 174 + c 56 +
+  stress 56 + gc 8，约 49 秒），逐个比 `.out`
 - `--suite stress`：同一批 C 后端用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，**56/56**
   ——漏一个根就挂
 - `--suite gc`：8/8（上表那些断言：输出一致、峰值 5× 以上、收集器自报、stress 收集次数远高于普通）
