@@ -318,11 +318,12 @@ public static class CompletionProvider {
                 if (method.IsSynthetic) continue;      // hidden property accessors
                 items.Add(Item(method.Name, KindMethod, $"{method.Name}({Params(method)}) : {method.ReturnType.Display}"));
             }
-            // a method that declares type parameters of its own ('b.Map[string](f)') has no single
-            // signature, so what is offered is the one it was written with
+            // a method that declares type parameters of its own ('b.Map[string](f)') is a family of
+            // functions: the receiver fills in the owner's type arguments, so the detail spells
+            // them in and leaves only the method's own ('func(f func(int64) U) U')
             if (result.MethodTemplates.TryGetValue(result.OwnerKeyOf(cls), out var generic)) {
                 foreach (var method in generic) {
-                    items.Add(Item(method.Name, KindMethod, method.DisplayType));
+                    items.Add(Item(method.Name, KindMethod, TemplateDetail(method, cls.TypeArguments)));
                 }
             }
             return;
@@ -355,8 +356,15 @@ public static class CompletionProvider {
         };
         if (builtin != null) {
             if (result.MethodTemplates.TryGetValue(builtin, out var builtinMethods)) {
+                // the receiver knows what the container holds, so 'xs.Map' on a List[int64] can say
+                // 'func(f func(int64) U) List[U]' instead of the template it was written with
+                var ownerArgs = receiver.Kind switch {
+                    TypeKind.List => new List<KnType> { receiver.ElemType! },
+                    TypeKind.Map => new List<KnType> { receiver.KeyType!, receiver.ElemType! },
+                    _ => new List<KnType>(),
+                };
                 foreach (var method in builtinMethods) {
-                    items.Add(Item(method.Name, KindMethod, method.DisplayType));
+                    items.Add(Item(method.Name, KindMethod, TemplateDetail(method, ownerArgs)));
                 }
             }
             return;
@@ -373,6 +381,47 @@ public static class CompletionProvider {
 
     private static string Params(FuncInfo method) =>
         string.Join(", ", method.ParamTypes.Select(p => p.Display));
+
+    /// <summary>
+    /// A method template's signature as this receiver makes it. The template's type-parameter list
+    /// starts with the owner's ('func[T, U](f func(T) U) U' for 'Box[T].Map[U]'), so the owner's
+    /// arguments are filled in and dropped from the list, and whatever the method declares itself
+    /// stays open: 'func[U](f func(int64) U) U'.
+    /// </summary>
+    private static string TemplateDetail(Symbol method, IReadOnlyList<KnType> ownerArgs) {
+        string text = method.DisplayType;
+        if (ownerArgs.Count == 0) return text;
+        int open = text.IndexOf('[');
+        int close = text.IndexOf(']');
+        if (open < 0 || close < open) return text;
+        var names = text.Substring(open + 1, close - open - 1)
+                        .Split(',').Select(n => n.Trim()).ToList();
+        if (names.Count < ownerArgs.Count) return text;
+        var filled = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < ownerArgs.Count; i++) filled[names[i]] = ownerArgs[i].Display;
+        string body = SubstituteNames(text.Substring(close + 1), filled);
+        var own = names.Skip(ownerArgs.Count).ToList();
+        string head = text.Substring(0, open) + (own.Count > 0 ? "[" + string.Join(", ", own) + "]" : "");
+        return head + body;
+    }
+
+    /// <summary>
+    /// The same text with whole identifiers replaced - 'func(T) U' with T filled in is
+    /// 'func(int64) U'. Identifiers only: a name inside a longer one is a different name, and the
+    /// punctuation of a signature is not a name at all.
+    /// </summary>
+    private static string SubstituteNames(string text, Dictionary<string, string> replacements) {
+        var sb = new System.Text.StringBuilder(text.Length);
+        int i = 0;
+        while (i < text.Length) {
+            if (!char.IsLetter(text[i]) && text[i] != '_') { sb.Append(text[i++]); continue; }
+            int start = i;
+            while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_')) i++;
+            string word = text.Substring(start, i - start);
+            sb.Append(replacements.TryGetValue(word, out var name) ? name : word);
+        }
+        return sb.ToString();
+    }
 
     private static void AddGeneral(JsonArray items, Compilation compilation, CheckResult result, string path, int offset) {
         // imported packages: "shapes." then offers their exports, and the binding itself is a name

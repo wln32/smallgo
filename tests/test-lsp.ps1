@@ -273,6 +273,8 @@ $session += Frame ('{"jsonrpc":"2.0","id":110,"method":"textDocument/hover","par
 $session += Frame ('{"jsonrpc":"2.0","id":111,"method":"textDocument/definition","params":{"textDocument":{"uri":"' + $genUri + '"},"position":{"line":16,"character":15}}}')
 # right after "b." on the next line: what a Box offers
 $session += Frame ('{"jsonrpc":"2.0","id":112,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $genUri + '"},"position":{"line":17,"character":14}}}')
+# line 16 (0-based 15): b := Box[int64]{v: 1} - hover on the class name: the instance, not the template
+$session += Frame ('{"jsonrpc":"2.0","id":113,"method":"textDocument/hover","params":{"textDocument":{"uri":"' + $genUri + '"},"position":{"line":15,"character":9}}}')
 
 $session += Frame '{"jsonrpc":"2.0","id":14,"method":"shutdown","params":null}'
 $session += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
@@ -709,10 +711,12 @@ $stdOutline = @(($messages | Where-Object { $_.id -eq 97 } | Select-Object -Firs
 Check ($stdOutline -contains 'main') "stdlib: the outline of a file that imports the standard library is intact"
 
 # --------------------------------------------- methods of the builtin containers
-# A method of List is a template: it has no single type, so hover shows the signature it was
-# written with - 'func[T](v T) bool' - and never an unresolved type.
+# A method of List is a template, but the receiver says what the list holds: hover shows the
+# signature the list makes of it - 'func(v int64) bool' - names the template underneath, and never
+# an unresolved type.
 $cmHover = ($messages | Where-Object { $_.id -eq 100 } | Select-Object -First 1).result.contents.value
-Check ($cmHover.Contains('Contains : func[T](v T) bool')) "container method: hover shows the signature it was written with"
+Check ($cmHover.Contains('Contains : func(v int64) bool')) "container method: hover shows the signature the receiver makes"
+Check ($cmHover.Contains('instantiated as `Contains[int64]` from `Contains : func[T](v T) bool`')) "container method: hover names the instance and the template"
 Check ($cmHover -notlike '*<error>*') "container method: hover does not leak an unresolved type"
 Check ($cmHover -like '*in the standard library (std/list/list.knot)*') "container method: hover says where it comes from"
 
@@ -722,11 +726,11 @@ Check ($cmLabels -contains 'Contains') "container method: completion after a Lis
 Check ($cmLabels -contains 'SortBy') "container method: completion after a List offers all of them"
 Check ($cmLabels -contains 'Map') "container method: completion after a List offers the generic ones"
 $cmMap = $cmMembers | Where-Object { $_.label -eq 'Map' } | Select-Object -First 1
-Check ($cmMap.detail -eq 'func[T, U](f func(T) U) List[U]') "container method: the completion detail is the signature"
+Check ($cmMap.detail -eq 'func[U](f func(int64) U) List[U]') "container method: the completion detail fills in the element type"
 Check (@($cmMembers | Where-Object { $_.detail -like '*<error>*' }).Count -eq 0) "container method: no member is offered with an unresolved type"
 
 $cmMapHover = ($messages | Where-Object { $_.id -eq 102 } | Select-Object -First 1).result.contents.value
-Check ($cmMapHover.Contains('Map : func[T, U](f func(T) U) List[U]')) "container method: a method with its own type parameter shows both"
+Check ($cmMapHover.Contains('Map : func(f func(int64) string) List[string]')) "container method: a method with its own type parameter shows both"
 
 $cmPackage = @(($messages | Where-Object { $_.id -eq 103 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
 Check ($cmPackage -contains 'Range') "container method: 'list.' still offers the package's own functions"
@@ -856,12 +860,16 @@ Check (@($messages3 | Where-Object { $_.method -eq 'textDocument/publishDiagnost
 Check ($stderr3 -like '*compiled 1 file(s)*') "loose folder: the server says it compiled one file"
 # ------------------------------------------- methods with type parameters of their own
 # A generic method is not one function but a family of them, so it lives outside ClassInfo.Methods:
-# hover shows the signature it was written with, completion offers it by name, and the jump lands
-# on the method's own declaration.
+# hover shows the signature the call made of it and names the template underneath, completion
+# offers it by name with the receiver's type arguments filled in, and the jump lands on the
+# method's own declaration.
 $gmHover = ($messages | Where-Object { $_.id -eq 110 } | Select-Object -First 1).result.contents.value
-Check ($gmHover.Contains('Map : func[T, U](f func(T) U) U')) "generic method: hover shows the signature it was written with"
+Check ($gmHover.Contains('Map : func(f func(int64) string) string')) "generic method: hover shows the signature the call made"
+Check ($gmHover.Contains('instantiated as `Map[int64, string]` from `Map : func[T, U](f func(T) U) U`')) "generic method: hover names the instance and the template"
 Check ($gmHover -like '*method in Box*') "generic method: hover says which class it belongs to"
 Check ($gmHover -notlike '*<error>*') "generic method: the signature has no unresolved type"
+$gmLitHover = ($messages | Where-Object { $_.id -eq 113 } | Select-Object -First 1).result.contents.value
+Check ($gmLitHover.Contains('Box : class Box[int64]')) "generic class: hover on a literal shows the instance, not the template"
 $gmDefinition = ($messages | Where-Object { $_.id -eq 111 } | Select-Object -First 1).result
 Check ($null -ne $gmDefinition.range) "generic method: definition answers a location"
 Check ($gmDefinition.range.start.line -eq 6) "generic method: the jump lands on 'func (b Box[T]) Map[U]'"
@@ -871,7 +879,7 @@ Check ($gmLabels -contains 'Map') "generic method: completion after 'b.' offers 
 Check ($gmLabels -contains 'Get') "generic method: completion after 'b.' still offers the plain methods"
 Check ($gmLabels -contains 'v') "generic method: completion after 'b.' still offers the properties"
 $gmItem = $gmMembers | Where-Object { $_.label -eq 'Map' } | Select-Object -First 1
-Check ($gmItem.detail -eq 'func[T, U](f func(T) U) U') "generic method: the completion detail is the template signature"
+Check ($gmItem.detail -eq 'func[U](f func(int64) U) U') "generic method: the completion detail fills in the receiver's type argument"
 # ------------------------------------------- a member access that is still being typed
 # '"knot".' with the name missing does not compile, and the statement must still be checked far
 # enough for the receiver to have a type - otherwise completion after the dot is empty in exactly

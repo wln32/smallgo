@@ -4146,7 +4146,10 @@ public sealed class Checker {
             foreach (var a in c.Args) CheckExpr(a);
             return KnType.Error;
         }
-        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol, instance.Name);
+        // a method of a builtin type that has no type parameters ('"x".ToUpper()') is one plain
+        // function, not an instance of anything: there is nothing to say about what it became
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol,
+            instance.IsInstance ? instance.Name : null);
         instance.ReceiverSlots = receiverArgs;      // what an editor leaves out of the signature
 
         // the receiver is passed once for each name the body may use ('this', and the receiver's own

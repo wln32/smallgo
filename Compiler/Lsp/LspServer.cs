@@ -572,10 +572,16 @@ public sealed class LspServer {
         if (occurrence.Instance is { } instance && ConcreteUse(symbol, instance) is { } concrete) {
             typeText = concrete;
             string instanceName = instance.Substring(instance.LastIndexOf('.') + 1);
+            var classes = _compilation?.Result.Classes;
+            if (symbol.Kind is SymbolKind.Property or SymbolKind.Method && classes?.TryGetValue(instance, out var ownerClass) == true) {
+                owner = $" in {ownerClass.Name}";       // 'v in Box[int64]', not 'v in Box'
+            }
             if (symbol.Kind is SymbolKind.Function or SymbolKind.Method) {
-                instanceNote = $"\ninstantiated as `{instanceName}` from `{symbol.Name} : {symbol.DisplayType}`";
-            } else if (symbol.Kind == SymbolKind.Property && _compilation?.Result.Classes.TryGetValue(instance, out var ownerClass) == true) {
-                owner = $" in {ownerClass.Name}";
+                // a member of a class instance is made concrete by the class ('Box[int64]'); a
+                // generic function or method is an instance of its own ('Map[int64, string]')
+                instanceNote = symbol.Kind == SymbolKind.Method && classes?.ContainsKey(instance) == true
+                    ? $"\nthe template is `{symbol.Name} : {symbol.DisplayType}`"
+                    : $"\ninstantiated as `{instanceName}` from `{symbol.Name} : {symbol.DisplayType}`";
             }
         }
         // where the declaration lives, when that is not the file being read: for a name that came
