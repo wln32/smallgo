@@ -1,0 +1,46 @@
+// A 'where' clause answers yes or no - and it can also say what a type parameter is:
+// (("U" "string")). That is how a call whose arguments do not pin a parameter down still gets
+// an answer, and the answer can be computed from the types the arguments did pin down.
+
+// (paired t): int64 becomes a string, anything else stays what it was
+// (wrapped t): a binding built out of a type shape, U = List[T]
+comptime (begin
+    (define (paired t)
+      (list (list "U" (if (= t "int64") "string" "int64"))))
+    (define (wrapped t)
+      (list (list "U" (type-string (list "List" (list t))))))
+    (define (numeric? t) (or (= t "int64") (= t "float64"))))
+
+// U is not named in any parameter type: the where clause is the only thing that can say it
+public func Default[T, U](x T) U where (paired T) {
+    var v U
+    return v
+}
+
+public func Wrap[T, U](x T) U where (wrapped T) {
+    var v U
+    return v
+}
+
+// a binding and an inline bound together
+public func AddOne[T: numeric?, U](x T) U where (paired T) {
+    var v U
+    return v
+}
+
+public func main() {
+    // T from the argument, U from the clause
+    println("[" + Default(1) + "]")
+    println(Default(1.5))
+
+    // U = List[int64] here, so the value is a list: append to it and print it
+    xs := Wrap(1)
+    println(append(xs, 7))
+    ys := Wrap("hi")
+    println(append(ys, "there"))
+
+    println("[" + AddOne(7) + "]")
+
+    // also when the type arguments are written out: the clause has to agree, and it does
+    println("[" + Default[int64, string](1) + "]")
+}

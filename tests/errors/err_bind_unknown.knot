@@ -1,0 +1,12 @@
+// 'Z' is not a type parameter of Default, so the binding has nothing to bind
+
+comptime (begin
+    (define (bogus t) (list (list "Z" "int64"))))
+
+public func Default[T](x T) int64 where (bogus T) {
+    return 0
+}
+
+public func main() {
+    println(Default(1))
+}

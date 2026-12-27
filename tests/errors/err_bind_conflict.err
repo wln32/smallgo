@@ -1,0 +1,1 @@
+'where(paired T)' of 'Default' says U = "string", but the call passes int64

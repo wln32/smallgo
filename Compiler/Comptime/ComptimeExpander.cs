@@ -164,6 +164,86 @@ public sealed class ComptimeExpander {
     }
 
     /// <summary>
+    /// What a <c>where (...)</c> clause can answer. <c>#t</c> and <c>#f</c> mean what they always
+    /// meant; a list of bindings - <c>(("U" "int64") ("V" "string"))</c> - means yes *and* says
+    /// what the type parameters are, which is what a call whose arguments do not pin them down
+    /// needs. Nothing is resolved here: the names and the types are handed back as written, and
+    /// the checker decides whether they name its type parameters and whether the types exist.
+    /// </summary>
+    public bool EvalConditionBindings(ComptimeExpr condition,
+                                     IReadOnlyDictionary<string, string> typeParamValues,
+                                     SourcePos reportPos,
+                                     out Dictionary<string, string> bindings) {
+        bindings = new Dictionary<string, string>(StringComparer.Ordinal);
+        var child = new LispEnv(_ev.Global);
+        foreach (var kv in typeParamValues) child.Define(kv.Key, new LString(kv.Value));
+
+        var savedEnv = _currentEnv;
+        _currentEnv = child;
+        try {
+            var value = EvalLisp(condition.Source, reportPos);
+            if (value == null) return false;
+            if (value is LBool b) return b.Value;
+            if (ReadBindings(value, bindings)) return true;
+            // a pair or a list was probably meant as a binding list, and saying so is more use than
+            // "must be #t or #f"; anything else gets the plain complaint, which is what it is
+            bool lookedLikeBindings = value is LPair;
+            _diags.Error(reportPos, lookedLikeBindings
+                ? $"a 'where' condition must evaluate to #t or #f, or to a list of (\"T\" \"type\") bindings, got {value.Print(true)}"
+                : $"a 'where' condition must evaluate to #t or #f, got {value.Print(true)}");
+            return false;
+        } finally {
+            _currentEnv = savedEnv;
+        }
+    }
+
+    /// <summary>
+    /// Asks a <c>where</c> clause what it would bind, with no diagnostics: used while working out
+    /// the type arguments of a call, where the clause may name a type parameter that is not known
+    /// yet and an error would be premature. Null when the form says nothing useful.
+    /// </summary>
+    public Dictionary<string, string>? ProbeBindings(ComptimeExpr condition,
+                                                     IReadOnlyDictionary<string, string> knownTypeParams) {
+        var child = new LispEnv(_ev.Global);
+        foreach (var kv in knownTypeParams) child.Define(kv.Key, new LString(kv.Value));
+        var savedEnv = _currentEnv;
+        _currentEnv = child;
+        try {
+            var form = LispReader.ReadOne(condition.Source, out string leftover);
+            if (leftover.Length != 0) return null;
+            var value = _ev.Eval(form, _currentEnv);
+            var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
+            return ReadBindings(value, bindings) ? bindings : null;
+        } catch (LispException) {
+            return null;
+        } finally {
+            _currentEnv = savedEnv;
+        }
+    }
+
+    /// <summary>
+    /// Reads <c>(("U" "int64") ...)</c> - or the dotted <c>(("U" . "int64") ...)</c> - as
+    /// name/type pairs. Anything else is not a binding list.
+    /// </summary>
+    private static bool ReadBindings(LVal value, Dictionary<string, string> into) {
+        if (value is LNil) return true;
+        if (!LValOps.TryToArray(value, out LVal[] entries) || entries.Length == 0) return false;
+        foreach (var entry in entries) {
+            if (entry is LPair pair && pair.Car is LString name && pair.Cdr is LString dotted) {
+                into[name.Value] = dotted.Value;
+                continue;
+            }
+            if (LValOps.TryToArray(entry, out LVal[] parts) && parts.Length == 2
+                && parts[0] is LString bound && parts[1] is LString type) {
+                into[bound.Value] = type.Value;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// Evaluates an inline constraint <c>T: bound</c>: the lisp procedure <paramref name="boundName"/>
     /// is called with the concrete type argument and must return <c>#t</c>.
     /// </summary>

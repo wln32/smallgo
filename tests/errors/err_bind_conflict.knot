@@ -1,0 +1,14 @@
+// the clause says U = "string" and the call says U = int64: one call, one answer
+
+comptime (begin
+    (define (paired t)
+      (list (list "U" (if (= t "int64") "string" "int64")))))
+
+public func Default[T, U](x T) U where (paired T) {
+    var v U
+    return v
+}
+
+public func main() {
+    println(Default[int64, int64](1))
+}

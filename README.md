@@ -1255,6 +1255,19 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
   所以 `numeric?` / `hashable?` 这类谓词在 Knot 里可以原样写（`?` 是合法标识符字符）。
 - **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
   复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
+- **`where` 还能*说*类型参数是什么**：返回 `#t`/`#f` 之外，也可以返回一张绑定表
+  `(("U" "string"))`（或点对 `(("U" . "string"))`）—— 含义是「满足，并且 U 就是 string」。
+  这是实参推不出类型参数时的答案来源：
+
+  ```lisp
+  (define (paired t) (list (list "U" (if (= t "int64") "string" "int64"))))
+  (define (wrapped t) (list (list "U" (type-string (list "List" (list t))))))
+  ```
+  `Default(1)` → `T = int64`（实参）＋ `U = string`（`where` 给的绑定）；
+  `Wrap(1)` → `U = List[int64]`（用类型形状拼出来的）。
+  写出来的 `[]` 仍然优先：这时绑定必须和写的一致，否则报
+  `'where(paired T)' of 'Default' says U = "string", but the call passes int64`；
+  绑定了不存在的类型参数则报 `binds 'Z', which is not a type parameter of it`。
 - 两者是 AND 关系；`where` 写在 `[T]` 与 `{` 之间（class）或返回类型之后（func）。
 - 失败时在**使用处**报错，实例根本不会生成：
   ```

@@ -1580,12 +1580,43 @@ public sealed class Checker {
         for (int i = 0; i < generic.Params.Count; i++) {
             if (!MatchType(generic.Params[i].Type, argTypes[i], typeParams, bindings)) return null;
         }
+        // What the arguments did not pin down, the where clause may be able to say: a form that
+        // answers '((("U" "int64")))' is telling the call what U is
+        if (generic.TypeParams.Any(p => !bindings.ContainsKey(p.Name)) && generic.Where != null && _expander != null) {
+            var known = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var param in generic.TypeParams) {
+                if (bindings.TryGetValue(param.Name, out var already)) known[param.Name] = already.Display;
+            }
+            var claimed = _expander.ProbeBindings(generic.Where, known);
+            if (claimed != null) {
+                foreach (var kv in claimed) {
+                    if (!typeParams.Contains(kv.Key) || bindings.ContainsKey(kv.Key)) continue;
+                    var spelled = ResolveType(SpellBack(kv.Value, generic.Pos));
+                    if (spelled.Kind != TypeKind.Error) bindings[kv.Key] = spelled;
+                }
+            }
+        }
         var result = new List<KnType>();
         foreach (var param in generic.TypeParams) {
             if (!bindings.TryGetValue(param.Name, out var bound)) return null;   // nothing pinned it down
             result.Add(bound);
         }
         return result;
+    }
+
+    /// <summary>A type name back as the TypeRef the checker resolves: 'List[int64]' is 'List[int64]'.</summary>
+    private static TypeRef SpellBack(string name, SourcePos pos) =>
+        SpellBack(Comptime.TypeSyntax.Parse(name), pos);
+
+    private static TypeRef SpellBack(Comptime.TypeSyntax shape, SourcePos pos) {
+        if (shape.Head == "func") {
+            var parameters = shape.Args.Count > 0
+                ? shape.Args.Take(shape.Args.Count - 1).Select(a => SpellBack(a, pos)).ToList()
+                : new List<TypeRef>();
+            var result = shape.Args.Count > 0 ? SpellBack(shape.Args[^1], pos) : null;
+            return TypeRef.Function(pos, parameters, result);
+        }
+        return new TypeRef(pos, shape.Head, shape.Args.Select(a => SpellBack(a, pos)).ToList());
     }
 
     /// <summary>
@@ -1710,10 +1741,26 @@ public sealed class Checker {
         if (where == null) return true;
         if (_expander == null) return true;
         var values = TypeParamValues(typeParams, argTypes);
-        string bindings = string.Join(", ", values.Select(kv => $"{kv.Key} = \"{kv.Value}\""));
-        if (_expander.EvalCondition(where, values, usePos)) return true;
-        Error(usePos, $"the type arguments do not satisfy 'where{where.Source}' of '{declaredName}' (evaluated with {bindings})");
-        return false;
+        string evaluated = string.Join(", ", values.Select(kv => $"{kv.Key} = \"{kv.Value}\""));
+        if (!_expander.EvalConditionBindings(where, values, usePos, out var claimed)) {
+            Error(usePos, $"the type arguments do not satisfy 'where{where.Source}' of '{declaredName}' (evaluated with {evaluated})");
+            return false;
+        }
+        // a clause may also say what the type parameters are; the call has already chosen them, so
+        // the two answers have to be the same one
+        foreach (var kv in claimed) {
+            int index = typeParams.FindIndex(p => p.Name == kv.Key);
+            if (index < 0 || index >= argTypes.Count) {
+                Error(usePos, $"'where{where.Source}' of '{declaredName}' binds '{kv.Key}', which is not a type parameter of it");
+                return false;
+            }
+            if (!string.Equals(argTypes[index].Display, kv.Value, StringComparison.Ordinal)) {
+                Error(usePos, $"'where{where.Source}' of '{declaredName}' says {kv.Key} = \"{kv.Value}\", but the call passes " +
+                               $"{argTypes[index].Display}");
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>
