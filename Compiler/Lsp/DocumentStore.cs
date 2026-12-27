@@ -83,6 +83,13 @@ public sealed class DocumentStore {
     /// whole workspace in "folder" scope) plus every open buffer. In "file" scope only the document
     /// itself is compiled — which is what a directory of unrelated snippets (a folder of test
     /// cases) needs, since there every file declares its own <c>main</c>.
+    ///
+    /// A folder that is not inside a module (no <c>knot.mod</c> above it) is such a folder of loose
+    /// files, and is treated that way without being asked: there is no way for one of its files to
+    /// import another, so nothing links them. Compiling them as one program reported every name
+    /// they share as a duplicate — 50 test cases in one directory buried the one error the editor
+    /// was being used to see. Inside a module a directory is one package, so its files are one
+    /// program, exactly as the compiler itself has it.
     /// </summary>
     public List<string> ProgramPaths(string? activePath) {
         var paths = new List<string>();
@@ -107,6 +114,11 @@ public sealed class DocumentStore {
         } else if (!string.IsNullOrEmpty(activePath)) {
             string? directory = Path.GetDirectoryName(Path.GetFullPath(activePath));
             if (directory != null && Directory.Exists(directory)) {
+                if (!InModule(directory)) {
+                    // loose files: the document is the whole program, and no other buffer joins it
+                    Add(activePath);
+                    return paths;
+                }
                 try {
                     var siblings = Directory.EnumerateFiles(directory, "*.knot", SearchOption.TopDirectoryOnly).ToList();
                     siblings.Sort(StringComparer.OrdinalIgnoreCase);
@@ -121,6 +133,26 @@ public sealed class DocumentStore {
         open.Sort(StringComparer.OrdinalIgnoreCase);
         foreach (var path in open) Add(path);
         return paths;
+    }
+
+    private readonly Dictionary<string, bool> _moduleOf = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True when a <c>knot.mod</c> sits in this directory or any directory above it.</summary>
+    private bool InModule(string directory) {
+        if (_moduleOf.TryGetValue(directory, out bool known)) return known;
+        bool found = false;
+        try {
+            for (var dir = new DirectoryInfo(directory); dir != null; dir = dir.Parent) {
+                if (File.Exists(Path.Combine(dir.FullName, "knot.mod"))) {
+                    found = true;
+                    break;
+                }
+            }
+        } catch (Exception) {
+            // an unreadable path is not inside a module as far as the editor is concerned
+        }
+        _moduleOf[directory] = found;
+        return found;
     }
 
     /// <summary>The sources for one compilation: open buffers win over disk.</summary>

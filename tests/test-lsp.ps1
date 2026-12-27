@@ -794,6 +794,46 @@ Check ($vSymbol.range.start.line -le $vSymbol.range.end.line) "standard library 
 $stillHover = ($messages2 | Where-Object { $_.id -eq 5 } | Select-Object -First 1).result.contents.value
 Check ($stillHover.Contains('Contains : func[T](v T) bool')) "standard library source: the program that imported the package is still the one being answered"
 Check ($stderr2 -like '*keeping the current program*') "standard library source: the server says why it did not switch programs"
+# -------------------------------------- a folder that is not one program
+# tests/cases is a folder of loose files - no knot.mod above it - so each file is its own program.
+# Compiling the folder together reported every name the fixtures share as a duplicate, and the
+# class that collided was then dropped, which is how an instantiation that breaks its constraint
+# showed nothing at all in the editor.
+$looseFile = Join-Path $repo 'tests\cases\where.knot'
+$looseFull = (Resolve-Path $looseFile).Path
+$looseUri = 'file:///' + $looseFull.Substring(0, 1).ToLower() + '%3A' + $looseFull.Substring(2).Replace('\', '/')
+# the text the editor has: 'Box[int64]' replaced by 'Box[bool]', which 'numeric?' does not accept
+$looseText = ([System.IO.File]::ReadAllText($looseFull)).Replace('Box[int64]{value: 42}.value', 'Box[bool]{value: false}.value')
+$looseText = $looseText.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+
+$loose = @()
+$loose += Frame ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"' + (([System.Uri]$repo).AbsoluteUri) + '","capabilities":{}}}')
+$loose += Frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+$loose += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $looseUri + '","languageId":"knot","version":1,"text":"' + $looseText + '"}}}')
+$loose += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + $looseUri + '"}}}')
+$loose += Frame '{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}'
+$loose += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+
+$in3 = Join-Path $temp 'knot-lsp-in3.txt'
+$out3 = Join-Path $temp 'knot-lsp-out3.txt'
+$err3 = Join-Path $temp 'knot-lsp-err3.txt'
+[System.IO.File]::WriteAllBytes($in3, [System.Text.Encoding]::UTF8.GetBytes(($loose -join '')))
+$proc3 = Start-Process -FilePath $exe -WorkingDirectory $repo -NoNewWindow -PassThru `
+    -RedirectStandardInput $in3 -RedirectStandardOutput $out3 -RedirectStandardError $err3
+if (-not $proc3.WaitForExit(20000)) { $proc3.Kill(); Write-Host "FAIL the third session did not exit" -ForegroundColor Red; exit 1 }
+$messages3 = @(Read-Messages ([System.IO.File]::ReadAllText($out3)))
+$stderr3 = [System.IO.File]::ReadAllText($err3)
+
+$loosePublished = @($messages3 | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' })
+Check ($loosePublished.Count -eq 1) "loose folder: only the document being edited is compiled ($($loosePublished.Count) file(s) published)"
+$looseDiags = @($loosePublished[0].params.diagnostics)
+Check ($looseDiags.Count -eq 1) "loose folder: the broken constraint is the one diagnostic ($($looseDiags.Count) reported)"
+if ($looseDiags.Count -ge 1) {
+    Check ($looseDiags[0].message.Contains("type argument 'bool' for 'T' does not satisfy 'T: numeric?' of 'Box'")) "loose folder: the constraint that bites is reported, not buried"
+    Check ($looseDiags[0].range.start.line -eq 54) "loose folder: the error is on the line that was edited"
+}
+Check (@($messages3 | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' -and ($_.params.diagnostics | Where-Object { $_.message -like '*already declared*' }) }).Count -eq 0) "loose folder: neighbours in the same folder are not reported as duplicates"
+Check ($stderr3 -like '*compiled 1 file(s)*') "loose folder: the server says it compiled one file"
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
     Write-Host "--- server stderr ---"
