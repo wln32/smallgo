@@ -169,6 +169,87 @@ static T* kn_new(A&&... args) {
     return new (kn_alloc(sizeof(T))) T(std::forward<A>(args)...);
 }
 
+/* ====================================================== what the collector sees */
+
+/* A block handed to the collector carries a description of which of its words are pointers. The
+   three shapes below are all of them:
+     - Atomic   no pointer inside: a string's bytes, a List[int64] buffer. Never walked.
+     - Fixed    a fixed set of pointer slots at known offsets: a class instance, a closure's
+                environment, a KnCell. The offsets come from offsetof, i.e. from the C++ compiler
+                that laid the object out - never from the compiler that generated the code.
+     - Array    a run of elements, each described by another GcDesc ('elem'). How many is not part
+                of the description: it is whatever the block's size says, so one static descriptor
+                serves every List[T] buffer of every length. */
+enum class GcKind : uint8_t { Atomic, Fixed, Array };
+
+struct GcDesc {
+    GcKind         kind;
+    uint16_t       stride;    /* Array: bytes per element */
+    uint16_t       nslots;    /* Fixed: how many pointer slots */
+    const GcDesc*  elem;      /* Array: what one element looks like */
+    const uint16_t* slots;    /* Fixed: their offsets */
+};
+
+static const GcDesc kGcAtomic{ GcKind::Atomic, 0, 0, nullptr, nullptr };
+
+/* KnTrace<T> says how a T is scanned. The primary template is 'no pointers' - true for every
+   scalar - and the specialisations below cover the types that do hold pointers. A program adds one
+   specialisation per class and per closure environment (see the generated code). */
+template <class T> struct KnTrace {
+    static constexpr kn_bool has_ptrs = false;
+    static const GcDesc* desc() { return &kGcAtomic; }
+    /* The descriptor of a *buffer* of T: one array of them. */
+    static const GcDesc* array_desc() {
+        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0, desc(), nullptr };
+        return &a;
+    }
+};
+
+/* A buffer: n bytes, made of elements described by 'elem'. Without the collector the description
+   is only carried along and never read. */
+static void* kn_alloc_array(std::size_t bytes, const GcDesc* elem) {
+    (void)elem;
+    return kn_alloc(bytes);
+}
+
+/* ============================================================ growable array */
+
+/* A growable array of T, owned by Knot rather than by the standard library. Three fields and one
+   buffer - and the buffer is an ordinary block of the heap everything else lives on, handed to the
+   collector with the element descriptor. That is the whole reason it exists: std::vector keeps its
+   buffer behind three implementation-defined pointers (begin/end/cap), two of which point *inside*
+   the buffer, so a collector could neither find the buffer's start nor walk its elements.
+   'KnTrace<T>::array_desc()' tells the collector what the elements are - which is how a List[Point]
+   has its KnPoint* slots scanned while a List[int64] is an atomic block that is never walked. */
+template <class T> struct KnVec {
+    T*       data = nullptr;
+    kn_int64 len  = 0;
+    kn_int64 cap  = 0;
+
+    kn_int64 size() const { return len; }
+    T& operator[](std::size_t i) { return data[i]; }
+    const T& operator[](std::size_t i) const { return data[i]; }
+
+    void reserve(kn_int64 want) {
+        if (want <= cap) return;
+        kn_int64 ncap = cap ? cap * 2 : 8;
+        while (ncap < want) ncap *= 2;
+        T* next = (T*)kn_alloc_array((std::size_t)ncap * sizeof(T), KnTrace<T>::array_desc());
+        for (kn_int64 i = 0; i < len; i++) next[i] = data[i];
+        data = next;             /* the old buffer is garbage; the collector reclaims it */
+        cap = ncap;
+    }
+    void push_back(const T& value) {
+        reserve(len + 1);
+        data[len++] = value;
+    }
+    /* Removes one element, keeping the order of the rest (the map relies on it). */
+    void erase_at(kn_int64 at) {
+        for (kn_int64 i = at; i + 1 < len; i++) data[i] = data[i + 1];
+        len--;
+    }
+};
+
 /* ============================================================ captured variables */
 
 /* A variable a closure captures lives in a cell: one slot in the collected heap that the function
@@ -185,41 +266,6 @@ template <class T> static KnCell<T>* kn_cell(const T& v) {
     return cell;
 }
 
-/* A block that provably holds no pointer may be handed to the collector as atomic: it is not
-   scanned, which is what makes a long string or a List[int64] cost nothing at collection time.
-   The rule only works one way round - a block that DOES hold pointers must never be called
-   atomic, or the collector would skip the only reference keeping its contents alive. So the
-   default is "scanned", and only the scalars are marked. */
-template <class T> struct KnIsAtomic            { static constexpr kn_bool value = false; };
-template <> struct KnIsAtomic<kn_int64>         { static constexpr kn_bool value = true; };
-template <> struct KnIsAtomic<kn_int32>         { static constexpr kn_bool value = true; };
-template <> struct KnIsAtomic<kn_float64>       { static constexpr kn_bool value = true; };
-template <> struct KnIsAtomic<kn_bool>          { static constexpr kn_bool value = true; };
-
-/* The allocator std::vector needs so that a container's buffer lives in the same heap as
-   everything else. Without it the buffer would be invisible to the collector, and every element
-   in it could be reclaimed while the container still pointed at it. */
-template <class T> struct KnAllocator {
-    using value_type = T;
-    template <class U> struct rebind { using other = KnAllocator<U>; };
-
-    KnAllocator() noexcept = default;
-    template <class U> KnAllocator(const KnAllocator<U>&) noexcept {}
-
-    T* allocate(std::size_t n) {
-        if constexpr (KnIsAtomic<T>::value) return (T*)kn_alloc_atomic(n * sizeof(T));
-        else return (T*)kn_alloc(n * sizeof(T));
-    }
-    void deallocate(T* p, std::size_t) noexcept {
-#ifdef KNOT_GC
-        (void)p;        /* the collector's business, not ours */
-#else
-        std::free(p);
-#endif
-    }
-};
-
-template <class T, class U> static kn_bool operator==(const KnAllocator<T>&, const KnAllocator<U>&) { return true; }
 
 /* ======================================================================= defer */
 
@@ -234,7 +280,7 @@ struct KnDeferEntry { void (*run)(void* env); void* env; };
 
 class KnDeferScope {
 public:
-    std::vector<KnDeferEntry, KnAllocator<KnDeferEntry>> pending;
+    KnVec<KnDeferEntry> pending;
 
     KnDeferScope() = default;
 
@@ -495,7 +541,7 @@ template <class To, class From> static KnOpt<To> kn_opt_as(const KnOpt<From>& o)
    `operator[]` is the unchecked one, for the code that has already checked. */
 template <class T> class KnList {
 public:
-    std::vector<T, KnAllocator<T>> items;
+    KnVec<T> items;
 
     kn_int64 Len() const { return (kn_int64)items.size(); }
 
@@ -572,7 +618,7 @@ template <> struct KnKey<KnString> {
    one order the language promises: by sorted key. */
 template <class K, class V> class KnMap {
 public:
-    std::vector<KnEntry<K, V>, KnAllocator<KnEntry<K, V>>> entries;
+    KnVec<KnEntry<K, V>> entries;
 
     kn_int64 Len() const { return (kn_int64)entries.size(); }
 
@@ -601,7 +647,7 @@ public:
 
     void Del(const K& key) {
         kn_int64 i = Find(key);
-        if (i >= 0) entries.erase(entries.begin() + i);
+        if (i >= 0) entries.erase_at(i);
     }
 
     /* Indices into the entries, in sorted key order - the one place that order is worked out. */
