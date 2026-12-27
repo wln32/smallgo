@@ -1245,7 +1245,15 @@ public sealed class Parser {
                 bool nullSafe = Check(TokenKind.QuestionDot);
                 var dot = Advance();
                 var memberPos = Current.Pos;
-                string name = ExpectIdent(nullSafe ? "a field or method name after '?.'" : "a field or method name after '.'");
+                if (!Check(TokenKind.Identifier)) {
+                    // 'x.' with the name still being typed: the missing name is reported, but the
+                    // selector stays in the tree with an empty name, so the expression before the
+                    // dot keeps its type and an editor can list what may follow (see CheckSelector)
+                    _diags.Error(memberPos, $"expected {(nullSafe ? "a field or method name after '?.'" : "a field or method name after '.'")}, found {Describe(Current)}");
+                    expr = Finish(new SelectorExpr(dot.Pos, expr, "", nullSafe) { NamePos = memberPos });
+                    continue;
+                }
+                string name = Advance().Text;
                 expr = Finish(new SelectorExpr(dot.Pos, expr, name, nullSafe) { NamePos = memberPos });
                 continue;
             }

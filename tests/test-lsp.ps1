@@ -872,6 +872,40 @@ Check ($gmLabels -contains 'Get') "generic method: completion after 'b.' still o
 Check ($gmLabels -contains 'v') "generic method: completion after 'b.' still offers the properties"
 $gmItem = $gmMembers | Where-Object { $_.label -eq 'Map' } | Select-Object -First 1
 Check ($gmItem.detail -eq 'func[T, U](f func(T) U) U') "generic method: the completion detail is the template signature"
+# ------------------------------------------- a member access that is still being typed
+# '"knot".' with the name missing does not compile, and the statement must still be checked far
+# enough for the receiver to have a type - otherwise completion after the dot is empty in exactly
+# the moment the user is typing it.
+$incDir = Join-Path $fixtureDir 'incomplete'
+$incFile = Join-Path $incDir 'main.knot'
+$incUri = 'file:///' + ((Resolve-Path $incFile).Path.Substring(0, 1).ToLower()) + '%3A' + ((Resolve-Path $incFile).Path.Substring(2).Replace('\', '/'))
+$incText = ([System.IO.File]::ReadAllText($incFile)).Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+
+$inc = @()
+$inc += Frame ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"' + $fixtureRoot + '","capabilities":{}}}')
+$inc += Frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+$inc += Frame ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $incUri + '","languageId":"knot","version":1,"text":"' + $incText + '"}}}')
+# line 6 (0-based 5): println("knot".) - the cursor right after the dot
+$inc += Frame ('{"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $incUri + '"},"position":{"line":5,"character":19}}}')
+$inc += Frame '{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}'
+$inc += Frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+
+$in4 = Join-Path $temp 'knot-lsp-in4.txt'
+$out4 = Join-Path $temp 'knot-lsp-out4.txt'
+$err4 = Join-Path $temp 'knot-lsp-err4.txt'
+[System.IO.File]::WriteAllBytes($in4, [System.Text.Encoding]::UTF8.GetBytes(($inc -join '')))
+$proc4 = Start-Process -FilePath $exe -WorkingDirectory $repo -NoNewWindow -PassThru `
+    -RedirectStandardInput $in4 -RedirectStandardOutput $out4 -RedirectStandardError $err4
+if (-not $proc4.WaitForExit(20000)) { $proc4.Kill(); Write-Host "FAIL the fourth session did not exit" -ForegroundColor Red; exit 1 }
+$messages4 = @(Read-Messages ([System.IO.File]::ReadAllText($out4)))
+
+$incItems = @(($messages4 | Where-Object { $_.id -eq 2 } | Select-Object -First 1).result.items | ForEach-Object { $_.label })
+Check ($incItems -contains 'ToUpper') "incomplete expression: completion after the dot still offers the receiver's methods"
+Check ($incItems -contains 'Split') "incomplete expression: the whole impl block is offered"
+Check ($incItems -notcontains 'println') "incomplete expression: the fallback list of every name is not what it answers"
+$incDiagnostics = @($messages4 | Where-Object { $_.method -eq 'textDocument/publishDiagnostics' -and $_.params.uri -like '*incomplete*' } | ForEach-Object { $_.params.diagnostics } | ForEach-Object { $_ })
+Check (@($incDiagnostics | Where-Object { $_.message -like "*field or method name after '.'*" }).Count -eq 1) "incomplete expression: the missing name is still reported"
+
 if ($failures.Count -gt 0) {
     Write-Host "LSP tests failed: $($failures.Count)" -ForegroundColor Red
     Write-Host "--- server stderr ---"

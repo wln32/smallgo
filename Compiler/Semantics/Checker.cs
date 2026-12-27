@@ -3891,6 +3891,11 @@ public sealed class Checker {
     }
 
     private KnType CheckMethodCall(CallExpr c, SelectorExpr sel) {
+        if (sel.Name.Length == 0) {
+            CheckExpr(sel.Target);
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
         // 'shapes.Distance(a, b)': calling a function of an imported package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
             var import = ImportBinding(qualifier.Name);
@@ -4188,6 +4193,13 @@ public sealed class Checker {
         return (id.Name, check.Type);
     }
     private KnType CheckSelector(SelectorExpr sel) {
+        // 'x.' with the name still being typed: the parser reported the missing name and kept the
+        // selector so the receiver is checked - its type is what an editor completes against - but
+        // there is nothing to look up and nothing more to say about it
+        if (sel.Name.Length == 0) {
+            CheckExpr(sel.Target);
+            return KnType.Error;
+        }
         // 'pkg.Name': a constant or variable of an imported package, named through the package
         if (sel.Target is IdentExpr qualifier && _scope.Lookup(qualifier.Name) == null) {
             var import = ImportBinding(qualifier.Name);

@@ -1,0 +1,9 @@
+package main
+
+import "std/strings"
+
+public func main() {
+    println("knot".)
+    n := 1
+    println(n)
+}
