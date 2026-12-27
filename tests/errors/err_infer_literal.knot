@@ -1,0 +1,39 @@
+// A class literal whose type arguments the initializers cannot infer has to write them out.
+// What the initializers do say is still checked against the property it fills.
+
+class Box[T] {
+    public value T
+}
+
+class Two[T] {
+    public a T
+    public b T
+}
+
+// T is in no property at all
+class Ghost[T] {
+    public n int64
+}
+
+class Pair[A, B] {
+    public a A
+    public b B
+}
+
+func main() {
+    // no property is typed with T, so nothing can say what it is
+    g := Ghost{n: 1}
+    println(g.n)
+
+    // the first initializer says int64: the second one is then the wrong type, not a puzzle
+    t := Two{a: 1, b: "no"}
+    println(t.a)
+
+    // nil is a value of every reference type, so it cannot pick one
+    b := Box{value: nil}
+    println(b.value)
+
+    // a name the class does not have cannot say anything either
+    p := Pair{a: 1, bogus: 2}
+    println(p.a)
+}

@@ -1,0 +1,50 @@
+// 'Box{value: 42}': a class literal may leave the type arguments out. Each initializer is the
+// type of the property it fills, matched against the type of the value - the same rule a
+// generic call follows - and the class's own where clause may say what the initializers do not.
+
+comptime (define (partner t) (list (list "B" (if (= t "int64") "string" "int64"))))
+
+public class Box[T] {
+    public value T
+}
+
+public class Pair[A, B] {
+    public a A
+    public b B
+}
+
+// B is in no initializer: the class's where clause names it from A
+public class Linked[A, B] where (partner A) {
+    public head A
+    public rest B
+}
+
+// the structure inside a property type counts too: T is the element, and what the function takes
+public class Job[T] {
+    public items List[T]
+    public step func(T) T
+}
+
+public func main() {
+    b := Box{value: 42}
+    println(b.value)
+
+    // positional initializers work the same way
+    p := Pair{1, "one"}
+    println(p.a)
+    println(p.b)
+
+    // a literal inside a literal: each one says what its own type arguments are
+    outer := Box{value: Box{value: "in"}}
+    println(outer.value.value)
+
+    // List[T] and func(T) T: T is the element and what the function takes
+    j := Job{items: List[string]{"a", "b"}, step: func(s string) string { return s + "!" }}
+    println(j.items)
+    f := j.step
+    println(f("x"))
+
+    // A says int64, so (partner A) says B is string
+    l := Linked{head: 7}
+    println("[" + l.rest + "]")
+}

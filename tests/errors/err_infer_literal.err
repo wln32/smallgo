@@ -1,0 +1,6 @@
+'Ghost' needs 1 type argument(s): the initializers cannot infer them, so write them out
+cannot use value of type string as int64 in property 'b' of class 'Two[int64]'
+'Box' needs 1 type argument(s): the initializers cannot infer them, so write them out
+'Pair' needs 2 type argument(s): the initializers cannot infer them, so write them out
+class 'Pair' has no property named 'bogus'
+!internal error

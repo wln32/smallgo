@@ -1203,13 +1203,16 @@ trait Iterator[T] {                   // 泛型 trait：模板，本身不是类
 
 impl Iterator[int64] for Countdown { ... }          // impl 的方括号是 trait 的类型实参
 
-a := Box[int64]{value: 1}             // 构造时必须写类型实参
+a := Box[int64]{value: 1}             // 写了就是它
+c := Box{value: 1}                    // 不写也行：字段初始化器说是 int64（见下）
 b := Box[string]{value: "hi"}
 First[int64](List[int64]{1, 2}, 0)    // 写了就是它；不写则由实参推出来（见下）
 ```
 
 - **方法可以有自己的类型参数**：`func (b Box[T]) Map[U](f func(T) U) U`，调用写
   `b.Map[string](f)` —— 类的参数由接收者填（`T = int64`），方法自己的跟在后面（`U = string`）。
+  **不写也能推**：`b.Map(func(n int64) string { … })` 里 `U` 就是 `string`，规则和泛型函数一模一样
+  （接收者已经先把它那部分参数定了，剩下的交给实参；推不出来才要求写 `[]`）。
   它不是"一个方法"而是**一族函数**，所以和容器方法一样被登记成泛型函数
   `Box.Map[T, U](b Box[T], this Box[T], f func(T) U) U`：调用点把接收者塞成第一个实参，
   两个后端当普通调用处理，一行没改。接收者传两份（作者写的那个名字和 `this`，方法体里都能用）。
@@ -1230,6 +1233,13 @@ First[int64](List[int64]{1, 2}, 0)    // 写了就是它；不写则由实参推
   得 `T = int64`，`func(T) T`、`Map[K, V]`、`Tuple[A, B]`、`Box[T]` 都按结构往里走。
   同一个参数被匹配到两个不同类型（`Pair(1, "x")`）或压根没出现在参数类型里（`Make()`）时推不出来，
   这时才要求写出来，报错会说清是哪一种。写出来的 `[]` 始终优先，推断只在没写的时候发生。
+  三处都能省：**泛型函数调用**（`Add(2, 3)`）、**泛型方法调用**（`b.Map(func(n int64) string {…})`
+  —— 类的参数由接收者填好，剩下的看实参）、**泛型类字面量**（`Box{value: 1}` 里字段初始化器说
+  什么是 `int64`；`Pair{1, "x"}` 位置初始化器一样，`List[T]`/`func(T) T` 这类嵌套结构也往里走）。
+  `nil` 实参**不参与**推断（它是所有引用类型的值，说不出是哪一个）：`Pick(nil, Node{v: 7})` 由
+  另一个实参定。类字面量的类型参数实参推不出来时，`where` 仍可以给绑定（`Linked{head: 7}` 里
+  `B` 由 `(partner A)` 给出），还不行的就报
+  `'Box' needs 1 type argument(s): the initializers cannot infer them, so write them out, e.g. Box[int64]{...}`。
 - **实例上限 200**，超过就报错（防止组合爆炸）。
 - 递归泛型可用：`class Node[T] { public next Node[T] }`（实例化前先登记实例名，所以不会死循环）。
 - 泛型声明**没人实例化就不会被检查**（C++ 模板的既有行为）：模板里的错误只有在用它的时候才报。
@@ -1491,10 +1501,12 @@ xs.Chunk(2).Reverse()                            // 方法可以链式调用
 **只有标准库能这么写**：`List` / `Map` 没有声明它们的包，孤儿规则就把它们归给 `std/`——
 `impl List[T]` 写在别的包里会报错（`the builtin containers belong to the standard library`）。
 
-**方法可以有自己的类型参数**，调用时只写它们（接收者的类型实参自动填前面的槽）：
+**方法可以有自己的类型参数**，调用时写它们（接收者的类型实参自动填前面的槽），
+也可以**不写**——实参说得清就推得出来：
 
 ```go
 xs.Map[string](func(v int64) string { return str(v) + "!" })    // T 来自 xs，U 写在 [] 里
+xs.Map(func(v int64) string { return str(v) + "!" })            // 同一个调用，U 由 func 的返回类型推出来
 xs.Fold[int64](0, func(acc int64, v int64) int64 { return acc + v })
 ```
 

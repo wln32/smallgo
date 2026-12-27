@@ -1,0 +1,50 @@
+// A generic method is called the way a generic function is: the receiver says what the class's
+// own parameters are, the arguments say the rest, and the brackets are optional. What the
+// arguments cannot pin down still has to be written out.
+
+class Box[T] {
+    public v T
+}
+
+func (b Box[T]) Map[U](f func(T) U) U {
+    return f(b.v)
+}
+
+func (b Box[T]) Zip[U](u U) Tuple[T, U] {
+    return Tuple[T, U]{b.v, u}
+}
+
+// a plain class, and an impl block: nothing about the receiver is generic there, so the
+// method's own parameter is all the arguments have to decide
+class Plain {
+    public n int64
+}
+
+impl Plain {
+    public func Twice[U](u U) string {
+        return str(this.n * 2) + ":" + str(u)
+    }
+}
+
+func (p Plain) Tag[U](u U) string {
+    return str(p.n) + ":" + str(u)
+}
+
+func main() {
+    b := Box[int64]{v: 21}
+
+    // U is the function's result type, and T comes from the receiver
+    println(b.Map(func(n int64) string { return str(n * 2) }))
+
+    // a container of U: inference follows the structure of the result
+    println(b.Map(func(n int64) List[string] { return List[string]{str(n), "!"} }))
+
+    // U is the argument's own type, and the result is built from both
+    t := b.Zip("x")
+    println(t.Item1)
+    println(t.Item2)
+
+    p := Plain{n: 7}
+    println(p.Twice(9))
+    println(p.Tag(true))
+}

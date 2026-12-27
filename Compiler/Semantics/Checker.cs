@@ -1572,32 +1572,46 @@ public sealed class Checker {
     /// different types, the call has no single answer and the type arguments have to be written
     /// out; that is what returning null means.
     /// </summary>
-    private List<KnType>? InferTypeArguments(FuncDecl generic, List<KnType> argTypes) {
-        if (generic.Params.Count != argTypes.Count) return null;   // arity is somebody else's error
-        var typeParams = new HashSet<string>(generic.TypeParams.Select(p => p.Name), StringComparer.Ordinal);
+    private List<KnType>? InferTypeArguments(FuncDecl generic, List<KnType> argTypes) =>
+        InferTypeArguments(generic.TypeParams, generic.Params.Select(p => p.Type).ToList(), generic.Where,
+                           argTypes, new Dictionary<string, KnType>(StringComparer.Ordinal), generic.Pos);
+
+    /// <summary>
+    /// The general form: the type parameters, the parameter types to match against, and whatever is
+    /// already known. A generic method needs it because its receiver already fixed the class's
+    /// parameters - they arrive pre-bound, and only the method's own are left to work out.
+    /// </summary>
+    private List<KnType>? InferTypeArguments(IReadOnlyList<TypeParamDecl> typeParamsList,
+                                            IReadOnlyList<TypeRef> patterns,
+                                            ComptimeExpr? where,
+                                            List<KnType> argTypes,
+                                            Dictionary<string, KnType> prebound,
+                                            SourcePos pos) {
+        if (patterns.Count != argTypes.Count) return null;   // arity is somebody else's error
+        var typeParams = new HashSet<string>(typeParamsList.Select(p => p.Name), StringComparer.Ordinal);
         if (typeParams.Count == 0) return null;
-        var bindings = new Dictionary<string, KnType>(StringComparer.Ordinal);
-        for (int i = 0; i < generic.Params.Count; i++) {
-            if (!MatchType(generic.Params[i].Type, argTypes[i], typeParams, bindings)) return null;
+        var bindings = new Dictionary<string, KnType>(prebound, StringComparer.Ordinal);
+        for (int i = 0; i < patterns.Count; i++) {
+            if (!MatchType(patterns[i], argTypes[i], typeParams, bindings)) return null;
         }
         // What the arguments did not pin down, the where clause may be able to say: a form that
         // answers '((("U" "int64")))' is telling the call what U is
-        if (generic.TypeParams.Any(p => !bindings.ContainsKey(p.Name)) && generic.Where != null && _expander != null) {
+        if (typeParamsList.Any(p => !bindings.ContainsKey(p.Name)) && where != null && _expander != null) {
             var known = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var param in generic.TypeParams) {
+            foreach (var param in typeParamsList) {
                 if (bindings.TryGetValue(param.Name, out var already)) known[param.Name] = already.Display;
             }
-            var claimed = _expander.ProbeBindings(generic.Where, known);
+            var claimed = _expander.ProbeBindings(where, known);
             if (claimed != null) {
                 foreach (var kv in claimed) {
                     if (!typeParams.Contains(kv.Key) || bindings.ContainsKey(kv.Key)) continue;
-                    var spelled = ResolveType(SpellBack(kv.Value, generic.Pos));
+                    var spelled = ResolveType(SpellBack(kv.Value, pos));
                     if (spelled.Kind != TypeKind.Error) bindings[kv.Key] = spelled;
                 }
             }
         }
         var result = new List<KnType>();
-        foreach (var param in generic.TypeParams) {
+        foreach (var param in typeParamsList) {
             if (!bindings.TryGetValue(param.Name, out var bound)) return null;   // nothing pinned it down
             result.Add(bound);
         }
@@ -1627,6 +1641,9 @@ public sealed class Checker {
     private static bool MatchType(TypeRef pattern, KnType actual, HashSet<string> typeParams,
                                   Dictionary<string, KnType> bindings) {
         if (actual.Kind == TypeKind.Error) return true;     // already reported; do not cascade
+        // nil is a value of every reference type, so it says nothing about which one this is:
+        // 'Pick(nil, Node{v: 7})' is a Pick[Node], decided by the argument that does say
+        if (actual.Kind == TypeKind.Nil) return true;
         // a literal has no type of its own yet: its default type is what a type parameter gets
         var given = actual.Kind == TypeKind.UntypedInt ? KnType.Int
                   : actual.Kind == TypeKind.UntypedFloat ? KnType.Float
@@ -4046,6 +4063,37 @@ public sealed class Checker {
             argRefs.Add(written);
         }
         int wanted = decl.TypeParams.Count;
+        // The receiver already filled the class's parameters in. The method's own may be left out
+        // too: the arguments say what they are, exactly as they do for a generic function.
+        bool argsChecked = false;
+        if (c.TypeArgs.Count == 0 && wanted > ownerArgs.Count) {
+            int expectedArgs = decl.Params.Count - receiverArgs;
+            if (c.Args.Count != expectedArgs) {
+                Error(c.Pos, $"'{sel.Name}' expects {expectedArgs} argument(s), got {c.Args.Count}");
+                foreach (var a in c.Args) CheckExpr(a);
+                return KnType.Error;
+            }
+            var given = new List<KnType>();
+            foreach (var a in c.Args) given.Add(CheckExpr(a));
+            argsChecked = true;
+            var prebound = new Dictionary<string, KnType>(StringComparer.Ordinal);
+            for (int i = 0; i < ownerArgs.Count && i < decl.TypeParams.Count; i++) {
+                prebound[decl.TypeParams[i].Name] = ownerArgs[i];
+            }
+            var patterns = decl.Params.Skip(receiverArgs).Select(p => p.Type).ToList();
+            var inferred = InferTypeArguments(decl.TypeParams, patterns, decl.Where, given, prebound, sel.Pos);
+            if (inferred == null) {
+                int ownCount = wanted - template.OwnerParams;
+                string example = $"{sel.Name}[" + string.Join(", ", Enumerable.Repeat("int64", Math.Max(ownCount, 0))) + "]";
+                Error(c.Pos, $"'{display}' is generic and its type arguments cannot be inferred from the arguments: " +
+                             $"write them out, e.g. {example}(...)");
+                return KnType.Error;
+            }
+            for (int i = ownerArgs.Count; i < inferred.Count; i++) {
+                argTypes.Add(inferred[i]);
+                argRefs.Add(ToTypeRef(inferred[i], sel.Pos));
+            }
+        }
         if (argTypes.Count != wanted) {
             int own = wanted - template.OwnerParams;
             string example = $"{sel.Name}[" + string.Join(", ", Enumerable.Repeat("int64", Math.Max(own, 0))) + "]";
@@ -4085,7 +4133,7 @@ public sealed class Checker {
         }
         for (int i = receiverArgs - 1; i >= 0; i--) c.Args.Insert(0, sel.Target);
         for (int i = receiverArgs; i < c.Args.Count; i++) {
-            CheckExpr(c.Args[i]);
+            if (!argsChecked) CheckExpr(c.Args[i]);
             Pin(c.Args[i], instance.ParamTypes[i], c.Args[i].Pos, $"argument {i - receiverArgs + 1} of '{sel.Name}'");
         }
         _result.For(c).PackageRef = instance.Name;
@@ -4707,14 +4755,20 @@ public sealed class Checker {
     }
 
     private KnType CheckClassLiteral(ClassLitExpr cl) {
-        var literalType = ResolveType(cl.Type);
+        // 'Box{v: 1}': the type arguments may be left out - the initializers say what they are,
+        // the way a call's arguments say what a generic function's are. Working that out needs
+        // the initializers checked, so their types are kept and nothing is checked twice.
+        var known = new Dictionary<FieldInit, KnType>();
+        var literalType = cl.Type.Args.Count == 0 && GenericClassOfLiteral(cl.Type) is { } generic
+            ? InferClassLiteral(cl, generic, known)
+            : ResolveType(cl.Type);
         if (literalType.Kind == TypeKind.Error) {
-            foreach (var init in cl.Inits) CheckExpr(init.Value);
+            foreach (var init in cl.Inits) InitType(init, known);
             return KnType.Error;
         }
         if (!literalType.IsClass) {
             Error(cl.Pos, $"'{cl.Type}' is not a class; only classes, List[T] and Map[K, V] can be built with a literal");
-            foreach (var init in cl.Inits) CheckExpr(init.Value);
+            foreach (var init in cl.Inits) InitType(init, known);
             return KnType.Error;
         }
         var cls = _result.Classes[literalType.ClassName!];
@@ -4730,30 +4784,31 @@ public sealed class Checker {
                 // positional initializers fill the auto-properties in declaration order
                 if (cls.HasComputedProperty) {
                     Error(init.Pos, $"class '{cls.Name}' has computed properties, so its literal must name every value, e.g. {cls.Name}{{x: 1}}");
-                    CheckExpr(init.Value);
+                    InitType(init, known);
                     continue;
                 }
                 if (positional >= cls.Properties.Count) {
                     Error(init.Pos, $"too many initializers for class '{cls.Name}' ({cls.Properties.Count} propert{(cls.Properties.Count == 1 ? "y" : "ies")})");
-                    CheckExpr(init.Value);
+                    InitType(init, known);
                     continue;
                 }
                 var slot = cls.Properties[positional++];
-                InitProperty(cls, slot, init, assigned);
+                InitProperty(cls, slot, init, assigned, known);
                 continue;
             }
             if (!cls.PropertyByName.TryGetValue(init.Name, out var property)) {
                 Error(init.Pos, $"class '{cls.Name}' has no property named '{init.Name}'");
-                CheckExpr(init.Value);
+                InitType(init, known);
                 continue;
             }
-            InitProperty(cls, property, init, assigned);
+            InitProperty(cls, property, init, assigned, known);
         }
         return KnType.Class(cls.Name);
     }
 
     /// <summary>One initializer of a class literal: a backing slot, or a setter call for a computed property.</summary>
-    private void InitProperty(ClassInfo cls, PropertyInfo property, FieldInit init, HashSet<string> assigned) {
+    private void InitProperty(ClassInfo cls, PropertyInfo property, FieldInit init, HashSet<string> assigned,
+                              Dictionary<FieldInit, KnType> known) {
         if (!assigned.Add(property.Name)) {
             Error(init.Pos, $"duplicate initializer for property '{property.Name}'");
         }
@@ -4761,8 +4816,109 @@ public sealed class Checker {
         if (!property.IsAuto && !property.HasSetter) {
             Error(init.Pos, $"property '{property.Name}' of class '{cls.Name}' is read-only (it has no 'set'), so a literal cannot set it");
         }
-        CheckExpr(init.Value);
+        InitType(init, known);
         Pin(init.Value, property.Type, init.Value.Pos, $"property '{property.Name}' of class '{cls.Name}'");
+    }
+
+    /// <summary>
+    /// The type of a literal's initializer, checked once: inference has usually looked at it
+    /// already, and checking an expression twice would report whatever is wrong with it twice.
+    /// </summary>
+    private KnType InitType(FieldInit init, Dictionary<FieldInit, KnType> known) {
+        if (known.TryGetValue(init, out var type)) return type;
+        var checkedType = CheckExpr(init.Value);
+        known[init] = checkedType;
+        return checkedType;
+    }
+
+    /// <summary>
+    /// The generic class a literal's type name points at, when it wrote no type arguments: the
+    /// case where the initializers can say what they are. The name is resolved the way
+    /// <see cref="ResolveType"/> resolves it - a local name, or 'pkg.Name' through an import -
+    /// but nothing is reported here, because the ordinary path reports what is wrong with it.
+    /// </summary>
+    private ClassDecl? GenericClassOfLiteral(TypeRef type) {
+        if (type.Args.Count > 0) return null;
+        string storedName;
+        int dot = type.Name.IndexOf('.');
+        if (dot > 0) {
+            var import = ImportBinding(type.Name.Substring(0, dot));
+            if (import == null) return null;
+            storedName = (import.Target.Name ?? import.Target.DefaultName) + "." + type.Name.Substring(dot + 1);
+        } else {
+            storedName = LocalRef(type.Name);
+            if (!_genericClasses.ContainsKey(storedName)) storedName = type.Name;
+        }
+        return _genericClasses.TryGetValue(storedName, out var generic) ? generic : null;
+    }
+
+    /// <summary>
+    /// Works out 'Box{v: 1}' the way a generic call works out its type arguments: each
+    /// initializer is the type of the property it fills, matched against the type of the value.
+    /// A parameter the initializers do not pin down may still be said by the class's <c>where</c>
+    /// form; what is left over has to be written out.
+    /// </summary>
+    private KnType InferClassLiteral(ClassLitExpr cl, ClassDecl generic, Dictionary<FieldInit, KnType> known) {
+        var typeParams = new HashSet<string>(generic.TypeParams.Select(p => p.Name), StringComparer.Ordinal);
+        var bindings = new Dictionary<string, KnType>(StringComparer.Ordinal);
+        int positional = 0;
+        foreach (var init in cl.Inits) {
+            var valueType = CheckExpr(init.Value);
+            known[init] = valueType;
+            PropertyDecl? property;
+            if (init.Name == null) {
+                property = positional < generic.Properties.Count ? generic.Properties[positional] : null;
+                positional++;
+            } else {
+                property = generic.Properties.FirstOrDefault(p => p.Name == init.Name);
+            }
+            // an initializer that names nothing the class has is reported by the loop below; it
+            // just cannot say anything about the type arguments here
+            if (property != null) MatchType(property.Type, valueType, typeParams, bindings);
+        }
+        if (generic.TypeParams.Any(p => !bindings.ContainsKey(p.Name)) && generic.Where != null && _expander != null) {
+            var knownShapes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var param in generic.TypeParams) {
+                if (bindings.TryGetValue(param.Name, out var already)) knownShapes[param.Name] = already.Display;
+            }
+            var claimed = _expander.ProbeBindings(generic.Where, knownShapes);
+            if (claimed != null) {
+                foreach (var kv in claimed) {
+                    if (!typeParams.Contains(kv.Key) || bindings.ContainsKey(kv.Key)) continue;
+                    var spelled = ResolveType(SpellBack(kv.Value, cl.Type.Pos));
+                    if (spelled.Kind != TypeKind.Error) bindings[kv.Key] = spelled;
+                }
+            }
+        }
+        var args = new List<TypeRef>();
+        foreach (var param in generic.TypeParams) {
+            if (!bindings.TryGetValue(param.Name, out var bound)) {
+                string example = $"{generic.Name}[" + string.Join(", ", Enumerable.Repeat("int64", generic.TypeParams.Count)) + "]";
+                Error(cl.Pos, $"'{generic.Name}' needs {generic.TypeParams.Count} type argument(s): the initializers cannot infer " +
+                              $"them, so write them out, e.g. {example}{{...}}");
+                // the literal is unusable, but its own mistakes are still worth saying: they are
+                // what the ordinary path would have reported next
+                int slot = 0;
+                foreach (var init in cl.Inits) {
+                    if (init.Name == null) {
+                        slot++;
+                        if (slot > generic.Properties.Count) {
+                            Error(init.Pos, $"too many initializers for class '{generic.Name}' ({generic.Properties.Count} propert{(generic.Properties.Count == 1 ? "y" : "ies")})");
+                        }
+                        continue;
+                    }
+                    if (generic.Properties.All(p => p.Name != init.Name)) {
+                        Error(init.Pos, $"class '{generic.Name}' has no property named '{init.Name}'");
+                    }
+                }
+                return KnType.Error;
+            }
+            args.Add(ToTypeRef(bound, cl.Type.Pos));
+        }
+        // the class name is written as it was - only the arguments are new - so the ordinary
+        // path still sees it, resolves it and counts the use of whatever it names
+        var spelledType = new TypeRef(cl.Type.Pos, cl.Type.Name, args) { QualifierPos = cl.Type.QualifierPos };
+        return ResolveType(spelledType);
     }
 
     // ----------------------------------------------------------------- pinning
