@@ -154,8 +154,6 @@ internal static class Program {
         string? cOut = null;
         bool gc = false;
         bool debug = false;
-        string? gcInclude = null;
-        string? gcLib = null;
         var link = new List<string>();
         var linkArgs = new List<string>();
         var paths = new List<string>();
@@ -218,21 +216,10 @@ internal static class Program {
                     debug = false;
                     continue;
                 case "--gc-include":
-                    if (i + 1 >= args.Count) {
-                        Console.Error.WriteLine("knot: '--gc-include' needs a directory holding gc.h");
-                        return 2;
-                    }
-                    gcInclude = args[++i];
-                    gc = true;
-                    continue;
                 case "--gc-lib":
-                    if (i + 1 >= args.Count) {
-                        Console.Error.WriteLine("knot: '--gc-lib' needs a directory holding libgc");
-                        return 2;
-                    }
-                    gcLib = args[++i];
-                    gc = true;
-                    continue;
+                    // the collector lives in the runtime, so there is nothing to point at any more
+                    Console.Error.WriteLine($"knot: '{args[i]}' is gone: the collector is built in, --gc is all it needs");
+                    return 2;
                 case "--allow-file-read":
                     opts.AllowFileRead = true;
                     continue;
@@ -282,8 +269,6 @@ internal static class Program {
             COutputPath = cOut,
             Gc = gc,
             Debug = debug,
-            GcInclude = gcInclude,
-            GcLib = gcLib,
         };
         cOptions.LinkLibraries.AddRange(link);
         cOptions.LinkArguments.AddRange(linkArgs);
@@ -407,10 +392,8 @@ internal static class Program {
               --max-steps N           runtime step budget (default 50000000)
 
             'knot build' options:
-              --gc                    allocate through the Boehm collector (-DKNOT_GC -lgc) so
-                                      garbage is reclaimed while the program runs
-              --gc-include <dir>      where to find gc.h (implies --gc)
-              --gc-lib <dir>          where to find libgc.a (implies --gc)
+              --gc                    collect garbage while the program runs (mark and sweep, built
+                                      into the runtime; without it the program only ever grows)
               --debug / --release     debug builds unoptimised and keeps the source positions; release
                                       is the default and prints the panic message alone
               --link <lib>            link a C library for the declarations 'extern func' makes (-l<lib>)

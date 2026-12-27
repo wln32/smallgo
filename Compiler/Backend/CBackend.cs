@@ -14,8 +14,7 @@ public sealed class CBackendOptions {
     /// <summary>Allocate through the Boehm collector instead of letting the program leak.</summary>
     public bool Gc { get; set; }
 
-    public string? GcInclude { get; set; }
-    public string? GcLib { get; set; }
+
 
     /// <summary>Where the generated .cpp goes, exactly. The runtime header is written beside it.</summary>
     public string? COutputPath { get; set; }
@@ -78,12 +77,10 @@ public static class CBackend {
             arguments.Add("-DKNOT_DEBUG");
         }
         if (options.Gc) {
-            // the two allocators in knot_rt.hpp switch to GC_MALLOC/GC_MALLOC_ATOMIC, and main
-            // calls GC_INIT() before anything else runs
+            // the collector is part of knot_rt.hpp, so --gc only has to turn collection on: the
+            // frames and the descriptors are always emitted, the allocator only stops collecting
+            // when KNOT_GC is not defined
             arguments.Add("-DKNOT_GC");
-            if (options.GcInclude != null) arguments.Add("-I" + options.GcInclude);
-            if (options.GcLib != null) arguments.Add("-L" + options.GcLib);
-            arguments.Add("-lgc");
         }
         foreach (string argument in options.LinkArguments) {
             // A .c shim has to be compiled as C: g++ would take it for C++ and mangle exactly the
@@ -135,10 +132,7 @@ public static class CBackend {
             err.WriteLine($"knot: the C++ compiler failed ({compiler})");
             if (stdout.Length > 0) err.Write(stdout);
             if (stderr.Length > 0) err.Write(stderr);
-            if (options.Gc && (stderr.Contains("gc.h") || stderr.Contains("gc_"))) {
-                err.WriteLine("knot: --gc needs the Boehm collector (bdwgc): gc.h and libgc");
-                err.WriteLine("knot: or point at them with --gc-include <dir> and --gc-lib <dir>");
-            }
+
             if (stderr.Contains("conflicting") || stderr.Contains("undefined reference")) {
                 // the C side of an 'extern func' is a declaration like any other, so the two sides
                 // have to agree about it - and the fix is different in each of the two cases

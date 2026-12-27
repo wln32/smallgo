@@ -1,0 +1,59 @@
+// Allocation inside an expression: a value the collector must keep is often not in a variable of
+// its own yet. '(a + b) + (c + d)' holds one string while another is built, 'f(g())' holds the
+// argument while the call runs, a list literal holds the elements it has already built. With
+// --gc these are collection points, so the backend names each of those values in a local before
+// anything else allocates. Run under KNOT_GC_STRESS=1, this is the case that notices.
+
+class Tag {
+    public name string
+    public text string
+}
+
+func wrap(s string) string {
+    return "[" + s + "]"
+}
+
+func join(a string, b string) string {
+    return a + "|" + b
+}
+
+func make(name string) Tag {
+    return Tag{name: name, text: name + "!"}
+}
+
+func describe(t Tag) string {
+    return t.name + "=" + t.text
+}
+
+public func main() {
+    // two additions in one expression: the left result must survive the right one
+    println(("a" + "b") + ("c" + "d"))
+    println("x" + wrap("y") + wrap("z"))
+
+    // a call whose argument is itself a call
+    println(join(wrap("p"), wrap("q")))
+    println(describe(make("t" + "1")))
+    println(join(wrap("m" + "n"), "o"))
+
+    // a literal whose elements are all built while the literal is being built
+    xs := List[string]{"one" + "1", wrap("two"), "three" + "3"}
+    println(xs)
+    println(len(xs))
+    m := Map[string, string]{"k" + "1": wrap("v"), "k2": "v" + "2"}
+    println(m["k1"] + "/" + m["k2"])
+    ts := List[Tag]{make("a" + "1"), make("b" + "2")}
+    println(describe(ts[0]) + " " + describe(ts[1]))
+
+    // a defer whose arguments are computed now and whose variable changes afterwards
+    total := "start"
+    defer println("deferred: " + total)
+    total = "changed" + "!"
+    println("total: " + total)
+
+    // a loop that allocates and keeps only the last value
+    var last string = ""
+    for i := 0; i < 200; i++ {
+        last = wrap("i" + str(i))
+    }
+    println(last)
+}

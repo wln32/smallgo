@@ -133,83 +133,429 @@ static char* kn_copy_message(const char* message) {
 
 /* ================================================================== allocation */
 
-#ifdef KNOT_GC
-#include <gc.h>
-/* The Boehm collector is conservative: every word on the stack, in a register or in the data
-   segment that looks like a pointer to a collected block keeps that block alive. That matches
-   the value model here exactly - a Knot program keeps its values in locals and in the containers
-   it put them into - so no root has to be registered by hand.
-   GC_MALLOC hands back cleared memory, so kn_alloc is calloc's drop-in replacement. */
-static void* kn_alloc(size_t n) {
-    void* p = GC_MALLOC(n);
-    if (!p) kn_oom();
-    return p;
-}
-static void* kn_alloc_atomic(size_t n) {
-    void* p = GC_MALLOC_ATOMIC(n);
-    if (!p) kn_oom();
-    return p;
-}
-#else
-/* Without the collector nothing is ever freed: a Knot program allocates and exits, and a
-   leaking arena is both simpler and impossible to get wrong. '--gc' is what turns collection
-   on, and it changes nothing about the code that is generated - only these two functions. */
-static void* kn_alloc(size_t n) {
-    void* p = std::calloc(1, n);
-    if (!p) kn_oom();
-    return p;
-}
-static void* kn_alloc_atomic(size_t n) { return kn_alloc(n); }
-#endif
+/* One collector: single-threaded, mark and sweep, precise about what it scans.
+ *
+ * The value model makes that possible. A Knot program keeps its references in three places and
+ * nowhere else: in the locals of a frame, in the globals, and in the fields of the objects it
+ * allocated. So the collector is told about all three instead of guessing:
+ *
+ *   stack    GcFrame - one per function, holding the *addresses* of the variables that may point
+ *            at an object. An address, not the value: a variable assigned a new object is still
+ *            the same slot, so a reassignment costs nothing and can never be missed.
+ *   globals  the array the generated main hands to kn_gc_register_globals() at startup.
+ *   heap     the objects themselves, walked through a GcDesc each: which words are pointers.
+ *
+ * Where the collector may run is a single place: the top of an allocation. That is what makes
+ * "return the value, then root it in the caller" safe - there is no point between the two where a
+ * collection could see the value unrooted.
+ *
+ * The heap is a list of chunks with a bump pointer, plus a bitmap saying where objects start.
+ * A sweep gives back every chunk that kept nothing; the blocks inside a chunk that is still partly
+ * live are not reused yet. */
 
-/* An object is placed, never destroyed: whatever its constructor sets up is there for as long as
-   anything can still reach the object, and then the block is simply reclaimed. */
-template <class T, class... A>
-static T* kn_new(A&&... args) {
-    return new (kn_alloc(sizeof(T))) T(std::forward<A>(args)...);
-}
+struct GcDesc;
 
-/* ====================================================== what the collector sees */
+/* One root: the address of a variable, and how to read the words it holds. A variable of a
+   pointer type is one word at offset 0 (kGcPointer); a variable of a value type that holds
+   pointers - a string, a tuple - is read through its own descriptor, exactly as an object is.
+   The *address* is the root, so an assignment needs no instruction of its own. */
+struct GcRef {
+    void*         base;
+    const GcDesc* desc;
+};
 
-/* A block handed to the collector carries a description of which of its words are pointers. The
-   three shapes below are all of them:
-     - Atomic   no pointer inside: a string's bytes, a List[int64] buffer. Never walked.
-     - Fixed    a fixed set of pointer slots at known offsets: a class instance, a closure's
-                environment, a KnCell. The offsets come from offsetof, i.e. from the C++ compiler
-                that laid the object out - never from the compiler that generated the code.
-     - Array    a run of elements, each described by another GcDesc ('elem'). How many is not part
-                of the description: it is whatever the block's size says, so one static descriptor
-                serves every List[T] buffer of every length. */
+/* The innermost frame: a thread has one chain of them, and the collector walks it from here. */
+struct GcFrame;
+static GcFrame* kn_frame = nullptr;
+
+/* A frame: a fixed array of roots on the stack of the function that owns it, plus a spill list on
+   the C heap for the rare frame that outgrows it. The spill list is malloc'd, never allocated from
+   the collected heap: adding a root must not be able to trigger a collection, or the very pointer
+   being added could be collected on the way in. */
+struct GcFrame {
+    GcFrame* prev;
+    GcRef*   slots;
+    int      count;
+    int      cap;
+    GcRef*   spill;
+    int      spillCount;
+    int      spillCap;
+
+    GcFrame(GcRef* buf, int n)
+        : prev(kn_frame), slots(buf), count(0), cap(n), spill(nullptr), spillCount(0), spillCap(0) {
+        kn_frame = this;
+    }
+    ~GcFrame() {
+        kn_frame = prev;
+        if (spill) std::free(spill);
+    }
+    GcFrame(const GcFrame&) = delete;
+    GcFrame& operator=(const GcFrame&) = delete;
+
+    /* Adding the same variable twice does nothing: a loop body runs the same declaration again and
+       again, and its variable is the same address every time. That the address *is* the identity is
+       what keeps a frame a handful of entries instead of one per iteration. */
+    void add(void* base, const GcDesc* desc) {
+        for (int i = 0; i < count; i++) if (slots[i].base == base) return;
+        for (int i = 0; i < spillCount; i++) if (spill[i].base == base) return;
+        GcRef ref{ base, desc };
+        if (count < cap) { slots[count++] = ref; return; }
+        if (spillCount == spillCap) {
+            int next = spillCap ? spillCap * 2 : 8;
+            GcRef* grown = (GcRef*)std::realloc(spill, (std::size_t)next * sizeof(GcRef));
+            if (!grown) kn_oom();
+            spill = grown;
+            spillCap = next;
+        }
+        spill[spillCount++] = ref;
+    }
+    int size() const { return count + spillCount; }
+    GcRef at(int i) const { return i < count ? slots[i] : spill[i - count]; }
+};
+
+/* A global whose words need scanning: where it is and how to read it. A plain 'KnList<T>*' global
+   is one slot at offset 0; a global of a value type that holds pointers - a KnString, a tuple - is
+   described the way an object is. */
+struct KnGcRoot {
+    void*          base;
+    const GcDesc*  desc;
+};
+
+static KnGcRoot* kn_roots_registered = nullptr;
+static int       kn_global_root_count = 0;
+
+/* ---- the block header: 16 bytes, right before the payload ---- */
+
+struct GcHeader {
+    const GcDesc* desc;      /* how to scan the payload */
+    uint32_t      size;      /* payload bytes, as asked for */
+    uint32_t      mark;      /* 0 or 1, only between the mark and the sweep */
+};
+
+static constexpr std::size_t kGcAlign = 16;
+static constexpr std::size_t kGcHeaderBytes = 16;
+
+/* ---- what the collector reads: the description of a block ---- */
+
 enum class GcKind : uint8_t { Atomic, Fixed, Array };
 
 struct GcDesc {
-    GcKind         kind;
-    uint16_t       stride;    /* Array: bytes per element */
-    uint16_t       nslots;    /* Fixed: how many pointer slots */
-    const GcDesc*  elem;      /* Array: what one element looks like */
-    const uint16_t* slots;    /* Fixed: their offsets */
+    GcKind          kind;
+    uint16_t        stride;    /* Array: bytes per element */
+    uint16_t        nslots;    /* Fixed: how many pointer slots */
+    const GcDesc*   elem;      /* Array: what one element looks like */
+    const uint16_t* slots;     /* Fixed: their offsets */
 };
 
 static const GcDesc kGcAtomic{ GcKind::Atomic, 0, 0, nullptr, nullptr };
 
-/* KnTrace<T> says how a T is scanned. The primary template is 'no pointers' - true for every
-   scalar - and the specialisations below cover the types that do hold pointers. A program adds one
-   specialisation per class and per closure environment (see the generated code). */
+/* One pointer word that is not an object of its own: the element of a List[Point]. */
+static const uint16_t kGcOneSlot[1] = { 0 };
+static const GcDesc kGcPointer{ GcKind::Fixed, 0, 1, nullptr, kGcOneSlot };
+
+
+/* KnTrace<T> says what a T looks like to the collector.
+     has_ptrs     does a T hold a pointer at all? (only then is a variable of it worth rooting)
+     nslots       how many pointer words it holds
+     collect      writes their offsets, relative to `base`
+     desc()       the descriptor of one T
+     array_desc() the descriptor of a buffer of T
+   The primary template is 'no pointers' - true for every scalar. The specialisations below cover
+   the runtime's own types; a program adds one per class, tuple, closure environment and function
+   value (see the generated code). Every offset comes from offsetof, i.e. from the C++ compiler
+   that laid the type out. */
 template <class T> struct KnTrace {
     static constexpr kn_bool has_ptrs = false;
+    static constexpr int nslots = 0;
+    static void collect(uint16_t*, int&, uint16_t) {}
     static const GcDesc* desc() { return &kGcAtomic; }
-    /* The descriptor of a *buffer* of T: one array of them. */
     static const GcDesc* array_desc() {
         static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0, desc(), nullptr };
         return &a;
     }
 };
 
-/* A buffer: n bytes, made of elements described by 'elem'. Without the collector the description
-   is only carried along and never read. */
-static void* kn_alloc_array(std::size_t bytes, const GcDesc* elem) {
-    (void)elem;
-    return kn_alloc(bytes);
+/* Any pointer: one word, and that word is a pointer. */
+template <class T> struct KnTrace<T*> {
+    static constexpr kn_bool has_ptrs = true;
+    static constexpr int nslots = 1;
+    static void collect(uint16_t* out, int& n, uint16_t base) { out[n++] = base; }
+    static const GcDesc* desc() { return &kGcPointer; }
+    static const GcDesc* array_desc() {
+        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T*), 0, &kGcPointer, nullptr };
+        return &a;
+    }
+};
+
+/* ---- chunks ---- */
+
+static constexpr std::size_t kGcChunkBytes = 64 * 1024;
+static constexpr std::size_t kGcLargeBytes = 8 * 1024;   /* a block this big gets its own chunk */
+
+struct GcChunk {
+    GcChunk*    next;
+    uint64_t*   starts;      /* one bit per kGcAlign bytes of payload: is an object there? */
+    std::size_t bitmapWords;
+    char*       payload;
+    std::size_t capacity;
+    std::size_t used;        /* bump pointer, in payload bytes */
+    std::size_t live;        /* objects that survived the last sweep */
+};
+
+static GcChunk* kn_chunks = nullptr;
+static GcChunk* kn_open = nullptr;                 /* the chunk the bump pointer is in */
+/* The chunks, sorted by address: finding the chunk a pointer belongs to is a binary search, and
+   that is the question every mark asks. */
+static std::vector<GcChunk*> kn_chunk_index;
+
+static void kn_index_chunks() {
+    kn_chunk_index.clear();
+    for (GcChunk* c = kn_chunks; c; c = c->next) kn_chunk_index.push_back(c);
+    std::sort(kn_chunk_index.begin(), kn_chunk_index.end(),
+              [](GcChunk* a, GcChunk* b) { return a->payload < b->payload; });
+}
+
+/* The payload of a pointer, or null when the pointer is not one of ours: a literal's static data, a
+   null, a stale word left in a slot by a variable that is out of scope, or an integer that happens
+   to look like an address. Asking the chunks is what makes "not ours" exact. */
+static void* kn_payload_of(void* p) {
+    if (!p) return nullptr;
+    char* at = (char*)p;
+    std::size_t lo = 0, hi = kn_chunk_index.size();
+    while (lo < hi) {
+        std::size_t mid = lo + (hi - lo) / 2;
+        GcChunk* c = kn_chunk_index[mid];
+        if (at < c->payload) { hi = mid; continue; }
+        if (at >= c->payload + c->capacity) { lo = mid + 1; continue; }
+        std::size_t offset = (std::size_t)(at - c->payload);
+        if (offset % kGcAlign != 0) return nullptr;
+        std::size_t bit = offset / kGcAlign;
+        if (!(c->starts[bit / 64] & (1ull << (bit % 64)))) return nullptr;   /* not the start of a block */
+        return at;
+    }
+    return nullptr;
+}
+static std::size_t kn_bytes_since = 0;
+static std::size_t kn_live_bytes = 0;
+static std::size_t kn_threshold = 1 << 20;
+static std::size_t kn_objects = 0;
+static std::size_t kn_collections = 0;
+static std::size_t kn_freed_bytes = 0;
+/* Collect on every allocation. Off unless asked for: KNOT_GC_STRESS=1 in the environment (or
+   -DKNOT_GC_STRESS at build time). It is the cheapest way to make a missing root show itself,
+   because an object that is only reachable from a root the program forgot dies at once. */
+static bool kn_gc_stress =
+#ifdef KNOT_GC_STRESS
+    true;
+#else
+    false;
+#endif
+
+static void kn_mark(void* p, std::vector<void*>& work) {
+    void* payload = kn_payload_of(p);
+    if (!payload) return;
+    GcHeader* h = (GcHeader*)((char*)payload - kGcHeaderBytes);
+    if (h->mark) return;
+    h->mark = 1;
+    work.push_back(payload);
+}
+
+static void kn_scan(const GcDesc* d, char* payload, std::size_t size, std::vector<void*>& work) {
+    if (!d) return;
+    if (d->kind == GcKind::Fixed) {
+        for (uint16_t i = 0; i < d->nslots; i++) {
+            kn_mark(*(void**)(payload + d->slots[i]), work);
+        }
+    } else if (d->kind == GcKind::Array && d->elem) {
+        std::size_t stride = d->stride ? d->stride : 1;
+        std::size_t count = size / stride;
+        for (std::size_t i = 0; i < count; i++) {
+            kn_scan(d->elem, payload + i * stride, stride, work);
+        }
+    }
+}
+
+static int kn_low_bit(uint64_t bits) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(bits);
+#else
+    int bit = 0;
+    while (!((bits >> bit) & 1ull)) bit++;
+    return bit;
+#endif
+}
+
+static void kn_collect() {
+    kn_collections++;
+    bool trace = false;
+    if (const char* t = std::getenv("KNOT_GC_TRACE")) trace = t[0] == '1';
+    int frameCount = 0, rootCount = 0;
+    std::vector<void*> work;                       /* malloc'd on purpose: never the collected heap */
+    for (GcFrame* f = kn_frame; f; f = f->prev) {
+        frameCount++;
+        for (int i = 0; i < f->size(); i++) {
+            rootCount++;
+            GcRef ref = f->at(i);
+            kn_scan(ref.desc, (char*)ref.base, 0, work);
+        }
+    }
+    if (trace) {
+        std::fprintf(stderr, "[gc] collect %zu: %d frames, %d roots, %zu marked, live so far %zu bytes\n",
+                     kn_collections, frameCount, rootCount, work.size(), kn_live_bytes);
+        std::fflush(stderr);
+    }
+    for (int i = 0; i < kn_global_root_count; i++) {
+        kn_scan(kn_roots_registered[i].desc, (char*)kn_roots_registered[i].base, 0, work);
+    }
+    /* the mark phase: an explicit stack, so a long chain cannot overflow the C++ stack */
+    while (!work.empty()) {
+        void* payload = work.back();
+        work.pop_back();
+        GcHeader* h = (GcHeader*)((char*)payload - kGcHeaderBytes);
+        kn_scan(h->desc, (char*)payload, h->size, work);
+    }
+    /* the sweep: count what survived, and give back every chunk that kept nothing */
+    kn_live_bytes = 0;
+    kn_objects = 0;
+    GcChunk** link = &kn_chunks;
+    kn_open = nullptr;
+    while (*link) {
+        GcChunk* c = *link;
+        std::size_t liveHere = 0;
+        for (std::size_t word = 0; word < c->bitmapWords; word++) {
+            uint64_t bits = c->starts[word];
+            uint64_t keep = bits;
+            while (bits) {
+                int bit = kn_low_bit(bits);
+                bits &= bits - 1;
+                std::size_t offset = (word * 64 + (std::size_t)bit) * kGcAlign;
+                GcHeader* h = (GcHeader*)(c->payload + offset - kGcHeaderBytes);
+                if (h->mark) {
+                    h->mark = 0;
+                    liveHere++;
+                    kn_live_bytes += h->size + kGcHeaderBytes;
+                } else {
+                    /* the block is gone: clear its bit, so that an address a slot still holds from
+                       a variable that is out of scope - or a dead object's own field - is not an
+                       address the collector will recognise again. The bytes stay where they are
+                       until the whole chunk goes back. */
+                    keep &= ~(1ull << bit);
+                    kn_freed_bytes += h->size + kGcHeaderBytes;
+                }
+            }
+            c->starts[word] = keep;
+        }
+        c->live = liveHere;
+        if (liveHere == 0) {
+            *link = c->next;                       /* nothing here is alive: the chunk goes back */
+            std::free(c->starts);
+            std::free(c->payload);
+            std::free(c);
+        } else {
+            kn_objects += liveHere;
+            if (!kn_open) kn_open = c;
+            link = &c->next;
+        }
+    }
+    kn_index_chunks();
+    kn_bytes_since = 0;
+    /* The next collection comes when the heap has grown by half of what is still alive - a threshold
+       that moves with the program instead of a constant it can outgrow. The floor matters just as
+       much: collecting after one more megabyte made a program with a small live set collect a
+       hundred times over, and a collection costs what the live set costs to walk. Four megabytes
+       is the slack a program gets before the collector looks again. */
+    kn_threshold = kn_live_bytes / 2;
+    if (kn_threshold < (4 << 20)) kn_threshold = 4 << 20;
+}
+
+/* A fresh chunk: the bump pointer starts at its payload and the bitmap says where objects begin. */
+static GcChunk* kn_new_chunk(std::size_t capacity) {
+    GcChunk* c = (GcChunk*)std::calloc(1, sizeof(GcChunk));
+    if (!c) kn_oom();
+    c->bitmapWords = (capacity / kGcAlign + 63) / 64;
+    if (c->bitmapWords == 0) c->bitmapWords = 1;
+    c->starts = (uint64_t*)std::calloc(c->bitmapWords, sizeof(uint64_t));
+    c->payload = (char*)std::malloc(capacity);
+    if (!c->starts || !c->payload) kn_oom();
+    c->capacity = capacity;
+    c->next = kn_chunks;
+    kn_chunks = c;
+    kn_open = c;
+    kn_index_chunks();
+    return c;
+}
+
+static void* kn_gc_alloc(std::size_t n, const GcDesc* desc) {
+    std::size_t payloadSize = (n + kGcAlign - 1) & ~(std::size_t)(kGcAlign - 1);
+    if (payloadSize == 0) payloadSize = kGcAlign;
+    std::size_t total = payloadSize + kGcHeaderBytes;
+
+#ifdef KNOT_GC
+    if (kn_gc_stress) kn_collect();                /* every allocation: for finding a missing root */
+    else if (kn_bytes_since >= kn_threshold) kn_collect();
+#else
+    (void)kn_collect;
+#endif
+
+    std::size_t capacity = total > kGcLargeBytes ? total : kGcChunkBytes;
+    if (!kn_open || kn_open->used + total > kn_open->capacity) kn_new_chunk(capacity);
+    GcChunk* c = kn_open;
+    std::size_t offset = c->used;
+    c->used += total;
+    /* the bitmap says where objects *start*, and what a root holds is the payload address - so
+       that is the address that has to be findable */
+    std::size_t bit = (offset + kGcHeaderBytes) / kGcAlign;
+    c->starts[bit / 64] |= (1ull << (bit % 64));
+
+    char* payloadAt = c->payload + offset;
+    std::memset(payloadAt, 0, total);              /* calloc's promise, which the runtime relies on */
+    GcHeader* h = (GcHeader*)payloadAt;
+    h->desc = desc;
+    h->size = (uint32_t)n;
+    h->mark = 0;
+    kn_bytes_since += total;
+    return payloadAt + kGcHeaderBytes;
+}
+
+/* A block with no pointer inside: a string's bytes, the payload of a scalar-only class. */
+static void* kn_alloc(std::size_t n) { return kn_gc_alloc(n, &kGcAtomic); }
+/* A buffer: the bytes of n elements, described by the array descriptor of its element type. */
+static void* kn_alloc_array(std::size_t bytes, const GcDesc* arrayDesc) {
+    return kn_gc_alloc(bytes, arrayDesc ? arrayDesc : &kGcAtomic);
+}
+
+/* An object is placed, never destroyed: whatever its constructor sets up is there for as long as
+   anything can still reach the object, and then the block is simply reclaimed. The object is rooted
+   before its constructor runs - a constructor may allocate, and a collection inside it must not
+   find the object being built unreachable. */
+template <class T, class... A>
+static T* kn_new(A&&... args) {
+    T* p = (T*)kn_gc_alloc(sizeof(T), KnTrace<T>::desc());
+    GcRef slot[1];
+    GcFrame frame(slot, 1);
+    frame.add((void*)&p, KnTrace<T*>::desc());
+    new (p) T(std::forward<A>(args)...);
+    return p;
+}
+
+/* ---- what the generated program calls ---- */
+
+static void kn_gc_init() {
+    kn_frame = nullptr;
+    if (const char* stress = std::getenv("KNOT_GC_STRESS")) kn_gc_stress = stress[0] == '1';
+    if (const char* stats = std::getenv("KNOT_GC_STATS")) {
+        if (stats[0] == '1') {
+            std::atexit([] {
+                std::fprintf(stderr, "[gc] %zu live, %zu bytes live, %zu collections, %zu bytes freed\n",
+                             kn_objects, kn_live_bytes, kn_collections, kn_freed_bytes);
+            });
+        }
+    }
+}
+
+static void kn_gc_register_globals(KnGcRoot* roots, int count) {
+    kn_roots_registered = roots;
+    kn_global_root_count = count;
 }
 
 /* ============================================================ growable array */
@@ -306,12 +652,11 @@ private:
     KnDeferScope& operator=(const KnDeferScope&) = delete;
 };
 
-template <class F> static void kn_defer_call(void* env) { (*(F*)env)(); }
-
-template <class F> static void kn_defer(KnDeferScope& scope, F action) {
-    F* env = (F*)kn_alloc(sizeof(F));
-    new (env) F(action);
-    scope.pending.push_back(KnDeferEntry{&kn_defer_call<F>, env});
+/* One deferred call: the function that makes it and the environment it reads. Both are generated
+   (the arguments were evaluated where the 'defer' was written, and they live in a struct whose
+   fields the collector knows), so there is nothing here the generator cannot describe. */
+static void kn_defer_raw(KnDeferScope& scope, void (*run)(void*), void* env) {
+    scope.pending.push_back(KnDeferEntry{ run, env });
 }
 
 /* ===================================================================== strings */
@@ -325,9 +670,15 @@ class KnString {
 public:
     const char* data = "";
     kn_int64 len = 0;
+    /* The block the bytes live in - equal to 'data' for a string that starts its block, and null
+       for the static bytes of a literal. It is what the collector needs: 'data' may point into the
+       middle of a block (a substring is a view, not a copy), and only the block's own address can
+       keep it alive. It is the only pointer word of a KnString, and it sits at a fixed offset. */
+    void* block = nullptr;
 
     constexpr KnString() = default;
-    constexpr KnString(const char* bytes, kn_int64 length) : data(bytes), len(length) {}
+    constexpr KnString(const char* bytes, kn_int64 length, void* owner = nullptr)
+        : data(bytes), len(length), block(owner) {}
 
     kn_int64 Len() const { return len; }
     const char* CStr() const { return data ? data : ""; }
@@ -335,10 +686,10 @@ public:
 
     /* Copies the bytes into the collected heap. */
     static KnString New(const char* bytes, kn_int64 length) {
-        char* copy = (char*)kn_alloc_atomic((std::size_t)length + 1);
+        char* copy = (char*)kn_alloc_array((std::size_t)length + 1, nullptr);
         if (length > 0) std::memcpy(copy, bytes, (std::size_t)length);
         copy[length] = 0;
-        return KnString(copy, length);
+        return KnString(copy, length, copy);
     }
 
     /* Contents, not addresses. Ordering is the ordinal order of the UTF-8 bytes, i.e. code point
@@ -356,11 +707,11 @@ public:
 /* 'a + b' concatenates: one block, the bytes of both, in order. */
 static KnString operator+(const KnString& a, const KnString& b) {
     kn_int64 n = a.len + b.len;
-    char* bytes = (char*)kn_alloc_atomic((std::size_t)n + 1);
+    char* bytes = (char*)kn_alloc_array((std::size_t)n + 1, nullptr);
     if (a.len > 0) std::memcpy(bytes, a.data, (std::size_t)a.len);
     if (b.len > 0) std::memcpy(bytes + a.len, b.data, (std::size_t)b.len);
     bytes[n] = 0;
-    return KnString(bytes, n);
+    return KnString(bytes, n, bytes);
 }
 
 /* The byte length of the UTF-8 code point that starts at p: 1 for ASCII, 2/3/4 by the leading
@@ -415,7 +766,7 @@ static KnString kn_str_slice(const KnString& s, kn_int64 from, kn_int64 to, KnPo
         i += width;
     }
     /* the bytes are already there and never change: a substring is a view, not a copy */
-    return KnString(s.data + from, to - from);
+    return KnString(s.data + from, to - from, s.block);     /* a view: the block stays the owner */
 }
 
 /* ============================================================== building text */
@@ -673,6 +1024,106 @@ public:
         if (!this) return out;
         for (std::size_t i : Order()) out->Push(entries[i].value);
         return out;
+    }
+};
+
+/* ---- what the runtime's own types look like to the collector ---- */
+
+/* The descriptor of a type that is "a fixed set of pointer words": filled in once from the type's
+   KnTrace::collect, whose offsets all come from offsetof. */
+template <class T> struct KnTraceObject {
+    static const GcDesc* desc() {
+        static uint16_t slots[KnTrace<T>::nslots > 0 ? KnTrace<T>::nslots : 1];
+        static const GcDesc d = [] {
+            int n = 0;
+            KnTrace<T>::collect(slots, n, 0);
+            return GcDesc{ GcKind::Fixed, 0, (uint16_t)n, nullptr, slots };
+        }();
+        return &d;
+    }
+    static const GcDesc* array_desc() {
+        static const GcDesc a{ GcKind::Array, (uint16_t)sizeof(T), 0, desc(), nullptr };
+        return &a;
+    }
+};
+
+/* A cell: the value a closure captured, which may itself hold pointers. */
+template <class T> struct KnTrace<KnCell<T>> : KnTraceObject<KnCell<T>> {
+    static constexpr kn_bool has_ptrs = KnTrace<T>::has_ptrs;
+    static constexpr int nslots = KnTrace<T>::nslots;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        KnTrace<T>::collect(out, n, (uint16_t)(base + offsetof(KnCell<T>, value)));
+    }
+};
+
+/* A string: one word - the block its bytes live in. 'data' may point into the middle of that block
+   (a substring is a view), so the block is the only thing worth keeping. */
+template <> struct KnTrace<KnString> : KnTraceObject<KnString> {
+    static constexpr kn_bool has_ptrs = true;
+    static constexpr int nslots = 1;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        out[n++] = (uint16_t)(base + offsetof(KnString, block));
+    }
+};
+
+/* Nullable[T]: the value is there or it is not, and when it is it looks like a T. */
+template <class T> struct KnTrace<KnOpt<T>> : KnTraceObject<KnOpt<T>> {
+    static constexpr kn_bool has_ptrs = KnTrace<T>::has_ptrs;
+    static constexpr int nslots = KnTrace<T>::nslots;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        KnTrace<T>::collect(out, n, (uint16_t)(base + offsetof(KnOpt<T>, value)));
+    }
+};
+
+/* A deferred call: the closure its environment belongs to. The pending array is a buffer of these,
+   so the closure - and through it everything the defer captured - is reachable while it waits. */
+template <> struct KnTrace<KnDeferEntry> : KnTraceObject<KnDeferEntry> {
+    static constexpr kn_bool has_ptrs = true;
+    static constexpr int nslots = 1;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        out[n++] = (uint16_t)(base + offsetof(KnDeferEntry, env));
+    }
+};
+
+/* The same for the scope a frame keeps its defers in: the buffer the entries live in. */
+template <> struct KnTrace<KnDeferScope> : KnTraceObject<KnDeferScope> {
+    using Self = KnDeferScope;
+    static constexpr kn_bool has_ptrs = true;
+    static constexpr int nslots = 1;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        out[n++] = (uint16_t)(base + offsetof(Self, pending) + offsetof(KnVec<KnDeferEntry>, data));
+    }
+};
+
+/* A map entry: the key and the value, each read the way its own type is. This is what makes
+   Map[string, Point] keep its values. */
+template <class K, class V> struct KnTrace<KnEntry<K, V>> : KnTraceObject<KnEntry<K, V>> {
+    using Self = KnEntry<K, V>;
+    static constexpr kn_bool has_ptrs = KnTrace<K>::has_ptrs || KnTrace<V>::has_ptrs;
+    static constexpr int nslots = KnTrace<K>::nslots + KnTrace<V>::nslots;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        KnTrace<K>::collect(out, n, (uint16_t)(base + offsetof(Self, key)));
+        KnTrace<V>::collect(out, n, (uint16_t)(base + offsetof(Self, value)));
+    }
+};
+
+/* A list: the buffer it points at. The buffer is an object of its own, handed to the collector with
+   the array descriptor of T - so List[Point] scans its pointers and List[int64] is atomic. */
+template <class T> struct KnTrace<KnList<T>> : KnTraceObject<KnList<T>> {
+    static constexpr kn_bool has_ptrs = true;
+    static constexpr int nslots = 1;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        out[n++] = (uint16_t)(base + offsetof(KnList<T>, items) + offsetof(KnVec<T>, data));
+    }
+};
+
+template <class K, class V> struct KnTrace<KnMap<K, V>> : KnTraceObject<KnMap<K, V>> {
+    using Self = KnMap<K, V>;
+    using Slot = KnVec<KnEntry<K, V>>;
+    static constexpr kn_bool has_ptrs = true;
+    static constexpr int nslots = 1;
+    static void collect(uint16_t* out, int& n, uint16_t base) {
+        out[n++] = (uint16_t)(base + offsetof(Self, entries) + offsetof(Slot, data));
     }
 };
 
