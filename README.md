@@ -795,6 +795,35 @@ p := Point.new(3, 4)             // 跨包：pkg.Point.new(3, 4)
 C 后端给它的签名和自由函数一样（`int64_t` 返回值也不再装箱）。
 `tests/cases/static_functions.knot` 钉住了上面这些用法。
 
+### 扩展方法：`impl Trait[T] { … }`
+
+`impl` 后面**不写 `for`**、只写一个泛型 trait 的名字，就是给那个 trait 的**每个实现**加方法：
+
+```knot
+impl Iterator[T] {
+    // 第一个参数必须写 `this I`：I 是方法自己的类型参数，调用点把接收者的**具体静态类型**填进来
+    public func Where[I](this I, pred func(T) bool) WhereIter[I, T] { … }
+    public func Count[I](this I) int64 { … }
+}
+
+xs.AsIter().Where(func(v int64) bool { return v % 2 == 0 }).Count()   // 接收者是 ListIter[int64]
+```
+
+- **零成本**：`Iterator.Where[T, I](this I, pred func(T) bool)` 就是一个泛型函数，`I` 由接收者的
+  静态类型单态化出来，所以整条链是嵌套的迭代器类 + 直接调用，**没有虚分派、没有中间列表**；
+  两个后端都不需要新分支。
+- **看得见的前提是接收者真的实现了那个 trait**：`ListIter[int64]` 实现了 `Iterator[T]`，所以
+  `xs.AsIter().Where(…)` 找得到方法；没实现就是普通的 `class 'C' has no method 'Where'`。
+- **参数形状是硬性的**：第一个参数必须是 `this I`、`I` 必须是方法自己的类型参数，否则报
+  `extension method 'Bad' of 'Foo' must start with a 'this I' parameter naming the concrete receiver type`；
+  `static func` 不行（写成包里的普通函数），同名的扩展方法写两遍也报错。
+- **只能写在声明该 trait 的包里**（和孤儿规则同一个理由）：别的包写 `impl Iterator[T] { … }` 报
+  `cannot add methods to trait 'Iterator' here: it is declared in …`。
+- **trait 值也能调**（`var it Iterator[int64]` 上写 `it.Where(…)`），只是那一层退化成虚调用。
+- 一个类只能实现同一个泛型 trait 的一个实例（见「迭代器」一节的说明）；目前也只按**第一个**泛型
+  trait 的 impl 去找扩展方法。
+- 标准库的迭代器算子全部建在这一层上：见下面「`std/iter`」一节。
+
 ### 容器：`List[T]` 与 `Map[K, V]`
 
 内置泛型容器，**引用语义**（和 class 一样只持有引用），零值是 `nil`，`==`/`!=` 只能和同类或 `nil` 比较：
@@ -945,6 +974,10 @@ for v := range c { println(v) }        // 3 2 1
 `is Iterator[int64]` / `is Iterator[string]`，以及手动调 `Next()`。泛型类实现泛型 trait
 （`impl Iterator[T] for WrapIter[T]`）与 `T: Iterator[int64]` 约束见
 `tests/cases/generic_trait_impl.knot`。
+
+**迭代器算子不用自己写**：`std/iter` 用**扩展方法**（`impl Iterator[T] { … }`，见「扩展方法」一节）
+给每个 `Iterator[T]` 的实现加上 `Where`/`Select`/`Take`/`Fold`…，`List[T]` 用 `AsIter()` 进入管线，
+整条链单态化、没有中间列表。详见下面标准库的「`std/iter`」一节。
 
 ### 空值处理：`Nullable[T]`、`?.` 与 `??`
 
@@ -1179,12 +1212,13 @@ trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显�
 `panic(...)` 还能让"函数以它结尾"通过返回检查：`func f() int64 { panic("x") }` 不需要再写 `return`。
 `.\tests\test-panic.ps1` 钉住 release/debug 的差别与两个退出码。
 
-### v1 明确不做
+### 语言层还没做的
 
-自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
-`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
-继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）、
-类型集合约束（`[T int64 | float64]`）、约束反过来**定**类型参数（`where` 返回绑定）。
+goroutine / channel、`recover`（`panic` 直接退出，没有恢复）、`switch`、`goto`、用户函数的可变参数
+（只有内建那类 `println(...)`）、继承 / 嵌入、`type` 别名、interface（用 `trait` 代替）、
+类型集合约束 `[T int64 | float64]`（`T: bound` + `where` + lisp 已经表达得了，路线图里明确跳过）。
+**泛型 trait 的方法还不能带类型参数**（虚调用不能是模板）；blanket impl（`impl Show for T`）、
+`impl Show for List[T]` 也还没做（见路线图 T4/T5）。其余待办按价值排在下面的「路线图」。
 
 ### 泛型（单态化）
 
@@ -1394,10 +1428,12 @@ import "std/strings"       // 'std/' 是保留前缀，不走 knot.mod 的模块
 import "std/strconv"
 import "std/list"
 import "std/map"
+import "std/iter"          // 惰性迭代器管线（impl Iterator[T] 扩展方法）
 
 parts.Join(", ")                               // std/strings 给 string 加了方法（impl string）
 "a,b,c".Split(",")                             // 调用写 s.Split(",")，不再是 strings.Split(s, ",")
 list.SortInts(List[int64]{3, 1, 2})            // 泛型函数的类型实参要写全（v1 规则）
+List[int64]{1, 2, 3}.AsIter().Sum()            // std/iter 的算子，见「std/iter」一节
 ```
 
 **内置类型的方法**：`impl List[T]` / `impl Map[K, V]` / `impl string` 只能写在 `std/` 里（内置类型
@@ -1524,7 +1560,7 @@ words.Sum()                               // 编译错误：the type arguments d
 
 方法（`std/list`）：`Contains` `IndexOf` `FindIndex` `Any` `All` `Count` `Copy` `Filter` `Map[U]`
 `Fold[U]` `Concat` `Slice` `Reverse` `Insert` `RemoveAt` `SortBy` `Unique` `Chunk` `SortInts`
-`SortStrings` `Sum` `Average` `Min` `Max`。
+`SortStrings` `Sum` `Average` `Min` `Max` `AsIter`（进入 `std/iter` 的管线，见下）。
 方法（`std/map`）：`Get`（带默认值，能区分"没有这个键"和"值是零值"）`Copy` `Merge` `Entries`
 `Filter` `Count` `Keys` `Values`。
 
@@ -1535,6 +1571,28 @@ words.Sum()                               // 编译错误：the type arguments d
 - 有两个接收者的：`list.Zip[int64, string](a, b)`。
 
 基础的读、写、`has`、`delete`、`keys`、`values`、`len` 仍然是语言内建。
+
+### `std/iter`：零成本的惰性迭代器管线（Rust 的 `Iterator` 模型）
+
+`impl Iterator[T]` 块可以给**泛型 trait 的每个实现**添加扩展方法。它和 trait 默认方法的区别是：
+方法第一个参数写 `this I`（`I` 是方法自己的类型参数），调用点把接收者的**具体静态类型**填进 `I`，
+所以整条链单态化成嵌套的迭代器类 + 直接调用，**没有虚分派、没有中间列表**：
+
+```go
+import "std/iter"
+import "std/list"
+
+xs := List[int64]{1, 2, 3, 4, 5, 6}
+println(xs.AsIter().Where(func(v int64) bool { return v % 2 == 0 }).Select(func(v int64) int64 { return v * 10 }).ToList()) // [20, 40, 60]
+println(iter.Range(1, 100).Take(5).Sum())                          // 15
+```
+
+`impl Iterator[T]` 只能写在声明该 trait 的包里（同孤儿规则）。`std/iter` 定义了
+`trait Iterator[T] { func Next() (T, bool) }`，以及源（`FromList`、`Range`、`Repeat`）、
+适配器（`Where`、`Select`、`Take`、`Skip`、`TakeWhile`、`SkipWhile`、`Chain`、`Enumerate`）
+和终结算子（`Fold`、`Count`、`Any`、`All`、`First`、`Find`、`Last`、`ToList`、`ForEach`、`Sum`）。
+`List[T]` 用 `AsIter()` 进入管线；自己写的类只要实现 `Iterator[T]`，就能用全部算子。
+若接收者是 `Iterator[int64]` 这样的 trait 值，管线仍然可用，只是那一层走虚调用。
 
 ---
 
@@ -1711,7 +1769,12 @@ Compiler/Comptime/ComptimeHost.cs   程序声明快照（给反射用）
 Compiler/Comptime/ComptimeExpander.cs  comptime 求值 / 分支裁剪 / const 注入
 Compiler/Semantics/Types.cs         KnType
 Compiler/Semantics/Symbols.cs       ClassInfo / FuncInfo / VarInfo / CheckResult
-Compiler/Semantics/Checker.cs       类型检查 + 单态化（实例化、约束求值）+ 符号表
+Compiler/Semantics/Checker.cs       类型检查的入口：状态、`Check(...)`、各遍的顺序（partial class）
+Compiler/Semantics/Checker.Decls.cs 声明收集：trait / class / impl / 函数 / 全局、扩展方法注册
+Compiler/Semantics/Checker.Types.cs 类型解析与单态化：`ResolveType`、实例化类/函数/trait、约束求值、类型实参推断
+Compiler/Semantics/Checker.Exprs.cs 表达式与语句检查：调用、成员访问、字面量、控制流
+Compiler/Semantics/Checker.Symbols.cs 符号表记录（`UseSymbol`）、类收集、访问器声明、显式类型实参归一化
+Compiler/Semantics/Checker.Pinning.cs untyped 常量的 pin
 Compiler/Semantics/SymbolTable.cs    Symbol / NameOccurrence（编辑器用）
 Compiler/Semantics/SymbolPrinter.cs  knot symbols 的输出
 Compiler/Compilation.cs             Driver.Compile 的结果（诊断 + 两份 AST + CheckResult + 包图）
@@ -1787,14 +1850,16 @@ tests/errors/<name>.files    同上，用于多文件错误用例
 语句位置 comptime）、comptime 常量与常量折叠、`if comptime` 分支裁剪（含"死分支里有非法代码"）、
 编译期反射、untyped 常量、多文件与可见性、`Nullable[T]` + `?.`/`??` + 提升算术、`for range`、
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
-默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
+默认方法、`T: Shape` 约束、泛型类实现泛型 trait、`T: Iterator[int64]` 约束、`impl Iterator[T]` 扩展方法）、
+**惰性迭代器管线**（`std/iter`：`Where`/`Select`/`Take`/`Fold`… 与 `AsIter()`）、
+**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 95 个错误/诊断用例（共 138 个用例）。
+以及 129 个错误/诊断用例（`tests/cases` + `tests/errors` 共 205 个 `.knot`）。
 
 `knot-tests --suite c` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 56/56（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 63/63（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 56/56。
+`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 63/63。
 
 `knot-tests --suite gc` 是收集器自己的断言：不加/加 `--gc` 的两次构建**输出必须相同**，`--gc` 的
 **峰值工作集小 5 倍以上**（本机 264.8 MiB → 8.0 MiB，33×），收集器要自报收集次数与归还字节，
@@ -1847,9 +1912,9 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 | 能力 | 说明 |
 |---|---|
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。**range 覆盖整个出错的构造**：`comptime (…)` 整段、`p.shapes.hidden` 整个成员访问、`secret: 2` 整个初始化器、`"not an int64"` 整个字面量——由解析树里"从诊断位置开始的最紧凑节点"决定（`NodeSpans`），声明级诊断（重复声明、`missing return` 等）只标到声明的**头一行**，声明类错误报在名字上；既没有节点也没有名字时，退回"那个位置上的标识符"长度 |
-| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查 |
+| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**用到模板的地方显示实例，不是模板**：`Add(2, 3)` 是 `Add : func(a int64, b int64) int64`，下面再一行 `instantiated as \`Add[int64]\` from \`Add : func[T](a T, b T) T\``（类型实参写没写、是推出来的都一样）；`Box{v: 21}` 是 `class Box[int64]`；`b.v` 是 `v : int64`（`property in Box[int64]`）；`b.Get()` 是 `Get : func() int64` / `the template is \`Get : func[T]() T\``。声明处本身照旧显示模板。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查（光标必须**落在词上**：停在 `Map[U]` 的 `[` 上不算，否则会被答成同名的内置类型 `Map`） |
 | **跳转定义** | F12，可跨文件、跨包跳（`uri` + range）：`shapes.Point` 直接跳到那个包里的类声明 |
-| **补全** | 内置函数（`print`/`println`/`len`/`append`/`has`/`delete`/`keys`/`values`/`str`，detail 就是签名）与 22 个关键字、8 个内置类型名；`p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
+| **补全** | 内置函数（`print`/`println`/`len`/`append`/`has`/`delete`/`keys`/`values`/`str`，detail 就是签名）与 22 个关键字、8 个内置类型名；`p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素；**模板方法的 detail 带上接收者给出的类型实参**：`b.` 是 `Map — func[U](f func(int64) U) U`，`xs.` 是 `Map — func[U](f func(int64) U) List[U]`）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
@@ -1917,7 +1982,9 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 已经跑通：v1 语言子集 + `List[T]`/`Map[K, V]` + 泛型（单态化）+ Lisp 引擎 + comptime
 （含按实例特化）+ 编译期反射 + 解释器 + CLI + 测试 + 语言服务器（LSP Stage 1/2）
 + **包与模块**（`package` / `knot.mod` / `import`）+ **C 后端**（`knot build` → 原生 exe，
-`--gc` 自带精确 mark-sweep 收集器，闭包 C3 与解释器逐字节一致）。
+`--gc` 自带精确 mark-sweep 收集器，闭包 C3 与解释器逐字节一致）
++ **trait 泛型化**（泛型 impl、`T: Iterator[int64]` 约束、`impl Iterator[T]` 扩展方法）
++ **`std/iter` 惰性迭代器管线**（Rust 的 `Iterator` 模型，整条链单态化）。
 
 **包与模块（已落地，Go 风格）**：
 
@@ -2013,7 +2080,10 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
   `'Iterator' is a generic trait: a constraint can only name a trait that takes no type arguments`，
   但写实例 `T: Iterator[int64]` 已经可以当约束，按 impl 表查。
 - **T4 已做**：泛型类实现泛型 trait（`impl Iterator[T] for WrapIter[T]`，impl 的类型参数由接收者
-  给出，随类实例化一起单态化）。**T4 待做**：显式 `impl[T] Show for Box[T]` 写法、blanket impl
+  给出，随类实例化一起单态化）；**扩展方法** `impl Iterator[T] { public func Where[I](this I, …) }`
+  ——不写 `for` 就是"给这个 trait 的每个实现加方法"，`this I` 由接收者的**具体静态类型**填，
+  于是整条链单态化、无虚分派（`std/iter` 的算子全在这一层；见「扩展方法」与「`std/iter`」两节）。
+  **T4 待做**：显式 `impl[T] Show for Box[T]` 写法、blanket impl
   （`impl Show for T`，孤儿规则得定"只能在声明 trait 的包里写"）、`impl Show for List[T]`；
   **T5 待做**：supertrait、关联类型、trait 要求属性/索引器。
 
