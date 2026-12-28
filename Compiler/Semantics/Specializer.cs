@@ -22,7 +22,10 @@ internal sealed class Specializer {
         if (type.Args.Count == 0 && !type.IsFunctionType) {
             return _map.TryGetValue(type.Name, out var replacement) ? replacement : type;
         }
-        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList()) { QualifierPos = type.QualifierPos };
+        var copy = new TypeRef(type.Pos, type.Name, type.Args.Select(Sub).ToList()) {
+            QualifierPos = type.QualifierPos,
+            IsSubstituted = type.IsSubstituted,
+        };
         copy.ArgNames.AddRange(type.ArgNames); // tuple element names are decoration, keep them
         // the result of a function type is part of the type: 'func(T) T' has to become
         // 'func(int64) int64', and forgetting it left the instance with a void result

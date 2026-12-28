@@ -326,16 +326,30 @@ public static class CompletionProvider {
                     items.Add(Item(method.Name, KindMethod, TemplateDetail(method, cls.TypeArguments)));
                 }
             }
+            // extension methods of every generic trait the class implements (e.g. impl Iterator[T])
+            foreach (var impl in cls.Impls) {
+                if (impl.Trait.Template is { } tmpl &&
+                    result.MethodTemplates.TryGetValue(result.OwnerKeyOf(tmpl), out var ext)) {
+                    foreach (var method in ext) {
+                        items.Add(Item(method.Name, KindMethod, TemplateDetail(method, impl.Trait.TypeArguments)));
+                    }
+                }
+            }
             return;
         }
 
-        // a trait-typed receiver exposes the trait's methods and nothing else: the class behind it
-        // is only known at run time (T3)
+        // a trait-typed receiver exposes the trait's methods, plus its template's extension methods
         if (receiver.IsTrait && receiver.TraitName != null &&
             result.Traits.TryGetValue(receiver.TraitName, out var trait)) {
             foreach (var method in trait.Methods) {
                 items.Add(Item(method.Name, KindMethod,
                     $"{method.Name}({string.Join(", ", method.ParamTypes.Select(p => p.Display))}) : {method.ReturnType.Display}"));
+            }
+            if (trait.Template != null &&
+                result.MethodTemplates.TryGetValue(result.OwnerKeyOf(trait.Template), out var ext)) {
+                foreach (var method in ext) {
+                    items.Add(Item(method.Name, KindMethod, TemplateDetail(method, trait.TypeArguments)));
+                }
             }
             return;
         }

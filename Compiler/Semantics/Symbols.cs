@@ -130,6 +130,9 @@ public sealed class TraitInfo {
     /// </summary>
     public TraitDecl? Template { get; set; }
 
+    /// <summary>The concrete type arguments of this instantiation, e.g. [int64] for Iterator[int64].</summary>
+    public List<KnType> TypeArguments { get; } = new();
+
     /// <summary>
     /// The traits this one builds on, resolved: <c>trait Both: Base</c> has Base here. A class that
     /// implements this trait has to implement them too, and a bound `T: Base` accepts it.
@@ -532,6 +535,12 @@ public sealed class CheckResult {
         string file = cls.Template?.File ?? cls.File;
         string package = PackageOfFile.TryGetValue(file, out var p) ? p : "";
         return package.Length == 0 || package == EntryPackage ? name : package + "." + name;
+    }
+
+    /// <summary>The stored name a trait template's extension methods are registered under.</summary>
+    public string OwnerKeyOf(TraitDecl trait) {
+        string package = PackageOfFile.TryGetValue(trait.File, out var p) ? p : "";
+        return package.Length == 0 || package == EntryPackage ? trait.Name : package + "." + trait.Name;
     }
     public Dictionary<string, FuncInfo> Functions { get; } = new();
     public Dictionary<string, VarInfo> Globals { get; } = new();

@@ -1,0 +1,1 @@
+extension method 'Bad' of 'Foo' must start with a 'this I' parameter naming the concrete receiver type

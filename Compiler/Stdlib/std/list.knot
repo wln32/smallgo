@@ -14,6 +14,8 @@
 
 package list
 
+import "std/iter"
+
 impl List[T] {
     // ----------------------------------------------------------------- looking
 
@@ -79,6 +81,11 @@ impl List[T] {
     }
 
     // ---------------------------------------------------------------- building
+
+    /// AsIter: a lazy iterator over this list's elements (see std/iter).
+    public func AsIter() iter.ListIter[T] {
+        return iter.FromList[T](this)
+    }
 
     /// Copy: a new list with the same elements.
     public func Copy() List[T] {

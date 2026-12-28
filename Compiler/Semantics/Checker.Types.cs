@@ -128,10 +128,15 @@ public sealed partial class Checker {
         string storedName = type.Name;
         string simpleName = type.Name;
         int dot = type.Name.IndexOf('.');
-        if (dot > 0) {
+        if (dot > 0 && !type.IsSubstituted) {
             string? qualified = QualifiedFromImport(type.Name.Substring(0, dot), type.Name.Substring(dot + 1), type.Pos, type.QualifierPos);
             if (qualified == null) return KnType.Error;
             storedName = qualified;
+            simpleName = type.Name.Substring(dot + 1);
+        } else if (dot > 0) {
+            // a name rebuilt from a resolved type is already stored-qualified: it must not require
+            // an import in the instantiating package (which may be the declaring package itself)
+            storedName = type.Name;
             simpleName = type.Name.Substring(dot + 1);
         } else {
             storedName = LocalRef(type.Name);
@@ -162,6 +167,7 @@ public sealed partial class Checker {
             var argTypes = type.Args.Select(ResolveType).ToList();
             if (argTypes.Any(t => t.Kind == TypeKind.Error)) return KnType.Error;
             string? instanceName = InstantiateClass(generic, argTypes, type.Args, type.Pos);
+            NoteInstance(type.Pos, instanceName);      // 'Box[int64]', not the template it names
             return instanceName == null ? KnType.Error : KnType.Class(instanceName);
         }
 
@@ -224,7 +230,9 @@ public sealed partial class Checker {
         if (type.Args.Count == 0) {
             return _typeSubstitution.TryGetValue(type.Name, out var replacement) ? replacement : type;
         }
-        return new TypeRef(type.Pos, type.Name, type.Args.Select(Substitute).ToList());
+        return new TypeRef(type.Pos, type.Name, type.Args.Select(Substitute).ToList()) {
+            IsSubstituted = type.IsSubstituted,
+        };
     }
 
     /// <summary>
@@ -235,7 +243,7 @@ public sealed partial class Checker {
     /// spelling ('Point', 'shapes.Point', 's.Point') means nothing. A stored name
     /// ('shapes.Point', 'List[shapes.Point]') means the same thing in every package.
     /// </summary>
-    private static Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<KnType> argTypes, SourcePos pos) {
+    private Dictionary<string, TypeRef> BuildSubstitution(List<TypeParamDecl> typeParams, List<KnType> argTypes, SourcePos pos) {
         var map = new Dictionary<string, TypeRef>();
         for (int i = 0; i < typeParams.Count && i < argTypes.Count; i++) {
             map[typeParams[i].Name] = ToTypeRef(argTypes[i], pos);
@@ -244,13 +252,13 @@ public sealed partial class Checker {
     }
 
     /// <summary>The type reference a resolved type spells, in stored names.</summary>
-    private static TypeRef ToTypeRef(KnType type, SourcePos pos) {
+    private TypeRef ToTypeRef(KnType type, SourcePos pos) {
         var spelled = Spell(type, pos);
         spelled.IsSubstituted = true;
         return spelled;
     }
 
-    private static TypeRef Spell(KnType type, SourcePos pos) {
+    private TypeRef Spell(KnType type, SourcePos pos) {
         switch (type.Kind) {
             case TypeKind.Int: return new TypeRef(pos, "int64", new List<TypeRef>());
             case TypeKind.Int32: return new TypeRef(pos, "int32", new List<TypeRef>());
@@ -278,7 +286,13 @@ public sealed partial class Checker {
                     (type.FunctionParams ?? Array.Empty<KnType>()).Select(p => ToTypeRef(p, pos)).ToList(),
                     type.FunctionReturn is { Kind: not TypeKind.Void } r ? ToTypeRef(r, pos) : null);
             case TypeKind.Class: return new TypeRef(pos, type.ClassName ?? type.Display, new List<TypeRef>());
-            case TypeKind.Trait: return new TypeRef(pos, type.TraitName ?? type.Display, new List<TypeRef>());
+            case TypeKind.Trait:
+                if (type.TraitName != null && _result.Traits.TryGetValue(type.TraitName, out var trait)
+                    && trait.Template != null && trait.TypeArguments.Count > 0) {
+                    string templateName = Qualified(trait.Template.Name, trait.Template.File);
+                    return new TypeRef(pos, templateName, trait.TypeArguments.Select(a => ToTypeRef(a, pos)).ToList());
+                }
+                return new TypeRef(pos, type.TraitName ?? type.Display, new List<TypeRef>());
             default: return new TypeRef(pos, type.Display, new List<TypeRef>());
         }
     }

@@ -1,0 +1,2 @@
+﻿'Same' is an extension method of both 'Named' and 'Counter', and Both implements both
+!has no method 'Same'

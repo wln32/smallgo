@@ -571,7 +571,12 @@ public sealed class LspServer {
         string instanceNote = "";
         if (occurrence.Instance is { } instance && ConcreteUse(symbol, instance) is { } concrete) {
             typeText = concrete;
-            string instanceName = instance.Substring(instance.LastIndexOf('.') + 1);
+            // 'iter.Iterator.Where[int64, iter.ListIter[int64]]' becomes 'Where[int64, …]': the
+            // package prefix goes, and the dot inside a type argument is not a package separator
+            int bracket = instance.IndexOf('[');
+            string instanceHead = bracket < 0 ? instance : instance.Substring(0, bracket);
+            string instanceName = instanceHead.Substring(instanceHead.LastIndexOf('.') + 1) +
+                                  (bracket < 0 ? "" : instance.Substring(bracket));
             var classes = _compilation?.Result.Classes;
             if (symbol.Kind is SymbolKind.Property or SymbolKind.Method && classes?.TryGetValue(instance, out var ownerClass) == true) {
                 owner = $" in {ownerClass.Name}";       // 'v in Box[int64]', not 'v in Box'

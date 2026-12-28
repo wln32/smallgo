@@ -820,9 +820,15 @@ xs.AsIter().Where(func(v int64) bool { return v % 2 == 0 }).Count()   // 接收�
 - **只能写在声明该 trait 的包里**（和孤儿规则同一个理由）：别的包写 `impl Iterator[T] { … }` 报
   `cannot add methods to trait 'Iterator' here: it is declared in …`。
 - **trait 值也能调**（`var it Iterator[int64]` 上写 `it.Where(…)`），只是那一层退化成虚调用。
-- 一个类只能实现同一个泛型 trait 的一个实例（见「迭代器」一节的说明）；目前也只按**第一个**泛型
-  trait 的 impl 去找扩展方法。
+- 接收者实现了**多个**泛型 trait 时，扩展方法按**名字**在所有实现里找，不看 impl 的声明顺序；
+  两个 trait 都声明了同一个名字就报
+  `'Same' is an extension method of both 'Named' and 'Counter', and Both implements both`——
+  这时把值写成其中一种 trait 类型的变量再调（`var n Named[int64] = b; n.Same()`）就是唯一的。
 - 标准库的迭代器算子全部建在这一层上：见下面「`std/iter`」一节。
+
+`tests/cases/trait_ext_multi` 钉住"一个类实现两个泛型 trait，两边的扩展方法都调得到"，
+`tests/errors/trait_ext_ambiguous` 钉住同名的歧义，`tests/errors/err_trait_ext_receiver` 钉住 `this I`
+的形状检查。
 
 ### 容器：`List[T]` 与 `Map[K, V]`
 
@@ -1854,12 +1860,12 @@ tests/errors/<name>.files    同上，用于多文件错误用例
 **惰性迭代器管线**（`std/iter`：`Where`/`Select`/`Take`/`Fold`… 与 `AsIter()`）、
 **符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 129 个错误/诊断用例（`tests/cases` + `tests/errors` 共 205 个 `.knot`）。
+以及 124 个错误/诊断用例（`knot-tests` 一共 192 个用例）。
 
 `knot-tests --suite c` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 63/63（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 64/64（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 63/63。
+`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 64/64。
 
 `knot-tests --suite gc` 是收集器自己的断言：不加/加 `--gc` 的两次构建**输出必须相同**，`--gc` 的
 **峰值工作集小 5 倍以上**（本机 264.8 MiB → 8.0 MiB，33×），收集器要自报收集次数与归还字节，

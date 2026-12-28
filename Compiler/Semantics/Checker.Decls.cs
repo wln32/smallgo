@@ -265,6 +265,7 @@ public sealed partial class Checker {
         var substitution = BuildSubstitution(generic.TypeParams, argTypes, usePos);
         var specialized = new Specializer(substitution).Trait(generic, instanceName);
         var info = new TraitInfo(instanceName, generic.IsPublic, generic.File, generic.Pos) { Template = generic };
+        info.TypeArguments.AddRange(argTypes);
         // the instance is the template as far as an editor is concerned: same declaration, same
         // symbol, so hover and go-to-definition land on the 'trait Iterator[T]' the author wrote
         string templateName = Qualified(generic.Name, generic.File);
@@ -663,6 +664,103 @@ public sealed partial class Checker {
     /// called <c>new</c>, and a factory is any other name.
     /// </summary>
     /// <summary>
+    /// <c>impl Iterator[T] { … }</c>: extension methods available on every implementation of a
+    /// generic trait. Each method becomes a generic function whose first parameter is the receiver
+    /// type <c>I</c>, e.g. <c>Iterator.Where[T, I](this I, pred func(T) bool) WhereIter[I, T]</c>.
+    /// At a call the receiver's concrete static type is filled in for <c>I</c>, so the whole chain
+    /// monomorphizes to direct calls with no virtual dispatch (Rust's <c>impl Iterator</c> model).
+    /// </summary>
+    private void RegisterTraitExtensionImpl(ImplDecl impl, TraitDecl traitTemplate, string traitStored) {
+        if (PackageOf(impl.File) != PackageOf(traitTemplate.File)) {
+            Error(impl.Pos,
+                $"cannot add methods to trait '{traitTemplate.Name}' here: it is declared in " +
+                $"{traitTemplate.File} (package '{PackageOf(traitTemplate.File)}')\n" +
+                "  write the impl in that package");
+            return;
+        }
+        var implParams = new List<string>();
+        foreach (var arg in impl.Receiver.Args) {
+            if (arg.Args.Count > 0 || !char.IsUpper(arg.Name[0])) {
+                Error(arg.Pos, $"'{arg}' is not a type parameter name: write the receiver as " +
+                               $"impl {impl.Receiver.Name}[T] so the block declares the parameters its methods work for");
+                continue;
+            }
+            if (implParams.Contains(arg.Name)) {
+                Error(arg.Pos, $"duplicate type parameter '{arg.Name}' in '{impl.Receiver}'");
+                continue;
+            }
+            implParams.Add(arg.Name);
+        }
+        if (implParams.Count != traitTemplate.TypeParams.Count) {
+            Error(impl.Receiver.Pos,
+                $"'{traitTemplate.Name}' needs {traitTemplate.TypeParams.Count} type argument(s), got {implParams.Count}");
+            return;
+        }
+        foreach (var method in impl.Methods) {
+            if (method.IsStatic) {
+                Error(method.Pos, $"'{method.Name}' cannot be a static method of '{impl.Receiver}': " +
+                                  "write it as a plain function in the package instead");
+                continue;
+            }
+            RegisterTraitExtensionMethod(traitTemplate, traitStored, implParams, method);
+        }
+    }
+
+    private void RegisterTraitExtensionMethod(TraitDecl traitTemplate, string traitStored,
+        List<string> implParams, FuncDecl method) {
+        if (method.Params.Count == 0 || method.Params[0].Name != "this") {
+            Error(method.Pos, $"extension method '{method.Name}' of '{traitTemplate.Name}' must start " +
+                              "with a 'this I' parameter naming the concrete receiver type");
+            return;
+        }
+        string receiverParam = method.Params[0].Type.Name;
+        if (method.TypeParams.All(t => t.Name != receiverParam) || implParams.Contains(receiverParam)) {
+            Error(method.Params[0].Type.Pos,
+                $"'{receiverParam}' must be a type parameter of '{method.Name}' (write 'func {method.Name}[{receiverParam}](this {receiverParam}, …)')");
+            return;
+        }
+        if (_traitExtensionTemplates.TryGetValue((traitStored, method.Name), out var taken)) {
+            Error(method.NamePos, $"'{traitTemplate.Name}' already has an extension method named '{method.Name}' at {taken.Decl.Pos}");
+            return;
+        }
+        string declName = traitTemplate.Name + "." + method.Name;
+        string key = Qualified(declName, method.File);
+        if (_genericFunctions.ContainsKey(key)) {
+            Error(method.NamePos, $"'{declName}' is already declared at {_genericFunctions[key].Pos}");
+            return;
+        }
+        var decl = new FuncDecl(method.Pos, declName, method.IsPublic, method.File, null, method.Params,
+            method.ReturnType, method.Body) {
+            NamePos = method.NamePos,
+            Where = method.Where,
+        };
+        foreach (var name in implParams) decl.TypeParams.Add(new TypeParamDecl(method.Pos, name));
+        foreach (var own in method.TypeParams) {
+            if (decl.TypeParams.Any(t => t.Name == own.Name)) {
+                Error(own.Pos, $"'{own.Name}' is already a type parameter of '{traitTemplate.Name}'");
+                continue;
+            }
+            decl.TypeParams.Add(own);
+        }
+        _genericFunctions[key] = decl;
+        _traitExtensionTemplates[(traitStored, method.Name)] =
+            new MethodTemplate(decl, 1, implParams.Count);
+        _methodTemplateNames.Add(method.Name);
+
+        Symbol? ownerSymbol = _genericTraitSymbols.GetValueOrDefault(traitStored);
+        var symbol = DeclareSymbol(method.Name, SymbolKind.Method,
+            method.NamePos.Line > 0 ? method.NamePos : method.Pos, method.Pos, KnType.Error, method.IsPublic, ownerSymbol, method.End);
+        symbol.Signature = SignatureOf("func", decl.TypeParams.Select(p => p.Name),
+            method.Params.Skip(1).ToList(), method.ReturnType);
+        _genericFunctionSymbols[key] = symbol;
+        if (!_result.MethodTemplates.TryGetValue(traitStored, out var traitMethods)) {
+            _result.MethodTemplates[traitStored] = traitMethods = new List<Symbol>();
+        }
+        traitMethods.Add(symbol);
+        DeclareTypeParameters(decl, decl.TypeParams, symbol);
+    }
+
+    /// <summary>
     /// True for an impl block on one of the builtin types: <c>impl List[T]</c>, <c>impl Map[K, V]</c>
     /// or <c>impl string</c>. No package declares them, so the standard library owns their methods.
     /// A container names the type parameters its methods work for; a scalar has none to name.
@@ -722,6 +820,11 @@ public sealed partial class Checker {
         // type arguments are the function's first type parameters, and any the method declares for
         // itself follow - that is the order a call fills them in ('xs.Map[string](f)': T from the
         // receiver, U written out)
+        // a generic template's body is checked only when instantiated, so an import used only by
+        // its signature would otherwise look unused when the declaring package is compiled alone
+        MarkImportsInType(method.ReturnType, impl.File);
+        foreach (var p in method.Params) MarkImportsInType(p.Type, impl.File);
+
         var parameters = new List<Param> { new(receiver.Pos, "this", receiver) };
         parameters.AddRange(method.Params);
         var decl = new FuncDecl(method.Pos, method.Name, method.IsPublic, impl.File, null, parameters,
@@ -952,6 +1055,13 @@ public sealed partial class Checker {
             RegisterContainerImpl(impl);
             return;
         }
+        // 'impl Iterator[T] { … }': extension methods on every implementation of a generic trait.
+        // They are monomorphized on the receiver's concrete type (see RegisterTraitExtensionImpl).
+        string traitStored = StoredName(impl.Receiver);
+        if (_genericTraits.TryGetValue(traitStored, out var traitTemplate)) {
+            RegisterTraitExtensionImpl(impl, traitTemplate, traitStored);
+            return;
+        }
         string? className = ImplClassName(impl.Receiver, inherent: true);
         if (className == null) return;
         var cls = _result.Classes[className];
@@ -1040,6 +1150,18 @@ public sealed partial class Checker {
         info.ParamTypes = decl.Params.Select(p => ResolveType(p.Type)).ToArray();
         info.ReturnType = decl.ReturnType == null ? KnType.Void : ResolveType(decl.ReturnType);
         _shadowFunctions.Add(info);
+    }
+
+    /// <summary>Marks an import used when a qualified type name in a template's signature needs it.</summary>
+    private void MarkImportsInType(TypeRef? type, string file) {
+        if (type == null) return;
+        int dot = type.Name.IndexOf('.');
+        if (dot > 0 && _importsOf.TryGetValue(file, out var bindings)
+            && bindings.TryGetValue(type.Name.Substring(0, dot), out var import)) {
+            import.Used = true;
+        }
+        foreach (var arg in type.Args) MarkImportsInType(arg, file);
+        MarkImportsInType(type.ReturnType, file);
     }
 
     /// <summary>An import nobody referenced is worth a warning, never an error (user request).</summary>

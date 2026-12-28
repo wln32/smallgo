@@ -1,0 +1,20 @@
+﻿package traits
+
+// Two generic traits, each with extension methods of its own. A class may implement both, so
+// which one a name belongs to has to be decided by the name - not by the order the impls were
+// declared in.
+public trait Named[T] {
+    func Name() string
+}
+
+public trait Counter[T] {
+    func Next() (T, bool)
+}
+
+impl Named[T] {
+    public func Tag[I](this I, s string) string { return "named:" + s }
+}
+
+impl Counter[T] {
+    public func Steps[I](this I, n int64) int64 { return n * 2 }
+}

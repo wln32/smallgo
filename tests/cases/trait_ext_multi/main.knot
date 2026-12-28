@@ -1,0 +1,30 @@
+﻿// A class implementing two generic traits reaches the extension methods of both: 'Tag' comes
+// from Named, 'Steps' from Counter - the second impl, which the lookup used to miss.
+
+package main
+
+import "extmulti/traits"
+
+class Both {
+    public n int64
+}
+
+impl traits.Named[int64] for Both {
+    func Name() string { return "both" }
+}
+
+impl traits.Counter[int64] for Both {
+    func Next() (int64, bool) {
+        if this.n <= 0 { return 0, false }
+        this.n = this.n - 1
+        return this.n + 1, true
+    }
+}
+
+public func main() {
+    b := Both{n: 2}
+    println(b.Tag("x"))        // the extension method of the first generic trait
+    println(b.Steps(3))        // ...and of the second
+    println(b.Name())          // the trait's own method still wins over nothing at all
+    println(b.Next())
+}

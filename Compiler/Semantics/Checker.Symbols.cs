@@ -22,6 +22,13 @@ public sealed partial class Checker {
     /// </summary>
     private readonly Dictionary<(string Owner, string Method), MethodTemplate> _methodTemplates = new();
 
+    /// <summary>
+    /// Extension methods declared in <c>impl Iterator[T]</c> blocks, keyed by the trait template's
+    /// stored name and the method name. Unlike trait methods they are not virtual: the receiver's
+    /// concrete static type is passed as a type parameter, so every call is monomorphized.
+    /// </summary>
+    private readonly Dictionary<(string Trait, string Method), MethodTemplate> _traitExtensionTemplates = new();
+
     /// <summary>The names those methods have, for the brackets the parser cannot decide alone.</summary>
     private readonly HashSet<string> _methodTemplateNames = new(StringComparer.Ordinal);
 
@@ -56,10 +63,32 @@ public sealed partial class Checker {
     }
 
     /// <summary>Registers a use of a name and links it to the symbol it resolves to.</summary>
-    private void UseSymbol(string name, SourcePos position, Symbol? symbol) {
+    private void UseSymbol(string name, SourcePos position, Symbol? symbol, string? instance = null) {
         if (position.Line <= 0) return; // positions are always known in practice; guard anyway
-        RecordOccurrence(new NameOccurrence(name, position, isDeclaration: false) { Symbol = symbol });
+        RecordOccurrence(new NameOccurrence(name, position, isDeclaration: false) { Symbol = symbol, Instance = instance });
         if (symbol != null) symbol.References.Add(position);
+    }
+
+    /// <summary>
+    /// The instance a class is, when it is one: 'Box[int64]'. A class that is not an instance of
+    /// a template has no other name than its own, so its members carry nothing extra.
+    /// </summary>
+    private static string? InstanceOf(ClassInfo cls) => cls.TypeArguments.Count > 0 ? cls.Name : null;
+
+    /// <summary>
+    /// Says which instance a use just recorded resolved to. The occurrence is written before the
+    /// type arguments are known (the name is used whatever the call turns out to be), so the
+    /// answer is filled in afterwards: 'Add' at this position is 'Add[int64]'.
+    /// </summary>
+    private void NoteInstance(SourcePos position, string? instance) {
+        if (instance == null || position.Line <= 0) return;
+        if (!_result.NamesByFile.TryGetValue(position.File, out var list)) return;
+        for (int i = list.Count - 1; i >= 0; i--) {
+            var occurrence = list[i];
+            if (occurrence.IsDeclaration || occurrence.Position.Offset != position.Offset) continue;
+            occurrence.Instance = instance;
+            return;
+        }
     }
 
     private void RecordOccurrence(NameOccurrence occurrence) {

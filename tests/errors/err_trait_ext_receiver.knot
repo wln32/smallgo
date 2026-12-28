@@ -1,0 +1,9 @@
+trait Foo[T] {
+    func Next() (T, bool)
+}
+
+impl Foo[T] {
+    public func Bad(x int64) int64 { return x }
+}
+
+public func main() {}

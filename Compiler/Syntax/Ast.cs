@@ -78,8 +78,7 @@ public sealed class TypeRef : Node {
             ? $"func({string.Join(", ", Args)}){(ReturnType != null ? " " + ReturnType : "")}"
             : Args.Count == 0
                 ? Name
-                : $"{Name}[{string.Join(", ", Args.Select((a, i) =>
-                    ArgNames.Count > i && ArgNames[i] != null ? $"{ArgNames[i]} {a}" : a.ToString()))}]";
+                : $"{Name}[{string.Join(", ", Args.Select((a, i) => ArgNames.Count > i && ArgNames[i] != null ? $"{ArgNames[i]} {a}" : a.ToString()))}]";
 }
 
 // ---------------------------------------------------------------- classes

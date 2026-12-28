@@ -1,0 +1,392 @@
+// std/iter - lazy, zero-cost iterator pipelines (Rust's Iterator model).
+//
+// A type joins a pipeline by implementing Iterator[T]: one method, Next() (T, bool).
+// The operators in `impl Iterator[T]` are extension methods whose receiver is the concrete
+// iterator type I, not a trait value: `xs.Where(p).Select(f).Take(10)` monomorphizes to
+// nested structs and direct calls, with no virtual dispatch and no intermediate lists.
+//
+// `for range` also accepts any class with Next() (T, bool), so a hand-written iterator
+// needs no trait impl to be ranged over - it needs one only to call these operators.
+
+package iter
+
+/// Iterator[T]: the one method a type needs to join a pipeline.
+public trait Iterator[T] {
+    func Next() (T, bool)
+}
+
+// --------------------------------------------------------------------- sources
+
+/// ListIter[T]: walks a List[T] by index, without copying it.
+public class ListIter[T] {
+    public xs List[T]
+    public at int64
+}
+
+impl Iterator[T] for ListIter[T] {
+    func Next() (T, bool) {
+        if this.at >= len(this.xs) {
+            var zero T
+            return zero, false
+        }
+        v := this.xs[this.at]
+        this.at = this.at + 1
+        return v, true
+    }
+}
+
+/// FromList: start a pipeline from a List[T].
+public func FromList[T](xs List[T]) ListIter[T] {
+    return ListIter[T]{xs: xs, at: 0}
+}
+
+/// RangeIter: yields from..to-1.
+public class RangeIter {
+    public at int64
+    public stop int64
+}
+
+impl Iterator[int64] for RangeIter {
+    func Next() (int64, bool) {
+        if this.at >= this.stop {
+            return 0, false
+        }
+        v := this.at
+        this.at = this.at + 1
+        return v, true
+    }
+}
+
+/// Range: the integers from..to-1.
+public func Range(from int64, to int64) RangeIter {
+    return RangeIter{at: from, stop: to}
+}
+
+/// RepeatIter[T]: yields v n times.
+public class RepeatIter[T] {
+    public value T
+    public left int64
+}
+
+impl Iterator[T] for RepeatIter[T] {
+    func Next() (T, bool) {
+        if this.left <= 0 {
+            var zero T
+            return zero, false
+        }
+        this.left = this.left - 1
+        return this.value, true
+    }
+}
+
+/// Repeat: yields v n times.
+public func Repeat[T](v T, n int64) RepeatIter[T] {
+    return RepeatIter[T]{value: v, left: n}
+}
+
+// ----------------------------------------------------------------- adaptors
+
+/// WhereIter[I, T]: passes through the values of I that pred accepts.
+public class WhereIter[I, T] {
+    public up I
+    public pred func(T) bool
+}
+
+impl Iterator[T] for WhereIter[I, T] {
+    func Next() (T, bool) {
+        var zero T
+        pred := this.pred
+        for v := range this.up {
+            if pred(v) {
+                return v, true
+            }
+        }
+        return zero, false
+    }
+}
+
+/// SelectIter[I, T, U]: applies f to each value of I.
+public class SelectIter[I, T, U] {
+    public up I
+    public f func(T) U
+}
+
+impl Iterator[U] for SelectIter[I, T, U] {
+    func Next() (U, bool) {
+        var zero U
+        f := this.f
+        for v := range this.up {
+            return f(v), true
+        }
+        return zero, false
+    }
+}
+
+/// TakeIter[I, T]: at most n values from I.
+public class TakeIter[I, T] {
+    public up I
+    public left int64
+}
+
+impl Iterator[T] for TakeIter[I, T] {
+    func Next() (T, bool) {
+        var zero T
+        if this.left <= 0 {
+            return zero, false
+        }
+        for v := range this.up {
+            this.left = this.left - 1
+            return v, true
+        }
+        return zero, false
+    }
+}
+
+/// SkipIter[I, T]: drops the first n values of I, then yields the rest.
+public class SkipIter[I, T] {
+    public up I
+    public left int64
+}
+
+impl Iterator[T] for SkipIter[I, T] {
+    func Next() (T, bool) {
+        var zero T
+        for v := range this.up {
+            if this.left > 0 {
+                this.left = this.left - 1
+                continue
+            }
+            return v, true
+        }
+        return zero, false
+    }
+}
+
+/// TakeWhileIter[I, T]: yields while pred holds; stops at the first failure.
+public class TakeWhileIter[I, T] {
+    public up I
+    public pred func(T) bool
+    public done bool
+}
+
+impl Iterator[T] for TakeWhileIter[I, T] {
+    func Next() (T, bool) {
+        var zero T
+        if this.done {
+            return zero, false
+        }
+        pred := this.pred
+        for v := range this.up {
+            if pred(v) {
+                return v, true
+            }
+            this.done = true
+            return zero, false
+        }
+        this.done = true
+        return zero, false
+    }
+}
+
+/// SkipWhileIter[I, T]: drops values while pred holds, then yields the rest.
+public class SkipWhileIter[I, T] {
+    public up I
+    public pred func(T) bool
+    public skipping bool
+}
+
+impl Iterator[T] for SkipWhileIter[I, T] {
+    func Next() (T, bool) {
+        var zero T
+        pred := this.pred
+        for v := range this.up {
+            if this.skipping {
+                if pred(v) {
+                    continue
+                }
+                this.skipping = false
+            }
+            return v, true
+        }
+        return zero, false
+    }
+}
+
+/// ChainIter[I, J, T]: I's values followed by J's.
+public class ChainIter[I, J, T] {
+    public first I
+    public second J
+    public inSecond bool
+}
+
+impl Iterator[T] for ChainIter[I, J, T] {
+    func Next() (T, bool) {
+        var zero T
+        if !this.inSecond {
+            for v := range this.first {
+                return v, true
+            }
+            this.inSecond = true
+        }
+        for v := range this.second {
+            return v, true
+        }
+        return zero, false
+    }
+}
+
+/// EnumerateIter[I, T]: yields (index, value) pairs.
+public class EnumerateIter[I, T] {
+    public up I
+    public index int64
+}
+
+impl Iterator[Tuple[int64, T]] for EnumerateIter[I, T] {
+    func Next() (Tuple[int64, T], bool) {
+        for v := range this.up {
+            t := Tuple[int64, T]{this.index, v}
+            this.index = this.index + 1
+            return t, true
+        }
+        var zero T
+        return Tuple[int64, T]{0, zero}, false
+    }
+}
+
+// ------------------------------------------------------- extension operators
+
+impl Iterator[T] {
+    /// Where: keep only the values pred accepts.
+    public func Where[I](this I, pred func(T) bool) WhereIter[I, T] {
+        return WhereIter[I, T]{up: this, pred: pred}
+    }
+
+    /// Select: map every value through f (may change the element type).
+    public func Select[I, U](this I, f func(T) U) SelectIter[I, T, U] {
+        return SelectIter[I, T, U]{up: this, f: f}
+    }
+
+    /// Take: at most n values.
+    public func Take[I](this I, n int64) TakeIter[I, T] {
+        return TakeIter[I, T]{up: this, left: n}
+    }
+
+    /// Skip: drop the first n values.
+    public func Skip[I](this I, n int64) SkipIter[I, T] {
+        return SkipIter[I, T]{up: this, left: n}
+    }
+
+    /// TakeWhile: yield until pred first fails.
+    public func TakeWhile[I](this I, pred func(T) bool) TakeWhileIter[I, T] {
+        return TakeWhileIter[I, T]{up: this, pred: pred, done: false}
+    }
+
+    /// SkipWhile: drop leading values while pred holds.
+    public func SkipWhile[I](this I, pred func(T) bool) SkipWhileIter[I, T] {
+        return SkipWhileIter[I, T]{up: this, pred: pred, skipping: true}
+    }
+
+    /// Chain: append another iterator's values.
+    public func Chain[I, J](this I, other J) ChainIter[I, J, T] {
+        return ChainIter[I, J, T]{first: this, second: other, inSecond: false}
+    }
+
+    /// Enumerate: yield (index, value) pairs.
+    public func Enumerate[I](this I) EnumerateIter[I, T] {
+        return EnumerateIter[I, T]{up: this, index: 0}
+    }
+
+    /// ForEach: consume the iterator, calling f on each value.
+    public func ForEach[I](this I, f func(T)) {
+        for v := range this {
+            f(v)
+        }
+    }
+
+    /// Fold: carry an accumulator through every value.
+    public func Fold[I, U](this I, init U, f func(U, T) U) U {
+        acc := init
+        for v := range this {
+            acc = f(acc, v)
+        }
+        return acc
+    }
+
+    /// Count: how many values the iterator yields.
+    public func Count[I](this I) int64 {
+        n := 0
+        for range this {
+            n++
+        }
+        return n
+    }
+
+    /// Any: true when pred accepts at least one value.
+    public func Any[I](this I, pred func(T) bool) bool {
+        for v := range this {
+            if pred(v) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// All: true when pred accepts every value (and for an empty iterator).
+    public func All[I](this I, pred func(T) bool) bool {
+        for v := range this {
+            if !pred(v) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// First: the first value, or false when the iterator is empty.
+    public func First[I](this I) (T, bool) {
+        for v := range this {
+            return v, true
+        }
+        var zero T
+        return zero, false
+    }
+
+    /// Find: the first value pred accepts, or false when there is none.
+    public func Find[I](this I, pred func(T) bool) (T, bool) {
+        for v := range this {
+            if pred(v) {
+                return v, true
+            }
+        }
+        var zero T
+        return zero, false
+    }
+
+    /// Last: the last value, or false when the iterator is empty.
+    public func Last[I](this I) (T, bool) {
+        var has bool = false
+        var best T
+        for v := range this {
+            best = v
+            has = true
+        }
+        return best, has
+    }
+
+    /// ToList: collect the remaining values into a new List[T].
+    public func ToList[I](this I) List[T] {
+        var out List[T] = List[T]{}
+        for v := range this {
+            out = append(out, v)
+        }
+        return out
+    }
+
+    /// Sum: total of the values (int64 iterators only).
+    public func Sum[I](this I) int64 where (= T "int64") {
+        total := 0
+        for v := range this {
+            total += v
+        }
+        return total
+    }
+}

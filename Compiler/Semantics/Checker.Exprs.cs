@@ -506,7 +506,7 @@ public sealed partial class Checker {
                         : $"class '{owner.Name}' has no property '{sel.Name}'");
                     return KnType.Error;
                 }
-                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
+                UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol, InstanceOf(owner));
                 CheckPropertyVisible(owner, property, sel.Pos);
                 if (!property.HasSetter) {
                     Error(sel.Pos, $"cannot assign to read-only property '{sel.Name}' of class '{owner.Name}' (it has no 'set')");
@@ -1349,6 +1349,7 @@ public sealed partial class Checker {
                 var inferredRefs = inferred.Select(t => ToTypeRef(t, c.Pos)).ToList();
                 var inferredInstance = InstantiateFunction(generic, inferred, inferredRefs, c.Pos);
                 if (inferredInstance == null) return KnType.Error;
+                NoteInstance(id.Pos, inferredInstance.Name);
                 PinArguments(c, InstanceName(LocalRef(name), inferred), inferredInstance.ParamTypes);
                 _result.For(c).PackageRef = inferredInstance.Name;
                 return inferredInstance.ReturnType;
@@ -1371,6 +1372,7 @@ public sealed partial class Checker {
                 foreach (var a in c.Args) CheckExpr(a);
                 return KnType.Error;
             }
+            NoteInstance(id.Pos, instance.Name);
             CheckArguments(c, InstanceName(LocalRef(name), argTypes), instance.ParamTypes);
             _result.For(c).PackageRef = instance.Name;      // the instance this call is, for the interpreter
             return instance.ReturnType;
@@ -1547,7 +1549,11 @@ public sealed partial class Checker {
             foreach (var a in c.Args) CheckExpr(a);
             return KnType.Error;
         }
-        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol);
+        // a method of a builtin type that has no type parameters ('"x".ToUpper()') is one plain
+        // function, not an instance of anything: there is nothing to say about what it became
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol,
+            instance.IsInstance ? instance.Name : null);
+        instance.ReceiverSlots = receiverArgs;      // what an editor leaves out of the signature
 
         // the receiver is passed once for each name the body may use ('this', and the receiver's own
         // name when the method was written with one), so only what the author wrote is checked here
@@ -1561,6 +1567,126 @@ public sealed partial class Checker {
         for (int i = receiverArgs; i < c.Args.Count; i++) {
             if (!argsChecked) CheckExpr(c.Args[i]);
             Pin(c.Args[i], instance.ParamTypes[i], c.Args[i].Pos, $"argument {i - receiverArgs + 1} of '{sel.Name}'");
+        }
+        _result.For(c).PackageRef = instance.Name;
+        return instance.ReturnType;
+    }
+
+    /// <summary>
+    /// An extension method from an <c>impl Iterator[T]</c> block. The receiver's trait instance
+    /// supplies the block's type parameters (<c>T</c>) and the receiver's own static type supplies
+    /// <c>I</c>, so calls stay statically dispatched and monomorphized. Null when the receiver
+    /// implements no generic trait with such an extension method.
+    /// </summary>
+    private KnType? CheckTraitExtensionCall(CallExpr c, SelectorExpr sel, KnType receiver) {
+        // Every generic trait the receiver implements is a place the method may live: a class can
+        // implement more than one ('Iterator[int64]' and, say, 'Named[int64]'), and which of them
+        // owns the name is decided by the name - not by the order the impls were declared in.
+        var candidates = new List<TraitInfo>();
+        if (receiver.IsTrait && receiver.TraitName != null &&
+            _result.Traits.TryGetValue(receiver.TraitName, out var trait) && trait.Template != null) {
+            candidates.Add(trait);
+        } else if (receiver.IsClass && receiver.ClassName != null &&
+                   _result.Classes.TryGetValue(receiver.ClassName, out var cls)) {
+            foreach (var impl in cls.Impls) {
+                if (impl.Trait.Template != null) candidates.Add(impl.Trait);
+            }
+        }
+        TraitInfo? found = null;
+        MethodTemplate? template = null;
+        foreach (var candidate in candidates) {
+            var candidateTemplate = candidate.Template!;
+            string candidateStored = Qualified(candidateTemplate.Name, candidateTemplate.File);
+            if (!_traitExtensionTemplates.TryGetValue((candidateStored, sel.Name), out var match)) continue;
+            if (found != null) {
+                Error(sel.Pos, $"'{sel.Name}' is an extension method of both '{found.Template!.Name}' and " +
+                               $"'{candidateTemplate.Name}', and {receiver.Display} implements both - " +
+                               "call it on a value whose type names one of them");
+                foreach (var a in c.Args) CheckExpr(a);
+                return KnType.Error;
+            }
+            found = candidate;
+            template = match;
+        }
+        if (found?.Template == null || template == null) return null;
+
+        var decl = template.Decl;
+        int wanted = decl.TypeParams.Count;
+        var argTypes = new List<KnType>();
+        var argRefs = new List<TypeRef>();
+        argTypes.AddRange(found.TypeArguments);
+        foreach (var a in found.TypeArguments) argRefs.Add(ToTypeRef(a, sel.Pos));
+        argTypes.Add(receiver);
+        argRefs.Add(ToTypeRef(receiver, sel.Pos));
+        foreach (var written in c.TypeArgs) {
+            var resolved = ResolveType(written);
+            if (resolved.Kind == TypeKind.Error) {
+                foreach (var a in c.Args) CheckExpr(a);
+                return KnType.Error;
+            }
+            argTypes.Add(resolved);
+            argRefs.Add(written);
+        }
+        bool argsChecked = false;
+        if (c.TypeArgs.Count == 0 && wanted > argTypes.Count) {
+            int expected = decl.Params.Count - template.ReceiverArgs;
+            if (c.Args.Count != expected) {
+                Error(c.Pos, $"'{sel.Name}' expects {expected} argument(s), got {c.Args.Count}");
+                foreach (var a in c.Args) CheckExpr(a);
+                return KnType.Error;
+            }
+            var given = new List<KnType>();
+            foreach (var a in c.Args) given.Add(CheckExpr(a));
+            argsChecked = true;
+            var prebound = new Dictionary<string, KnType>(StringComparer.Ordinal);
+            for (int i = 0; i < argTypes.Count && i < decl.TypeParams.Count; i++) {
+                prebound[decl.TypeParams[i].Name] = argTypes[i];
+            }
+            var patterns = decl.Params.Skip(template.ReceiverArgs).Select(p => p.Type).ToList();
+            var inferred = InferTypeArguments(decl.TypeParams, patterns, decl.Where, given, prebound, sel.Pos);
+            if (inferred == null) {
+                int ownCount = wanted - argTypes.Count;
+                string example = $"{sel.Name}[" + string.Join(", ", Enumerable.Repeat("int64", Math.Max(ownCount, 0))) + "]";
+                Error(c.Pos, $"'{sel.Name}' is generic and its type arguments cannot be inferred from the arguments: " +
+                             $"write them out, e.g. {example}(...)");
+                return KnType.Error;
+            }
+            for (int i = argTypes.Count; i < inferred.Count; i++) {
+                argTypes.Add(inferred[i]);
+                argRefs.Add(ToTypeRef(inferred[i], sel.Pos));
+            }
+        }
+        if (argTypes.Count != wanted) {
+            int own = wanted - template.OwnerParams - 1;
+            string example = $"{sel.Name}[" + string.Join(", ", Enumerable.Repeat("int64", Math.Max(own, 0))) + "]";
+            Error(c.Pos, argTypes.Count > wanted
+                ? $"'{sel.Name}' takes {own} type argument(s), got {c.TypeArgs.Count}"
+                : $"'{sel.Name}' needs the type parameters the receiver cannot supply: write {example}(...)");
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+        if (!Visible(decl.IsPublic, decl.File)) {
+            Error(sel.Pos, $"method '{sel.Name}' is private to package '{PackageOf(decl.File)}' (declared in {decl.File})");
+        }
+        MarkImportUsedFor(decl.File);
+        var instance = InstantiateFunction(decl, argTypes, argRefs, c.Pos);
+        if (instance == null) {
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Symbol,
+            instance.IsInstance ? instance.Name : null);
+        instance.ReceiverSlots = template.ReceiverArgs;
+        int expectedArgs = instance.ParamTypes.Length - template.ReceiverArgs;
+        if (c.Args.Count != expectedArgs) {
+            Error(c.Pos, $"'{sel.Name}' expects {expectedArgs} argument(s), got {c.Args.Count}");
+            foreach (var a in c.Args) CheckExpr(a);
+            return KnType.Error;
+        }
+        c.Args.Insert(0, sel.Target);
+        for (int i = template.ReceiverArgs; i < c.Args.Count; i++) {
+            if (!argsChecked) CheckExpr(c.Args[i]);
+            Pin(c.Args[i], instance.ParamTypes[i], c.Args[i].Pos, $"argument {i - template.ReceiverArgs + 1} of '{sel.Name}'");
         }
         _result.For(c).PackageRef = instance.Name;
         return instance.ReturnType;
@@ -1594,6 +1720,8 @@ public sealed partial class Checker {
         if (targetType.IsTrait) {
             var trait = _result.Traits[targetType.TraitName!];
             if (trait.MethodOf(sel.Name, out _) is not { } signature) {
+                // a trait value can still call an extension method of its trait template
+                if (CheckTraitExtensionCall(c, sel, targetType) is { } fromTrait) return fromTrait;
                 UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, null);
                 Error(sel.Pos, $"trait '{trait.Name}' has no method '{sel.Name}'");
                 return KnType.Error;
@@ -1606,6 +1734,9 @@ public sealed partial class Checker {
             }
             return signature.ReturnType;
         }
+        // extension methods of a generic trait (impl Iterator[T]): statically dispatched on the
+        // receiver's concrete type, so the pipeline monomorphizes without virtual calls
+        if (CheckTraitExtensionCall(c, sel, targetType) is { } fromTraitExt) return fromTraitExt;
         // a method that is a family of functions rather than one: a builtin type's method from the
         // standard library, or a class's method with type parameters of its own. The receiver
         // becomes the first argument of the function it is resolved to.
@@ -1620,7 +1751,7 @@ public sealed partial class Checker {
             Error(sel.Pos, $"class '{cls.Name}' has no method '{sel.Name}'");
             return KnType.Error;
         }
-        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, method.Symbol ?? cls.Symbol);
+        UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, method.Symbol ?? cls.Symbol, InstanceOf(cls));
         if (!Visible(method.IsPublic, method.File)) {
             Error(sel.Pos, $"method '{sel.Name}' of class '{cls.Name}' is private to package '{PackageOf(method.File)}' (declared in {method.File})");
         }
@@ -1709,6 +1840,7 @@ public sealed partial class Checker {
                 foreach (var a in c.Args) CheckExpr(a);
                 return KnType.Error;
             }
+            NoteInstance(sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, instance.Name);
             CheckArguments(c, InstanceName(qualified, argTypes), instance.ParamTypes);
             _result.For(c).PackageRef = instance.Name;
             return instance.ReturnType;
@@ -1946,7 +2078,8 @@ public sealed partial class Checker {
         }
         var cls = _result.Classes[targetType.ClassName!];
         if (cls.PropertyByName.TryGetValue(sel.Name, out var property)) {
-            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol);
+            // through an instance the property's type is that instance's, not the template's
+            UseSymbol(sel.Name, sel.NamePos.Line > 0 ? sel.NamePos : sel.Pos, property.Symbol, InstanceOf(cls));
             CheckPropertyVisible(cls, property, sel.Pos);
             if (!property.HasGetter) {
                 Error(sel.Pos, $"property '{sel.Name}' of class '{cls.Name}' has no getter (it can only be assigned)");

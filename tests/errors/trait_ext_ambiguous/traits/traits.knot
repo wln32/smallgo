@@ -1,0 +1,17 @@
+﻿package traits
+
+public trait Named[T] {
+    func Name() string
+}
+
+public trait Counter[T] {
+    func Next() (T, bool)
+}
+
+impl Named[T] {
+    public func Same[I](this I) string { return "named" }
+}
+
+impl Counter[T] {
+    public func Same[I](this I) string { return "counter" }
+}

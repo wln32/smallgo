@@ -1,0 +1,23 @@
+﻿// A class implementing two generic traits cannot use an extension method both of them declare:
+// there is nothing to say which one is meant.
+
+package main
+
+import "extamb/traits"
+
+class Both {
+    public n int64
+}
+
+impl traits.Named[int64] for Both {
+    func Name() string { return "both" }
+}
+
+impl traits.Counter[int64] for Both {
+    func Next() (int64, bool) { return 0, false }
+}
+
+public func main() {
+    b := Both{n: 1}
+    println(b.Same())
+}
