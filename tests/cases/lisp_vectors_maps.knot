@@ -1,0 +1,59 @@
+// The comptime lisp has two data types beside the cons list: a vector '[10 20 30]' and a map
+// '{"ann" 31}'. Both are read as the call that builds them, so what is inside is evaluated like
+// any other argument, and both print the way they were written. Every sequence builtin accepts a
+// vector, because they all take their items from the same place.
+
+comptime (begin
+    (define nums [10 20 30])
+    (define ages {"ann" 31 "bob" 24}))
+
+// a clause can answer with a map instead of a list of pairs: U comes from T
+comptime (define (partner t) {"U" (if (= t "int64") "string" "int64")})
+
+public class Box[T] {
+    public value T
+}
+
+// a vector and a map are the arguments too
+func Scale[T, U](x T, factor int64) U where (partner T) {
+    var v U
+    return v
+}
+
+public func main() {
+    // a comptime expression still has to produce a scalar; the values live in lisp
+    println(comptime (length nums))
+    println(comptime (list-ref nums 1))
+
+    // the map is asked, not walked: get, has-key?, keys, values
+    println(comptime (get ages "bob"))
+    println(comptime (if (has-key? ages "ann") 1 0))
+    println(comptime (string-join (keys ages) ","))
+    println(comptime (string-join (map number->string (values ages)) ","))
+
+    // a map is a value: '=' compares what is in it, order and all
+    println(comptime (if (= ages {"bob" 24 "ann" 31}) 1 0))
+    println(comptime (if (= ages {"ann" 31}) 1 0))
+
+    // map-set answers a new map, and the old one is unchanged
+    println(comptime (get (map-set ages "cid" 7) "cid"))
+    println(comptime (if (has-key? ages "cid") 1 0))
+
+    // the two predicates tell them apart
+    println(comptime (if (vector? nums) 1 0))
+    println(comptime (if (map? ages) 1 0))
+    println(comptime (if (list? (list 1 2)) 1 0))
+    println(comptime (if (list? nums) 1 0))
+
+    // the sequence builtins take a vector where they take a list
+    println(comptime (length (filter even? nums)))
+    println(comptime (length (map (lambda (x) (* x 2)) nums)))
+    println(comptime (list-ref (reverse nums) 0))
+
+    // ...and the host answers still arrive as lists
+    println(comptime (length (fields "Box")))
+
+    // the map-valued binding clause decides U, exactly like a list of pairs would
+    println("[" + Scale(1, 3) + "]")
+    println(Scale(1.5, 3))
+}

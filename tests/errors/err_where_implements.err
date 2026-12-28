@@ -1,0 +1,3 @@
+﻿the type arguments do not satisfy 'where(implements? T "Show")' of 'Describe' (evaluated with T = "Rock")
+!unknown constraint
+!internal error

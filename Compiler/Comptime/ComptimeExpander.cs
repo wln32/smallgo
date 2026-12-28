@@ -30,6 +30,12 @@ public sealed class ComptimeExpander {
         _currentEnv = ev.Global;
     }
 
+    /// <summary>
+    /// The declaration snapshot the lisp side reads. The checker installs its live oracle on it
+    /// (<see cref="ComptimeHost.ImplementsOracle"/>) for the questions the snapshot cannot answer.
+    /// </summary>
+    public IComptimeHost? Host => _host;
+
     /// <summary>Number of comptime evaluations performed (for --stats).</summary>
     public int EvaluationCount { get; private set; }
 
@@ -222,10 +228,18 @@ public sealed class ComptimeExpander {
     }
 
     /// <summary>
-    /// Reads <c>(("U" "int64") ...)</c> - or the dotted <c>(("U" . "int64") ...)</c> - as
-    /// name/type pairs. Anything else is not a binding list.
+    /// Reads the bindings a <c>where</c> clause answers with: a map <c>{"U" "int64"}</c>, or the
+    /// pairs of a list <c>(("U" "int64") ...)</c> - or the dotted <c>(("U" . "int64") ...)</c>.
+    /// Anything else is not a binding list.
     /// </summary>
     private static bool ReadBindings(LVal value, Dictionary<string, string> into) {
+        if (value is LMap map) {
+            foreach (var (key, bound) in map.Pairs) {
+                if (key is not LString name || bound is not LString type) return false;
+                into[name.Value] = type.Value;
+            }
+            return true;
+        }
         if (value is LNil) return true;
         if (!LValOps.TryToArray(value, out LVal[] entries) || entries.Length == 0) return false;
         foreach (var entry in entries) {

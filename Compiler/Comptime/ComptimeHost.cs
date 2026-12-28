@@ -103,8 +103,18 @@ public sealed class ComptimeHost : IComptimeHost {
     public IReadOnlyList<string> TraitsOfClass(string className) =>
         _traitsOfClass.TryGetValue(className, out var traits) ? traits : Array.Empty<string>();
 
+    /// <summary>
+    /// Asked before the snapshot when it is installed. The snapshot only knows what was declared
+    /// ('impl Iterator[T] for WrapIter[T]' says WrapIter implements Iterator, not what an
+    /// instantiation of it does); the checker - which owns the impl table and the trait
+    /// instantiations - answers those questions while it is checking, and answers null for
+    /// anything it does not know, which is when the snapshot has the last word.
+    /// </summary>
+    public Func<string, string, bool?>? ImplementsOracle { get; set; }
+
     public bool Implements(string className, string traitName) =>
-        _traitsOfClass.TryGetValue(className, out var traits) && traits.Contains(traitName);
+        ImplementsOracle?.Invoke(className, traitName) ??
+        (_traitsOfClass.TryGetValue(className, out var traits) && traits.Contains(traitName));
 
     public IReadOnlyList<string> TraitMethodNames(string traitName) =>
         _traitMethods.TryGetValue(traitName, out var methods) ? methods : Array.Empty<string>();

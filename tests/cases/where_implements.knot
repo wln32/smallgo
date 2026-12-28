@@ -1,0 +1,58 @@
+// '(implements? T "Show")' in a where clause asks the question 'T: Show' asks, and gets the
+// checker's answer: the impl table the inline bound reads. During comptime expansion - before
+// anything is checked - the same question is answered from the declaration snapshot instead.
+
+trait Show {
+    func show() string
+}
+
+trait Named {
+    func name() string
+}
+
+class Dog {
+    public n int64
+}
+
+class Rock {
+    public n int64
+}
+
+impl Show for Dog {
+    func show() string { return "dog" }
+}
+
+impl Named for Dog {
+    func name() string { return "rex" }
+}
+
+impl Show for Rock {
+    func show() string { return "rock" }
+}
+
+// the constraint is written in lisp, not as 'T: Show'
+func Describe[T](x T) string where (implements? T "Show") {
+    return "described"
+}
+
+// ...and it can ask about a trait the class does not implement: this one is only ever called
+// with a Dog
+func Name[T](x T) string where (implements? T "Named") {
+    return "named"
+}
+
+// the two spellings side by side: the inline bound and the lisp question agree
+func Both[T: Show](x T) string where (implements? T "Show") {
+    return "both"
+}
+
+public func main() {
+    println(Describe(Dog{n: 1}))
+    println(Describe(Rock{n: 2}))
+    println(Name(Dog{n: 3}))
+    println(Both(Dog{n: 4}))
+
+    // asked at expansion time, when only the declarations are known
+    println(comptime (if (implements? "Dog" "Show") 1 0))
+    println(comptime (if (implements? "Rock" "Named") 1 0))
+}

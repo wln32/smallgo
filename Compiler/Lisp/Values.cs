@@ -122,6 +122,69 @@ public sealed class LPair : LVal {
     }
 }
 
+/// <summary>
+/// A vector: an array of values that is not a cons chain. 'list' still builds pairs, so
+/// 'car'/'cdr'/quasiquote keep meaning what they meant; this is what a '[1 2 3]' literal and a
+/// host answer produce. Every sequence builtin accepts it, because they all reach the items
+/// through <see cref="LValOps.TryToArray"/>.
+/// </summary>
+public sealed class LList : LVal {
+    public readonly LVal[] Items;
+
+    public LList(LVal[] items) {
+        Items = items;
+    }
+
+    public int Count => Items.Length;
+
+    public override string Print(bool write = false) =>
+        "[" + string.Join(" ", Items.Select(i => i.Print(write))) + "]";
+}
+
+/// <summary>
+/// An association table: keys are compared the way 'equal?' compares them, and the order pairs
+/// were written in is kept, so printing is stable. It does not change once built - '(map-set m k
+/// v)' answers a new map - which is what lets a map be a key of another map.
+/// </summary>
+public sealed class LMap : LVal {
+    private readonly LVal[] _keys;
+    private readonly Dictionary<LVal, LVal> _byKey;
+
+    public LMap(IEnumerable<(LVal Key, LVal Value)> pairs) {
+        var keys = new List<LVal>();
+        _byKey = new Dictionary<LVal, LVal>(LValKeyComparer.Instance);
+        foreach (var (key, value) in pairs) {
+            if (!_byKey.ContainsKey(key)) keys.Add(key);
+            _byKey[key] = value;
+        }
+        _keys = keys.ToArray();
+    }
+
+    public int Count => _keys.Length;
+    public IReadOnlyList<LVal> Keys => _keys;
+
+    public bool TryGet(LVal key, out LVal value) => _byKey.TryGetValue(key, out value!);
+    public bool ContainsKey(LVal key) => _byKey.ContainsKey(key);
+    public LVal ValueOf(LVal key) => _byKey[key];
+
+    public IEnumerable<(LVal Key, LVal Value)> Pairs => _keys.Select(k => (k, _byKey[k]));
+
+    public override string Print(bool write = false) =>
+        "{" + string.Join(" ", _keys.Select(k => k.Print(write) + " " + _byKey[k].Print(write))) + "}";
+}
+
+/// <summary>
+/// How a map finds its keys: by value, the same way 'equal?' compares - so '{"a" 1}' and a second
+/// '{"a" 1}' are one key, and 2 and 2.0 are as equal as they are to '='.
+/// </summary>
+public sealed class LValKeyComparer : IEqualityComparer<LVal> {
+    public static readonly LValKeyComparer Instance = new();
+
+    public bool Equals(LVal? x, LVal? y) => LValOps.Equal(x!, y!);
+
+    public int GetHashCode(LVal value) => LValOps.Hash(value);
+}
+
 public sealed class LClosure : LVal {
     public readonly LSym[] Params;
     public readonly LSym? RestParam;
@@ -171,8 +234,16 @@ public static class LValOps {
     public static LVal ListFrom(string[] items) =>
         List(items.Select(s => (LVal)new LString(s)));
 
-    /// <summary>Converts a proper list to an array. Returns false for improper lists.</summary>
+    /// <summary>
+    /// Converts a sequence to an array: a proper list (a chain of pairs ending in nil) or a
+    /// vector. Everything that walks a sequence goes through here, so both kinds are accepted
+    /// wherever a list is.
+    /// </summary>
     public static bool TryToArray(LVal v, out LVal[] items) {
+        if (v is LList vector) {
+            items = vector.Items;
+            return true;
+        }
         var list = new List<LVal>();
         LVal cur = v;
         while (true) {
@@ -190,7 +261,35 @@ public static class LValOps {
         }
     }
 
-    public static bool IsProperList(LVal v) => TryToArray(v, out _);
+    /// <summary>'list?': a chain of pairs, not a vector - '(vector? x)' is the other question.</summary>
+    public static bool IsProperList(LVal v) => v is LNil || v is LPair;
+
+    /// <summary>
+    /// A hash that agrees with <see cref="Equal"/>: values that compare equal hash alike, which is
+    /// what a map key needs. Numbers hash as doubles so that 2 and 2.0 land in the same bucket.
+    /// </summary>
+    public static int Hash(LVal v) {
+        switch (v) {
+            case LNil: return 0;
+            case LBool b: return b.Value ? 1 : 2;
+            case LInt i: return ((double)i.Value).GetHashCode();
+            case LFloat f: return ((double)f.Value).GetHashCode();
+            case LString s: return s.Value.GetHashCode(StringComparison.Ordinal);
+            case LSym m: return m.Name.GetHashCode(StringComparison.Ordinal) * 31 + 7;
+            case LPair p: return Hash(p.Car) * 31 + Hash(p.Cdr);
+            case LList l: {
+                int h = 17;
+                foreach (var item in l.Items) h = h * 31 + Hash(item);
+                return h;
+            }
+            case LMap m2: {
+                int h = 29;
+                foreach (var (key, value) in m2.Pairs) h ^= Hash(key) * 31 + Hash(value);
+                return h;
+            }
+            default: return 3;
+        }
+    }
 
     /// <summary>Scheme truthiness: only #f is false.</summary>
     public static bool IsTruthy(LVal v) => !ReferenceEquals(v, LBool.False);
@@ -231,6 +330,18 @@ public static class LValOps {
             case LPair pa:
                 if (b is not LPair pb) return false;
                 return Equal(pa.Car, pb.Car) && Equal(pa.Cdr, pb.Cdr);
+            case LList la:
+                if (b is not LList otherList || la.Count != otherList.Count) return false;
+                for (int i = 0; i < la.Count; i++) {
+                    if (!Equal(la.Items[i], otherList.Items[i])) return false;
+                }
+                return true;
+            case LMap ma:
+                if (b is not LMap otherMap || ma.Count != otherMap.Count) return false;
+                foreach (var (key, value) in ma.Pairs) {
+                    if (!otherMap.TryGet(key, out var other) || !Equal(value, other)) return false;
+                }
+                return true;
             default: return false;
         }
     }

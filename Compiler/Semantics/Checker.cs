@@ -102,6 +102,10 @@ public sealed partial class Checker {
         _files = files;
         _diags = diags;
         _expander = expander;
+        // the lisp side can ask about the impl table while the checker is running - '(implements?
+        // T "Shape")' in a where clause is the same question 'T: Shape' asks, so it gets the same
+        // answer, from the same table, and falls back to the declaration snapshot for the rest
+        if (expander?.Host is Knot.Comptime.ComptimeHost host) host.ImplementsOracle = ImplementsByName;
         foreach (var file in files) _packageOf[file.Path] = file.Package;
         _entryPackage = graph?.Entry?.Name ?? files.FirstOrDefault()?.Package ?? "main";
         _result.EntryPackage = _entryPackage;

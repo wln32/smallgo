@@ -621,6 +621,47 @@ public sealed partial class Checker {
         ImplementsTrait(type, trait.Name);
 
     /// <summary>
+    /// <c>(implements? T "Shape")</c> from a <c>where</c> clause: the question <c>T: Shape</c>
+    /// asks, answered from the same impl table. Null when either name is not something the tables
+    /// can place - an unqualified name in another package's file, a class that was never
+    /// instantiated - so the declaration snapshot, which knows every name that was written, still
+    /// gets its turn. No diagnostics: a question is not a complaint.
+    /// </summary>
+    private bool? ImplementsByName(string typeName, string traitName) {
+        if (TraitNamed(traitName) is not { } trait) return null;
+        if (TypeNamed(typeName) is not { } type) return null;
+        return SatisfiesTrait(type, trait);
+    }
+
+    /// <summary>The stored name a name written in this file means: 'Iterator[int64]' is
+    /// 'iter.Iterator[int64]' where the trait is declared, and a name that is already qualified
+    /// ('pkg.Trait') is taken as it stands.</summary>
+    private string? StoredNameFor(string name) {
+        int bracket = name.IndexOf('[');
+        string head = bracket < 0 ? name : name.Substring(0, bracket);
+        string rest = bracket < 0 ? "" : name.Substring(bracket);
+        if (head.IndexOf('.') > 0 || head.Length == 0) return null;
+        return LocalRef(head) + rest;
+    }
+
+    private TraitInfo? TraitNamed(string name) {
+        if (_result.Traits.TryGetValue(name, out var direct)) return direct;
+        if (StoredNameFor(name) is { } stored && _result.Traits.TryGetValue(stored, out var qualified)) return qualified;
+        return null;
+    }
+
+    private KnType? TypeNamed(string name) {
+        if (name.Length == 0) return null;
+        // only classes and traits can implement anything: 'int64', 'List[int64]' and the rest are
+        // no better a question than the snapshot answers, which says false
+        if (_result.Classes.ContainsKey(name)) return KnType.Class(name);
+        if (StoredNameFor(name) is { } stored && _result.Classes.ContainsKey(stored)) return KnType.Class(stored);
+        // a trait is a type too, and a value of it is known to implement it
+        if (TraitNamed(name) is { } trait) return KnType.Trait(trait.Name);
+        return null;
+    }
+
+    /// <summary>
     /// True when <paramref name="type"/> may stand in for the trait: a class that implements it,
     /// or the trait itself (a <c>Show</c> value is already known to implement <c>Show</c>, so
     /// <c>f[Show](s)</c> is fine).

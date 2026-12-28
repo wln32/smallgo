@@ -1309,19 +1309,22 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
   里可以原样写（`?` 是合法标识符字符）。
 - **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
   复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
-- **`where` 还能*说*类型参数是什么**：返回 `#t`/`#f` 之外，也可以返回一张绑定表
-  `(("U" "string"))`（或点对 `(("U" . "string"))`）—— 含义是「满足，并且 U 就是 string」。
-  这是实参推不出类型参数时的答案来源：
+- **`where` 还能*说*类型参数是什么**：返回 `#t`/`#f` 之外，也可以返回一张绑定表——
+  一张表 `{"U" "string"}`，或一对对的列表 `(("U" "string"))`（点对 `(("U" . "string"))` 也行）
+  —— 含义是「满足，并且 U 就是 string」。这是实参推不出类型参数时的答案来源：
 
   ```lisp
-  (define (paired t) (list (list "U" (if (= t "int64") "string" "int64"))))
-  (define (wrapped t) (list (list "U" (type-string (list "List" (list t))))))
+  (define (paired t) {"U" (if (= t "int64") "string" "int64")})
+  (define (wrapped t) {"U" (type-string (list "List" (list t)))})
   ```
   `Default(1)` → `T = int64`（实参）＋ `U = string`（`where` 给的绑定）；
   `Wrap(1)` → `U = List[int64]`（用类型形状拼出来的）。
   写出来的 `[]` 仍然优先：这时绑定必须和写的一致，否则报
   `'where(paired T)' of 'Default' says U = "string", but the call passes int64`；
   绑定了不存在的类型参数则报 `binds 'Z', which is not a type parameter of it`。
+- **`where` 里可以问 impl 表**：`where (implements? T "Shape")` 问的就是 `T: Shape` 问的那件事，
+  由**检查器的 impl 表**作答（`implements?` 在别处问的是声明快照——编译期展开那会儿还没有类型表，
+  所以同一个调用在 `where` 里和在 `comptime (…)` 里答案一样、依据不同）。
 - 两者是 AND 关系；`where` 写在 `[T]` 与 `{` 之间（class）或返回类型之后（func）。
 - 失败时在**使用处**报错，实例根本不会生成：
   ```
@@ -1685,6 +1688,14 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 - `define` 既支持 `(define x 1)` 也支持 `(define (f a b) ...)`；`define` 在函数体里是局部定义。
 - 数字字面量同时接受 `#t/#f`、`nil/true/false`。
 
+**向量与表**：除了 cons 链，还有两个值类型——`[10 20 30]`（向量，`vector` 造）和 `{"ann" 31}`
+（表，`hash-map` 造）。两者都**读成"造它的那个调用"**，所以里面的表达式照常求值：
+`{"U" (if (= T "int64") "string" "int64")}` 就是它看起来的意思（加 `'` 才是原样数据）。
+打印成 `[10 20 30]` / `{"ann" 31}`，`=` 按内容比（表不看顺序）。**所有序列内建都接受向量**——
+它们都从 `TryToArray` 取元素，所以 `length`/`list-ref`/`map`/`filter`/`reverse`/`sort`/`take`… 一个不少；
+`vector?`/`map?` 与 `list?`（只认 cons 链）把它们分开。表只读：`(map-set m k v)` 回答一张**新**表，
+所以表可以当另一张表的键（键按 `=` 比）。
+
 内建函数（节选）：
 
 | 类别 | 函数 |
@@ -1692,7 +1703,8 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 | 算术 | `+ - * / % quotient remainder modulo abs min max floor ceiling truncate round expt` |
 | 数学 | `sqrt exp log sin cos tan`，常量 `pi` |
 | 比较 | `= != < <= > >= eq? eqv? equal? not`（`=`/`<` 对字符串也成立） |
-| 判定 | `null? pair? list? boolean? symbol? string? number? integer? float? procedure? zero? even? odd?` |
+| 判定 | `null? pair? list? vector? map? boolean? symbol? string? number? integer? float? procedure? zero? even? odd?` |
+| 向量与表 | `vector to-vector get has-key? keys values hash-map map-set` |
 | 列表 | `cons car cdr caar cdar cddr caaar caadr cadar cdaar cdadr cddar cdddr cadr caddr list append reverse length list-ref list-tail member assoc map filter for-each foldl foldr range apply sort find take drop last flatten zip unique` |
 | 字符串 | `string-append concat format string-length string-ref substring string-contains? string-index string-prefix? string-suffix? string-split string-join string-repeat string-replace string-upcase string-downcase string-trim string->list list->string string->number number->string symbol->string string->symbol` |
 | 转换 | `to-string int float bool` |
@@ -2039,6 +2051,9 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
   trait 门，否则还是 `T: numeric?` 那种 lisp 谓词）。实现里的 `this` 是隐式接收者（和访问器同一机制），
   impl 方法进 `ClassInfo.Methods`，所以解释器一行没改。只有 class 能 impl，一个类一个 trait 只 impl 一次。
   反射：`(traits)`、`(traits "Square")`、`(implements? "Rect" "Shape")`、`(trait-methods "Shape")`。
+  **`implements?` 回答两处**：`comptime (…)` 里问的是**声明快照**（那时还没有类型表），
+  `where` 子句里问的是**检查器的 impl 表**——所以 `where (implements? T "Shape")` 和 `T: Shape`
+  是同一件事，答不出来时（名字不在表里）才回落到快照。
 - **T3 ✅ 动态分派**：trait 现在**也是类型**——变量/参数/返回值/属性/容器元素都能写 `Show`，
   哪个实现跑由值的**实际类**在运行期决定：
 

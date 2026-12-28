@@ -56,16 +56,14 @@ public sealed class LispReader {
         char c = _src[_pos];
 
         switch (c) {
-            case '(':
-            case '[': {
-                char close = c == '(' ? ')' : ']';
+            case '(': {
                 _pos++;
                 var items = new List<LVal>();
                 LVal? tail = null;
                 while (true) {
                     SkipTrivia();
                     if (_pos >= _src.Length) throw new LispException("unterminated list in lisp form");
-                    if (_src[_pos] == close) {
+                    if (_src[_pos] == ')') {
                         _pos++;
                         break;
                     }
@@ -75,7 +73,7 @@ public sealed class LispReader {
                         _pos++;
                         tail = ReadDatum();
                         SkipTrivia();
-                        if (_pos >= _src.Length || _src[_pos] != close) {
+                        if (_pos >= _src.Length || _src[_pos] != ')') {
                             throw new LispException("expected ')' after the tail of a dotted pair");
                         }
                         _pos++;
@@ -86,6 +84,46 @@ public sealed class LispReader {
                 LVal result = tail ?? LNil.Instance;
                 for (int i = items.Count - 1; i >= 0; i--) result = new LPair(items[i], result);
                 return result;
+            }
+
+            // '[1 2 3]' is a vector and '{"a" 1}' a map. Both are written as the call that builds
+            // them, so what is inside is evaluated like any other argument: '{"U" (if (= T
+            // "int64") "string" "int64")}' says what it looks like it says. A quoted one stays the
+            // call it was read from.
+            case '[': {
+                _pos++;
+                var items = new List<LVal> { new LSym("vector") };
+                while (true) {
+                    SkipTrivia();
+                    if (_pos >= _src.Length) throw new LispException("unterminated vector in lisp form");
+                    if (_src[_pos] == ']') {
+                        _pos++;
+                        break;
+                    }
+                    items.Add(ReadDatum());
+                }
+                return LValOps.List(items);
+            }
+
+            // '{"a" 1 "b" 2}': key/value pairs, one after the other
+            case '{': {
+                _pos++;
+                var items = new List<LVal> { new LSym("hash-map") };
+                while (true) {
+                    SkipTrivia();
+                    if (_pos >= _src.Length) throw new LispException("unterminated map in lisp form");
+                    if (_src[_pos] == '}') {
+                        _pos++;
+                        break;
+                    }
+                    items.Add(ReadDatum());
+                    SkipTrivia();
+                    if (_pos >= _src.Length || _src[_pos] == '}') {
+                        throw new LispException("a map literal needs a value after every key, e.g. {\"a\" 1}");
+                    }
+                    items.Add(ReadDatum());
+                }
+                return LValOps.List(items);
             }
 
             case ')':
@@ -124,8 +162,8 @@ public sealed class LispReader {
     }
 
     private static bool IsDelimiter(char c) =>
-        char.IsWhiteSpace(c) || c == '(' || c == ')' || c == '[' || c == ']' || c == '"' ||
-        c == ';' || c == '\'' || c == '`' || c == ',';
+        char.IsWhiteSpace(c) || c == '(' || c == ')' || c == '[' || c == ']' ||
+        c == '{' || c == '}' || c == '"' || c == ';' || c == '\'' || c == '`' || c == ',';
 
     private LVal ReadSharp() {
         _pos++; // '#'
@@ -139,7 +177,7 @@ public sealed class LispReader {
                 _pos++;
                 return LBool.False;
             case '(': {
-                // vector literal -> list (we have no vectors)
+                // '#(1 2 3)' is read as a list; the vector literal is '[1 2 3]'
                 var inner = ReadDatum();
                 return inner;
             }

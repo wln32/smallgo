@@ -114,6 +114,47 @@ public static class Builtins {
         Add(g, "zero?", 1, 1, (e, a) => LBool.Of(LValOps.ToDouble(a[0]) == 0));
         Add(g, "even?", 1, 1, (e, a) => LBool.Of(RequireInt(a[0], "even?") % 2 == 0));
         Add(g, "odd?", 1, 1, (e, a) => LBool.Of(RequireInt(a[0], "odd?") % 2 != 0));
+        Add(g, "vector?", 1, 1, (e, a) => LBool.Of(a[0] is LList));
+        Add(g, "map?", 1, 1, (e, a) => LBool.Of(a[0] is LMap));
+
+        // ---- vectors and maps: the two shapes a host answer comes back in, and what a
+        // 'where' clause can hand back its bindings in
+        Add(g, "vector", 0, -1, (e, a) => new LList(a));
+        Add(g, "to-vector", 1, 1, (e, a) => new LList(RequireList(a[0], "to-vector")));
+        Add(g, "get", 2, 3, (e, a) => {
+            if (a[0] is not LMap map) throw new LispException($"get expects a map, got {a[0].Print(true)}");
+            if (map.TryGet(a[1], out var value)) return value;
+            if (a.Length == 3) return a[2];
+            throw new LispException($"no key {a[1].Print(true)} in {map.Print(true)}");
+        });
+        Add(g, "has-key?", 2, 2, (e, a) =>
+            a[0] is LMap map ? LBool.Of(map.ContainsKey(a[1])) : throw new LispException($"has-key? expects a map, got {a[0].Print(true)}"));
+        Add(g, "keys", 1, 1, (e, a) =>
+            a[0] is LMap map ? new LList(map.Keys.ToArray()) : throw new LispException($"keys expects a map, got {a[0].Print(true)}"));
+        Add(g, "values", 1, 1, (e, a) =>
+            a[0] is LMap map ? new LList(map.Pairs.Select(p => p.Value).ToArray()) : throw new LispException($"values expects a map, got {a[0].Print(true)}"));
+        Add(g, "hash-map", 0, -1, (e, a) => {
+            if (a.Length % 2 != 0) throw new LispException("hash-map needs a value after every key");
+            var pairs = new List<(LVal Key, LVal Value)>();
+            for (int i = 0; i < a.Length; i += 2) pairs.Add((a[i], a[i + 1]));
+            return new LMap(pairs);
+        });
+        Add(g, "map-set", 3, 3, (e, a) => {
+            if (a[0] is not LMap map) throw new LispException($"map-set expects a map, got {a[0].Print(true)}");
+            // a map does not change once built: this answers a new one, the key in its old place
+            var pairs = new List<(LVal Key, LVal Value)>();
+            bool replaced = false;
+            foreach (var (key, value) in map.Pairs) {
+                if (LValOps.Equal(key, a[1])) {
+                    pairs.Add((key, a[2]));
+                    replaced = true;
+                } else {
+                    pairs.Add((key, value));
+                }
+            }
+            if (!replaced) pairs.Add((a[1], a[2]));
+            return new LMap(pairs);
+        });
 
         // ---- lists
         Add(g, "cons", 2, 2, (e, a) => new LPair(a[0], a[1]));

@@ -1,0 +1,18 @@
+// '(implements? T "Show")' is a where clause like any other: a class that does not implement the
+// trait fails the constraint, and the error says which type argument and which clause.
+
+trait Show {
+    func show() string
+}
+
+class Rock {
+    public n int64
+}
+
+func Describe[T](x T) string where (implements? T "Show") {
+    return "described"
+}
+
+public func main() {
+    println(Describe(Rock{n: 1}))
+}
