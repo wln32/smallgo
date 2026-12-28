@@ -942,7 +942,9 @@ for v := range c { println(v) }        // 3 2 1
 
 `tests/cases/iterators.knot` 钉住了上面每一条：trait 迭代器、普通类迭代器、元组解构、
 `_, v` 与 `range it`、break/continue、闭包捕获循环变量、`List[Iterator[int64]]` 异构、
-`is Iterator[int64]` / `is Iterator[string]`，以及手动调 `Next()`。
+`is Iterator[int64]` / `is Iterator[string]`，以及手动调 `Next()`。泛型类实现泛型 trait
+（`impl Iterator[T] for WrapIter[T]`）与 `T: Iterator[int64]` 约束见
+`tests/cases/generic_trait_impl.knot`。
 
 ### 空值处理：`Nullable[T]`、`?.` 与 `??`
 
@@ -1177,13 +1179,12 @@ trait 动态分派由 `kn_call_method` 压帧（它才知道类名，所以显�
 `panic(...)` 还能让"函数以它结尾"通过返回检查：`func f() int64 { panic("x") }` 不需要再写 `return`。
 `.\tests\test-panic.ps1` 钉住 release/debug 的差别与两个退出码。
 
-### 语言层还没做的
+### v1 明确不做
 
-goroutine / channel、`recover`（`panic` 直接退出，没有恢复）、`switch`、`goto`、用户函数的可变参数
-（只有内建那类 `println(...)`）、继承 / 嵌入、`type` 别名、interface（用 `trait` 代替）、
-类型集合约束 `[T int64 | float64]`（`T: bound` + `where` + lisp 已经表达得了，路线图里明确跳过）。
-泛型 trait 的方法还不能带类型参数（虚调用不能是模板），泛型 impl / blanket impl 也还没做。
-其余待办按价值排在下面的「路线图」。
+自定义泛型（类/函数的类型参数，见路线图 Phase B/C）、interface、goroutine/channel、
+`recover`、`switch`、`goto`、多返回值、闭包/函数值、可变参数、包与 import、
+继承/嵌入、`range`、方法值、`type` 别名、容器的方法（`xs.Push(...)` 这种——统一走内建函数）、
+类型集合约束（`[T int64 | float64]`）、约束反过来**定**类型参数（`where` 返回绑定）。
 
 ### 泛型（单态化）
 
@@ -1261,9 +1262,11 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
 - **`T: bound`**：`bound` 先当 **trait 名**解析（本包 `Show`，或跨包 `shapes.Show`）——是 trait 就按
   impl 表查（`type argument 'X' for 'T' does not implement trait 'Show'`，不跑 lisp）；不是 trait 就当
   **lisp 过程**的名字，编译器用该类型参数的具体类型名调它一次，结果必须是 `#t`；两者都不是报
-  `unknown constraint 'X': it is neither a trait nor a lisp procedure`。泛型 trait 不能当约束
-  （`'Iterator' is a generic trait: a constraint can only name a trait that takes no type arguments`）。
-  所以 `numeric?` / `hashable?` 这类谓词在 Knot 里可以原样写（`?` 是合法标识符字符）。
+  `unknown constraint 'X': it is neither a trait nor a lisp procedure`。泛型 trait 的**实例**可以当
+  约束（`T: Iterator[int64]`，跨包写 `T: iter.Iterator[int64]`），和 `Iterator[int64]` 在类型位置
+  指的是同一条具体 trait；裸模板名 `T: Iterator` 仍报 `'Iterator' is a generic trait: a constraint
+  can only name a trait that takes no type arguments`。所以 `numeric?` / `hashable?` 这类谓词在 Knot
+  里可以原样写（`?` 是合法标识符字符）。
 - **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
   复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
 - **`where` 还能*说*类型参数是什么**：返回 `#t`/`#f` 之外，也可以返回一张绑定表
@@ -1786,12 +1789,12 @@ tests/errors/<name>.files    同上，用于多文件错误用例
 `Tuple` 与多返回值、**属性与索引器**（自动/计算、`this`/`value`、`index(…)`）、**trait**（`trait`/`impl`、
 默认方法、`T: Shape` 约束）、**符号表**（`knot symbols`）与**解析错误恢复**（一次报多个错）、
 **包与模块**（`package` 子句、`knot.mod`、`import`、包级可见性、跨包泛型与反射、未使用 import 警告），
-以及 127 个错误/诊断用例（`tests/cases` + `tests/errors` 共 201 个 `.knot`）。
+以及 95 个错误/诊断用例（共 138 个用例）。
 
 `knot-tests --suite c` 把同一批"运行"用例再走一遍 **C++ 后端**（`knot build` → g++ → 原生 exe），
-stdout 必须和同一个 `.out` 逐字节相等：当前 61/61（`.mode` 的 dump 用例不适用，会跳过；
+stdout 必须和同一个 `.out` 逐字节相等：当前 56/56（`.mode` 的 dump 用例不适用，会跳过；
 `.cskip` 可以用来标一个后端暂时做不了的用例——现在没有用例需要它了）。
-`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 61/61。
+`--suite stress` 是同一批用例在 `--gc` + `KNOT_GC_STRESS=1` 下再跑一遍，一样 56/56。
 
 `knot-tests --suite gc` 是收集器自己的断言：不加/加 `--gc` 的两次构建**输出必须相同**，`--gc` 的
 **峰值工作集小 5 倍以上**（本机 264.8 MiB → 8.0 MiB，33×），收集器要自报收集次数与归还字节，
@@ -1844,9 +1847,9 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
 | 能力 | 说明 |
 |---|---|
 | **诊断** | 打开/修改即编译整个程序，`publishDiagnostics` 推送；修好后推空数组清掉波浪线。**range 覆盖整个出错的构造**：`comptime (…)` 整段、`p.shapes.hidden` 整个成员访问、`secret: 2` 整个初始化器、`"not an int64"` 整个字面量——由解析树里"从诊断位置开始的最紧凑节点"决定（`NodeSpans`），声明级诊断（重复声明、`missing return` 等）只标到声明的**头一行**，声明类错误报在名字上；既没有节点也没有名字时，退回"那个位置上的标识符"长度 |
-| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**用到模板的地方显示实例，不是模板**：`Add(2, 3)` 是 `Add : func(a int64, b int64) int64`，下面再一行 `instantiated as \`Add[int64]\` from \`Add : func[T](a T, b T) T\``（类型实参写没写、是推出来的都一样）；`Box{v: 21}` 是 `class Box[int64]`；`b.v` 是 `v : int64`（`property in Box[int64]`）。声明处本身照旧显示模板。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查（光标必须**落在词上**：停在 `Map[U]` 的 `[` 上不算，否则会被答成同名的内置类型 `Map`） |
+| **hover** | 光标处的名字 → 符号名、类型、种类、所在容器、声明行（markdown）。**没有声明的名字也有说明**：关键字（`class`/`func`/`impl`…）、内置函数（签名 + 作用）、内置类型（`int64 : 64-bit signed integer` 之类）——它们不在符号表里，所以从 `LanguageSurface` 表查 |
 | **跳转定义** | F12，可跨文件、跨包跳（`uri` + range）：`shapes.Point` 直接跳到那个包里的类声明 |
-| **补全** | 内置函数（`print`/`println`/`len`/`append`/`has`/`delete`/`keys`/`values`/`str`，detail 就是签名）与 22 个关键字、8 个内置类型名；`p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素；**模板方法的 detail 带上接收者给出的类型实参**：`b.` 是 `Map — func[U](f func(int64) U) U`，`xs.` 是 `Map — func[U](f func(int64) U) List[U]`）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
+| **补全** | 内置函数（`print`/`println`/`len`/`append`/`has`/`delete`/`keys`/`values`/`str`，detail 就是签名）与 22 个关键字、8 个内置类型名；`p.` / `p?.` 之后只给接收者的成员（属性含 `auto/computed` 与 `get,set` 标记、方法、`Nullable` 的 `HasValue`/`Value`、元组的 `Item1`/具名元素）；`shapes.` 之后给导入包的 `public` 声明；其它位置给局部变量/参数（只列出声明在光标之前的）、导入的包名、全局、函数、class、内建类型名、关键字 |
 | **找引用** | `Shift+F12`：声明 + 所有使用处（`context.includeDeclaration` 决定是否含声明），跨文件 |
 | **重命名** | `F2`：声明 + 所有使用处，返回 `WorkspaceEdit`；`prepareRename` 给出光标下那个标识符的 range/占位符；关键字和内建类型名会被拒绝并说明原因 |
 | **代码折叠** | class/函数/`if`/`for` 的 `{}` 块，以及跨行的 `/* */` 注释（按**文本**扫描，所以半成品文件照样能折叠） |
@@ -2006,10 +2009,12 @@ $env:KNOT_LSP = 'lsp\bin\Release\net10.0\win-x64\publish\knot-lsp.exe'; .\tests\
   约束也跟着修了：`T: shapes.Show`（跨包 trait）以前 **parse 就挂**（bound 只吃一个标识符），
   而且 `TraitBound` 用 `LocalRef` 只查本包、跨包时掉进 lisp 谓词分支报 `unknown constraint 'Show':
   no lisp procedure with that name`。现在 bound 允许点号名、按**写约束的那个文件**的 import 解析，
-  文案也改成 `it is neither a trait nor a lisp procedure`。`T: Iterator`（泛型 trait 当约束）报
-  `'Iterator' is a generic trait: a constraint can only name a trait that takes no type arguments`。
-- **T4 待做**：泛型 impl（`impl[T] Show for Box[T]`）、blanket impl（`impl Show for T`，
-  孤儿规则得定"只能在声明 trait 的包里写"）、`impl Show for List[T]`；
+  文案也改成 `it is neither a trait nor a lisp procedure`。裸模板名 `T: Iterator` 仍报
+  `'Iterator' is a generic trait: a constraint can only name a trait that takes no type arguments`，
+  但写实例 `T: Iterator[int64]` 已经可以当约束，按 impl 表查。
+- **T4 已做**：泛型类实现泛型 trait（`impl Iterator[T] for WrapIter[T]`，impl 的类型参数由接收者
+  给出，随类实例化一起单态化）。**T4 待做**：显式 `impl[T] Show for Box[T]` 写法、blanket impl
+  （`impl Show for T`，孤儿规则得定"只能在声明 trait 的包里写"）、`impl Show for List[T]`；
   **T5 待做**：supertrait、关联类型、trait 要求属性/索引器。
 
 其它待办（按价值排序）：

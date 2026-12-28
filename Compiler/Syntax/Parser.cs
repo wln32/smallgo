@@ -262,8 +262,9 @@ public sealed class Parser {
                     if (!Check(TokenKind.Identifier)) {
                         Fail(Current.Pos, $"expected the name of a trait or a lisp constraint after '{name}:', found {Describe(Current)}");
                     }
-                    // 'T: Shape' names a trait of this package, 'T: shapes.Shape' one of an imported
-                    // package, and anything else is a lisp predicate called with the type argument
+                    // 'T: Shape', 'T: shapes.Shape' and 'T: Iterator[int64]' name a trait
+                    // (possibly instantiated); anything else is a lisp predicate called with the
+                    // type argument
                     var text = new System.Text.StringBuilder(Advance().Text);
                     while (Check(TokenKind.Dot)) {
                         Advance();
@@ -271,6 +272,10 @@ public sealed class Parser {
                             Fail(Current.Pos, $"expected a trait name after '{text}.' in the constraint of '{name}', found {Describe(Current)}");
                         }
                         text.Append('.').Append(Advance().Text);
+                    }
+                    if (Check(TokenKind.LBracket)) {
+                        var traitArgs = ParseTypeArgList();
+                        text.Append('[').Append(string.Join(", ", traitArgs.Select(a => a.ToString()))).Append(']');
                     }
                     bound = text.ToString();
                 }
@@ -705,7 +710,12 @@ public sealed class Parser {
             Advance();
             trait = head;                          // 'impl Iterator[int64] for C': type arguments are the trait's
             receiver = ParseTypeRef("for the class that implements the trait");
-            if (receiver.Args.Count > 0) {
+            // 'impl Iterator[U] for WhereIter[U]' declares its own type parameters through the
+            // receiver, the same way 'impl List[T]' does. A concrete instance like Box[int64] is
+            // still not an impl target.
+            bool genericReceiver = receiver.Args.Count > 0 &&
+                receiver.Args.All(arg => arg.Args.Count == 0 && IsTypeParameterName(arg.Name));
+            if (receiver.Args.Count > 0 && !genericReceiver) {
                 Fail(receiver.Pos, "impls are for classes only (not for a generic instance like Box[int64])");
             }
         } else {
@@ -721,6 +731,11 @@ public sealed class Parser {
             receiver = head;
         }
         var decl = new ImplDecl(start, trait, receiver, _file);
+        foreach (var arg in receiver.Args) {
+            if (!decl.TypeParams.Any(p => p.Name == arg.Name)) {
+                decl.TypeParams.Add(new TypeParamDecl(arg.Pos, arg.Name));
+            }
+        }
         Expect(TokenKind.LBrace, "'{'");
         while (true) {
             while (Check(TokenKind.Semi)) Advance();

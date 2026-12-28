@@ -365,6 +365,7 @@ public sealed class ImplDecl : Decl {
     public TypeRef? Trait { get; }
     public TypeRef Receiver { get; }
     public string File { get; }
+    public List<TypeParamDecl> TypeParams { get; } = new();
     public List<FuncDecl> Methods { get; } = new();
 
     public ImplDecl(SourcePos pos, TypeRef? trait, TypeRef receiver, string file) : base(pos) {
@@ -374,6 +375,7 @@ public sealed class ImplDecl : Decl {
     }
 
     public bool IsInherent => Trait == null;
+    public bool IsGeneric => TypeParams.Count > 0;
 }
 
 // ------------------------------------------------------------- statements

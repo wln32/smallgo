@@ -1,0 +1,45 @@
+// Generic trait instances as bounds, and generic classes implementing a generic trait.
+// 'impl Iterator[T] for WrapIter[T]' is a template applied when WrapIter[int64] is instantiated;
+// 'T: Iterator[int64]' names one instantiation of the trait template as a constraint.
+
+trait Iterator[T] {
+    func Next() (T, bool)
+}
+
+class Countdown {
+    public at int64
+}
+
+impl Iterator[int64] for Countdown {
+    func Next() (int64, bool) {
+        if this.at <= 0 { return 0, false }
+        this.at = this.at - 1
+        return this.at + 1, true
+    }
+}
+
+class WrapIter[T] {
+    public up Iterator[T]
+}
+
+impl Iterator[T] for WrapIter[T] {
+    func Next() (T, bool) {
+        return this.up.Next()
+    }
+}
+
+func Wrap[T](it Iterator[T]) Iterator[T] {
+    return WrapIter[T]{up: it}
+}
+
+func Drain[T: Iterator[int64]](it T) int64 {
+    var total int64 = 0
+    for v := range it { total += v }
+    return total
+}
+
+public func main() {
+    println(Drain(Countdown{at: 3}))
+    var it Iterator[int64] = Wrap[int64](Wrap[int64](Countdown{at: 4}))
+    for v := range it { println(v) }
+}

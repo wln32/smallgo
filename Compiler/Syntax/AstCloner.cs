@@ -89,6 +89,7 @@ public static class AstCloner {
                 // an inherent impl ('impl Point { … }') has no trait to clone
                 var copy = new ImplDecl(impl.Pos, impl.Trait == null ? null : Type(impl.Trait),
                     Type(impl.Receiver), impl.File);
+                foreach (var param in impl.TypeParams) copy.TypeParams.Add(TypeParam(param));
                 foreach (var method in impl.Methods) {
                     copy.Methods.Add((FuncDecl)Decl(method));
                 }

@@ -289,7 +289,7 @@ public sealed class ComptimeExpander {
             // ('T: shapes.Shape') is a trait of an imported package, which this side cannot look
             // up - it knows trait names, not packages - so it is the checker's business too.
             if (_host != null && _host.IsTrait(p.Bound)) continue;
-            if (p.Bound.IndexOf('.') > 0) continue;
+            if (p.Bound.IndexOf('.') > 0 || p.Bound.Contains('[')) continue;
             // a false result is expected with a placeholder argument; only real errors (unknown
             // procedure, non-boolean return, lisp error) produce a diagnostic here
             EvalTypeParamBound(p.Bound, $"<{p.Name}>", p.Pos);

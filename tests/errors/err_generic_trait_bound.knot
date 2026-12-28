@@ -1,0 +1,8 @@
+trait Iterator[T] {
+    func Next() (T, bool)
+}
+class Plain {}
+func Drain[T: Iterator[int64]](it T) int64 { return 0 }
+public func main() {
+    println(Drain(Plain{}))
+}
