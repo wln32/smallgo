@@ -592,9 +592,11 @@ public sealed partial class Checker {
             // 'shapes.Shape': the qualifier is an import of the file the bound was written in
             var import = ImportBindingIn(declaredFile, bound.Substring(0, dot));
             if (import == null) return null;
+            // the qualifier was written and it names this import: whether the name turns out to
+            // be a trait or a lisp predicate ('T: ctype.numeric?'), the package was used
+            import.Used = true;
             string qualified = (import.Target.Name ?? import.Target.DefaultName) + "." + bound.Substring(dot + 1);
             if (!_result.Traits.TryGetValue(qualified, out var imported)) return null;
-            import.Used = true;
             return imported;
         }
         return _result.Traits.TryGetValue(Qualified(bound, declaredFile), out var trait) ? trait : null;

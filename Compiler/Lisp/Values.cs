@@ -235,6 +235,14 @@ public static class LValOps {
         List(items.Select(s => (LVal)new LString(s)));
 
     /// <summary>
+    /// A sequence of the same kind as the one it was made from: a vector stays a vector, a list
+    /// stays a list. 'reverse', 'sort', 'take', 'filter' and the rest answer with this, so the
+    /// shape of the answer is the shape of the question.
+    /// </summary>
+    public static LVal Like(LVal from, IEnumerable<LVal> items) =>
+        from is LList ? new LList(items.ToArray()) : List(items);
+
+    /// <summary>
     /// Converts a sequence to an array: a proper list (a chain of pairs ending in nil) or a
     /// vector. Everything that walks a sequence goes through here, so both kinds are accepted
     /// wherever a list is.

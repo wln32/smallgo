@@ -266,12 +266,23 @@ public sealed class Parser {
                     // (possibly instantiated); anything else is a lisp predicate called with the
                     // type argument
                     var text = new System.Text.StringBuilder(Advance().Text);
-                    while (Check(TokenKind.Dot)) {
-                        Advance();
-                        if (!Check(TokenKind.Identifier)) {
-                            Fail(Current.Pos, $"expected a trait name after '{text}.' in the constraint of '{name}', found {Describe(Current)}");
+                    while (true) {
+                        if (Check(TokenKind.Dot)) {
+                            Advance();
+                            if (!Check(TokenKind.Identifier)) {
+                                Fail(Current.Pos, $"expected a trait name after '{text}.' in the constraint of '{name}', found {Describe(Current)}");
+                            }
+                            text.Append('.').Append(Advance().Text);
+                            continue;
                         }
-                        text.Append('.').Append(Advance().Text);
+                        // a lisp predicate is kebab-case ('T: ctype.list-of?'): '-' belongs to the
+                        // name here, where it cannot be arithmetic
+                        if (Check(TokenKind.Minus) && Peek(1).Kind == TokenKind.Identifier) {
+                            Advance();
+                            text.Append('-').Append(Advance().Text);
+                            continue;
+                        }
+                        break;
                     }
                     if (Check(TokenKind.LBracket)) {
                         var traitArgs = ParseTypeArgList();

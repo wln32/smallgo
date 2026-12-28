@@ -178,23 +178,25 @@ public static class Builtins {
                     items.AddRange(RequireList(a[i], "append"));
                 }
             }
+            // a vector has no dotted tail: its last argument is one more item
+            if (a.Length > 0 && a[0] is LList) return new LList(items.ToArray());
             LVal result = items.Count > 0 ? items[^1] : LNil.Instance;
             for (int i = items.Count - 2; i >= 0; i--) result = new LPair(items[i], result);
             return result;
         });
-        Add(g, "reverse", 1, 1, (e, a) => LValOps.List(RequireList(a[0], "reverse").Reverse()));
+        Add(g, "reverse", 1, 1, (e, a) => LValOps.Like(a[0], RequireList(a[0], "reverse").Reverse()));
         Add(g, "length", 1, 1, (e, a) => a[0] is LString s ? new LInt(s.Value.Length) : new LInt(RequireList(a[0], "length").Length));
         Add(g, "list-ref", 2, 2, (e, a) => Nth(RequireList(a[0], "list-ref"), (int)RequireInt(a[1], "list-ref")));
         Add(g, "list-tail", 2, 2, (e, a) => {
             var items = RequireList(a[0], "list-tail");
             int n = (int)RequireInt(a[1], "list-tail");
             if (n < 0 || n > items.Length) throw new LispException("list-tail index out of range");
-            return LValOps.List(items.Skip(n));
+            return LValOps.Like(a[0], items.Skip(n));
         });
         Add(g, "member", 2, 2, (e, a) => {
             var items = RequireList(a[1], "member");
             for (int i = 0; i < items.Length; i++) {
-                if (LValOps.Equal(items[i], a[0])) return LValOps.List(items.Skip(i));
+                if (LValOps.Equal(items[i], a[0])) return LValOps.Like(a[1], items.Skip(i));
             }
             return LBool.False;
         });
@@ -215,11 +217,11 @@ public static class Builtins {
                 for (int k = 0; k < lists.Length; k++) args[k] = lists[k][i];
                 result.Add(e.Apply(a[0], args));
             }
-            return LValOps.List(result);
+            return LValOps.Like(a[1], result);
         });
         Add(g, "filter", 2, 2, (e, a) => {
             var items = RequireList(a[1], "filter");
-            return LValOps.List(items.Where(x => LValOps.IsTruthy(e.Apply(a[0], new[] { x }))));
+            return LValOps.Like(a[1], items.Where(x => LValOps.IsTruthy(e.Apply(a[0], new[] { x }))));
         });
         Add(g, "for-each", 2, 2, (e, a) => {
             foreach (var x in RequireList(a[1], "for-each")) e.Apply(a[0], new[] { x });
@@ -365,7 +367,7 @@ public static class Builtins {
                 if (LValOps.IsTruthy(e.Apply(less, new[] { y, x }))) return 1;
                 return 0;
             });
-            return LValOps.List(items);
+            return LValOps.Like(a[0], items);
         });
         Add(g, "find", 2, 2, (e, a) => {
             foreach (var x in RequireList(a[1], "find")) {
@@ -377,13 +379,13 @@ public static class Builtins {
             var items = RequireList(a[0], "take");
             long n = RequireInt(a[1], "take");
             if (n < 0 || n > items.Length) throw new LispException("take count out of range");
-            return LValOps.List(items.Take((int)n));
+            return LValOps.Like(a[0], items.Take((int)n));
         });
         Add(g, "drop", 2, 2, (e, a) => {
             var items = RequireList(a[0], "drop");
             long n = RequireInt(a[1], "drop");
             if (n < 0 || n > items.Length) throw new LispException("drop count out of range");
-            return LValOps.List(items.Skip((int)n));
+            return LValOps.Like(a[0], items.Skip((int)n));
         });
         Add(g, "last", 1, 1, (e, a) => {
             var items = RequireList(a[0], "last");
@@ -393,7 +395,7 @@ public static class Builtins {
         Add(g, "flatten", 1, 1, (e, a) => {
             var flat = new List<LVal>();
             Flatten(RequireList(a[0], "flatten"), flat);
-            return LValOps.List(flat);
+            return LValOps.Like(a[0], flat);
         });
         Add(g, "zip", 2, 2, (e, a) => {
             var xs = RequireList(a[0], "zip");
@@ -401,14 +403,54 @@ public static class Builtins {
             int n = Math.Min(xs.Length, ys.Length);
             var result = new List<LVal>();
             for (int i = 0; i < n; i++) result.Add(LValOps.List(xs[i], ys[i]));
-            return LValOps.List(result);
+            return LValOps.Like(a[0], result);
         });
         Add(g, "unique", 1, 1, (e, a) => {
             var seen = new List<LVal>();
             foreach (var x in RequireList(a[0], "unique")) {
                 if (!seen.Any(s => LValOps.Equal(s, x))) seen.Add(x);
             }
-            return LValOps.List(seen);
+            return LValOps.Like(a[0], seen);
+        });
+
+        // ---- vector and map helpers: the answers keep the shape of the question
+        Add(g, "in?", 2, 2, (e, a) => {
+            if (a[1] is LMap map) return LBool.Of(map.ContainsKey(a[0]));
+            foreach (var x in RequireList(a[1], "in?")) {
+                if (LValOps.Equal(x, a[0])) return LBool.True;
+            }
+            return LBool.False;
+        });
+        Add(g, "push", 2, -1, (e, a) => {
+            var items = RequireList(a[0], "push").ToList();
+            for (int i = 1; i < a.Length; i++) items.Add(a[i]);
+            return LValOps.Like(a[0], items);
+        });
+        Add(g, "set-at", 3, 3, (e, a) => {
+            var items = RequireList(a[0], "set-at").ToList();
+            int index = (int)RequireInt(a[1], "set-at");
+            if (index < 0 || index >= items.Count) throw new LispException($"set-at index {index} out of range");
+            items[index] = a[2];
+            return LValOps.Like(a[0], items);
+        });
+        Add(g, "merge", 2, 2, (e, a) => {
+            if (a[0] is not LMap left) throw new LispException($"merge expects a map, got {a[0].Print(true)}");
+            if (a[1] is not LMap right) throw new LispException($"merge expects a map, got {a[1].Print(true)}");
+            // the pairs of the first map stay in place, the second map's win where they meet
+            var pairs = new List<(LVal Key, LVal Value)>();
+            foreach (var (key, value) in left.Pairs) pairs.Add((key, right.TryGet(key, out var over) ? over : value));
+            foreach (var (key, value) in right.Pairs) {
+                if (!left.ContainsKey(key)) pairs.Add((key, value));
+            }
+            return new LMap(pairs);
+        });
+        Add(g, "map-filter", 2, 2, (e, a) => {
+            if (a[1] is not LMap map) throw new LispException($"map-filter expects a map, got {a[1].Print(true)}");
+            var pairs = new List<(LVal Key, LVal Value)>();
+            foreach (var (key, value) in map.Pairs) {
+                if (LValOps.IsTruthy(e.Apply(a[0], new[] { key, value }))) pairs.Add((key, value));
+            }
+            return new LMap(pairs);
         });
 
         // ---- c[ad]+r accessors

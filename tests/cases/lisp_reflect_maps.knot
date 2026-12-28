@@ -1,0 +1,36 @@
+﻿// The reflection queries that answer with a table or a vector: one question, and the answer is
+// something to look things up in.
+
+trait Show {
+    func show() string
+}
+
+class Box {
+    public value int64
+}
+
+func (b Box) Twice() int64 { return b.value * 2 }
+
+impl Show for Box {
+    func show() string { return "box" }
+}
+
+class Quiet {
+    public n int64
+}
+
+public func main() {
+    // a field map and a method map: name to type, name to signature
+    println(comptime (get (fields-of "Box") "value"))
+    println(comptime (get (methods-of "Box") "Twice"))
+    println(comptime (get (methods-of "Box") "show"))
+
+    // impls-of answers with a vector, empty for a class that implements nothing
+    println(comptime (string-join (impls-of "Box") ","))
+    println(comptime (length (impls-of "Quiet")))
+
+    // the plain queries are still lists, and in? asks them
+    println(comptime (if (in? "n" (fields "Quiet")) 1 0))
+    println(comptime (if (in? "Twice" (methods "Box")) 1 0))
+    println(comptime (if (in? "nope" (methods "Box")) 0 1))
+}

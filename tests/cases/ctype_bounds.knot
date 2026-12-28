@@ -1,0 +1,36 @@
+﻿// std/ctype: the compile-time type predicates, written as 'T: x' bounds and as where
+// clauses. The names are qualified, so a program can keep its own numeric? if it has one.
+
+import "std/ctype"
+
+// an inline bound: the predicate is a lisp procedure called with the type argument
+public func Add[T: numeric?](a T, b T) T { return a + b }
+
+// a where clause: the same predicates, with the shape helpers to look inside a type
+public func First[T](xs List[T]) T where (numeric? T) {
+    return xs[0]
+}
+
+public func Ordered[T](x T) string where (ordered? T) { return "ordered" }
+
+// the element type of the container the type argument names
+public func Inner[T: list-of?](xs T) string where (keyable? (element-type T)) {
+    return "keys"
+}
+
+public func main() {
+    println(Add(2, 3))
+    println(Add(1.5, 2.25))
+    println(First(List[int64]{7, 8}))
+    println(Ordered("hi"))
+    println(Inner(List[string]{"a"}))
+
+    // the same predicates, asked directly
+    println(comptime (if (keyable? "string") 1 0))
+    println(comptime (if (keyable? "float64") 0 1))
+    println(comptime (deep-type "List[Map[string, int64]]"))
+    println(comptime (if (mentions? "List[Box[int64]]" "Box") 1 0))
+    println(comptime (if (scalars-all-the-way? "List[Map[string, int64]]") 1 0))
+    println(comptime (if (scalars-all-the-way? "List[func(int64) int64]") 0 1))
+}
+

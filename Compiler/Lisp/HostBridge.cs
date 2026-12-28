@@ -87,6 +87,38 @@ public static class HostBuiltins {
             var kind = host.TypeKind(Str(a[0], "type-kind"));
             return kind == null ? LBool.False : new LString(kind);
         });
+        // ---- the same facts as maps: one question, one answer to look things up in
+        Define(g, "fields-of", 1, 1, (e, a) => {
+            string cls = Str(a[0], "fields-of");
+            var names = host.FieldNames(cls) ?? throw new LispException($"unknown class '{cls}'");
+            var types = host.FieldTypes(cls) ?? Array.Empty<string>();
+            var pairs = new List<(LVal Key, LVal Value)>();
+            for (int i = 0; i < names.Count; i++) {
+                pairs.Add((new LString(names[i]), new LString(i < types.Count ? types[i] : "")));
+            }
+            return new LMap(pairs);
+        });
+        Define(g, "methods-of", 1, 1, (e, a) => {
+            string cls = Str(a[0], "methods-of");
+            var names = host.MethodNames(cls) ?? throw new LispException($"unknown class '{cls}'");
+            var pairs = new List<(LVal Key, LVal Value)>();
+            foreach (string name in names) {
+                var parameters = host.MethodParamTypes(cls, name) ?? Array.Empty<string>();
+                string result = host.MethodReturnType(cls, name) ?? "";
+                pairs.Add((new LString(name), new LString($"({string.Join(", ", parameters)}) : {result}")));
+            }
+            return new LMap(pairs);
+        });
+        // every trait the class implements - supertraits included, and asked through the impl
+        // table while the checker is running, so generic impls answer too
+        Define(g, "impls-of", 1, 1, (e, a) => {
+            string cls = Str(a[0], "impls-of");
+            var found = new List<LVal>();
+            foreach (string trait in host.TraitNames) {
+                if (host.Implements(cls, trait)) found.Add(new LString(trait));
+            }
+            return new LList(found.ToArray());
+        });
         Define(g, "classes", 0, 0, (e, a) => LValOps.ListFrom(host.ClassNames.ToArray()));
         Define(g, "class?", 1, 1, (e, a) => LBool.Of(host.HasClass(Str(a[0], "class?"))));
         Define(g, "type-params", 1, 1, (e, a) => {

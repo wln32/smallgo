@@ -180,6 +180,7 @@ public sealed class ComptimeExpander {
                                      IReadOnlyDictionary<string, string> typeParamValues,
                                      SourcePos reportPos,
                                      out Dictionary<string, string> bindings) {
+        ConstraintCalls++;
         bindings = new Dictionary<string, string>(StringComparer.Ordinal);
         var child = new LispEnv(_ev.Global);
         foreach (var kv in typeParamValues) child.Define(kv.Key, new LString(kv.Value));

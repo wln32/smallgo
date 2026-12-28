@@ -1168,9 +1168,26 @@ public sealed partial class Checker {
     private void ReportUnusedImports() {
         foreach (var import in _allImports) {
             if (import.Used) continue;
+            // a package that declares nothing but comptime forms cannot be referenced by name at
+            // all: what it contributes lives in the lisp namespace ('std/ctype' adds the type
+            // predicates), so there is nothing for "unused" to mean
+            if (ComptimeOnly(import.Target)) continue;
             _diags.Warning(import.Decl.Pos.Line > 0 ? import.Decl.Pos : SourcePos.None,
                 $"imported package '{import.Binding}' is not used");
         }
+    }
+
+    /// <summary>True when every declaration in the package is a comptime form.</summary>
+    private bool ComptimeOnly(Knot.Modules.PackageUnit package) {
+        bool any = false;
+        foreach (var file in _files) {
+            if (file.Package != package.Name) continue;
+            foreach (var decl in file.Program.Decls) {
+                any = true;
+                if (decl is not TopLevelComptime) return false;
+            }
+        }
+        return any;
     }
 
     /// <summary>Checks the bodies of every instantiation that was requested while checking.</summary>

@@ -1,0 +1,72 @@
+// std/ctype - compile-time type predicates, for 'T: bound' and 'where (...)'.
+//
+// A comptime definition is global: the names below are lisp procedures in every comptime form of
+// the program, so `import "std/ctype"` is all it takes to write
+//
+//   func Add[T: numeric?](a T, b T) T { return a + b }
+//   func First[T](xs List[T]) T where (numeric? T) { return xs[0] }
+//
+// Being global also means a program that defines its own 'numeric?' replaces this one - which is
+// how it should be, but it is worth knowing.
+//
+// A type parameter reaches a predicate as its name ("int64", "List[int64]", "Box[T]"), so the
+// ones that look inside a type go through (type-of ...) and answer the type names back.
+
+package ctype
+
+comptime (begin
+    ; ------------------------------------------------------------------ scalar classes
+
+    ; the two types that do arithmetic in Knot
+    (define (numeric? t) (or (= t "int64") (= t "float64")))
+
+    ; whole numbers only
+    (define (integral? t) (or (= t "int64") (= t "int32")))
+
+    ; what a Map takes as a key
+    (define (keyable? t) (or (= t "int64") (= t "string") (= t "bool")))
+
+    ; what '<' puts in an order
+    (define (ordered? t) (or (= t "int64") (= t "float64") (= t "string")))
+
+    ; the value types: the ones with a zero value, and the ones Nullable[T] accepts
+    (define (scalar? t)
+      (or (numeric? t) (= t "int32") (= t "bool") (= t "string")))
+
+    ; ------------------------------------------------------------------ containers
+
+    (define (list-of? t) (= (type-head (type-of t)) "List"))
+    (define (map-of? t) (= (type-head (type-of t)) "Map"))
+    (define (container? t)
+      (in? (type-head (type-of t)) '("List" "Map" "Tuple" "Nullable")))
+
+    ; the parts of a container type, as type names, or #f when it is not one
+    (define (element-type t)
+      (if (list-of? t) (type-string (list-ref (type-args (type-of t)) 0)) #f))
+    (define (key-type t)
+      (if (map-of? t) (type-string (list-ref (type-args (type-of t)) 0)) #f))
+    (define (value-type t)
+      (if (map-of? t) (type-string (list-ref (type-args (type-of t)) 1)) #f))
+
+    ; 'List[List[int64]]' -> 'int64': walk the first type argument down to something that is not
+    ; a container any more
+    (define (deep-type t)
+      (if (container? t)
+          (deep-type (type-string (list-ref (type-args (type-of t)) 0)))
+          t))
+
+    ; does the type mention the given head anywhere inside it?
+    ; (mentions? "List[Box[int64]]" "Box") -> #t
+    (define (mentions? t head)
+      (or (= (type-head (type-of t)) head)
+          (foldl (lambda (a acc) (or acc (mentions? (type-string a) head))) #f
+                 (type-args (type-of t)))))
+
+    ; the type is built out of value types all the way down: a List[Map[string, int64]] is fine,
+    ; a List[func(int64) int64] or a List[Box[int64]] is not
+    (define (scalars-all-the-way? t)
+      (if (scalar? t) #t
+        (if (container? t)
+            (foldl (lambda (a acc) (and acc (scalars-all-the-way? (type-string a)))) #t
+                   (type-args (type-of t)))
+            #f))))

@@ -1,0 +1,40 @@
+// The sequence builtins answer in the shape they were asked: a vector stays a vector, a list
+// stays a list. And the helpers a clause needs to work on a table: in?, push, set-at, merge,
+// map-filter.
+
+comptime (begin
+    (define v [1 2 3])
+    (define m {"a" 1 "b" 2}))
+
+public func main() {
+    // ...the answer keeps the shape of the question
+    println(comptime (if (vector? (reverse v)) 1 0))
+    println(comptime (if (list? (reverse (list 1 2 3))) 1 0))
+    println(comptime (if (vector? (take v 2)) 1 0))
+    println(comptime (if (vector? (drop v 1)) 1 0))
+    println(comptime (if (vector? (filter even? [2 3 4])) 1 0))
+    println(comptime (if (vector? (map (lambda (x) (* x 2)) v)) 1 0))
+    println(comptime (if (vector? (sort [3 1 2] (lambda (a b) (< a b)))) 1 0))
+    println(comptime (if (vector? (append v 4)) 1 0))
+    println(comptime (if (vector? (push v 4)) 1 0))
+
+    // push and set-at answer a new value; the old one is untouched
+    println(comptime (string-join (map number->string (push v 9)) ","))
+    println(comptime (string-join (map number->string (set-at v 1 8)) ","))
+    println(comptime (string-join (map number->string v) ","))
+
+    // in? asks a sequence or a table
+    println(comptime (if (in? 2 v) 1 0))
+    println(comptime (if (in? 7 v) 0 1))
+    println(comptime (if (in? "a" m) 1 0))
+    println(comptime (if (in? "z" m) 0 1))
+
+    // merge: the second table wins, and neither argument changes
+    println(comptime (get (merge {"a" 1 "b" 2} {"b" 9 "c" 3}) "b"))
+    println(comptime (get (merge {"a" 1 "b" 2} {"b" 9 "c" 3}) "a"))
+    println(comptime (get m "b"))
+
+    // map-filter keeps the pairs the predicate says yes to
+    println(comptime (length (keys (map-filter (lambda (k x) (> x 1)) m))))
+    println(comptime (string-join (keys (map-filter (lambda (k x) (= k "b")) m)) ","))
+}

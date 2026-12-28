@@ -1306,7 +1306,8 @@ class Box[T: numeric?] where (not (= T "float64")) { ... }             // 两种
   约束（`T: Iterator[int64]`，跨包写 `T: iter.Iterator[int64]`），和 `Iterator[int64]` 在类型位置
   指的是同一条具体 trait；裸模板名 `T: Iterator` 仍报 `'Iterator' is a generic trait: a constraint
   can only name a trait that takes no type arguments`。所以 `numeric?` / `hashable?` 这类谓词在 Knot
-  里可以原样写（`?` 是合法标识符字符）。
+  里可以原样写（`?` 是合法标识符字符）；连字符也算名字的一部分（`T: list-of?` 是 `list-of?`，
+  不是减法——约束位置没有算术可做）。现成的谓词见标准库的「`std/ctype`」。
 - **`where (...)`**：整个子句就是**一个 lisp 形式**，且能同时看见全部类型参数（写成 `T`、`U`）。
   复杂条件、跨参数关系（`(= U "Item")`）用它，不用重复类型参数名、也不用重复 `comptime`。
 - **`where` 还能*说*类型参数是什么**：返回 `#t`/`#f` 之外，也可以返回一张绑定表——
@@ -1603,6 +1604,36 @@ println(iter.Range(1, 100).Take(5).Sum())                          // 15
 `List[T]` 用 `AsIter()` 进入管线；自己写的类只要实现 `Iterator[T]`，就能用全部算子。
 若接收者是 `Iterator[int64]` 这样的 trait 值，管线仍然可用，只是那一层走虚调用。
 
+### `std/ctype`：编译期类型谓词
+
+`comptime` 里 `define` 的名字是**全局**的，所以 `import "std/ctype"` 之后，这些谓词在程序的每个
+`comptime` / `where` 里都能直接写（不带包名），拿来做 `T: bound` 或 `where (...)`：
+
+```knot
+import "std/ctype"
+
+func Add[T: numeric?](a T, b T) T { return a + b }
+func First[T](xs List[T]) T where (numeric? T) { return xs[0] }
+func Keys[T: list-of?](xs T) string where (keyable? (element-type T)) { return "ok" }
+```
+
+| 谓词 | 是 |
+|---|---|
+| `numeric?` | `int64` / `float64`（Knot 里能做算术的两个） |
+| `integral?` | `int64` / `int32` |
+| `keyable?` | 能当 `Map` 的键：`int64` / `string` / `bool` |
+| `ordered?` | `'<'` 能排的：`int64` / `float64` / `string` |
+| `scalar?` | 有零值的值类型（也就是 `Nullable[T]` 收的那些） |
+| `list-of?` / `map-of?` / `container?` | 按形状判容器 |
+| `element-type` / `key-type` / `value-type` | 容器类型的一部分，作为类型名（不是容器返回 `#f`） |
+| `deep-type` | 一路取第一个类型实参直到不是容器：`List[Map[string, int64]]` → `string` |
+| `mentions?` | 类型里任何一层提到某个头：`(mentions? "List[Box[int64]]" "Box")` → `#t` |
+| `scalars-all-the-way?` | 一路都是值类型（`List[Map[string, int64]]` 算，`List[func(int64) int64]` 不算） |
+
+两点要知道：**名字是全局的**——自己 `(define (numeric? t) …)` 会把这里的覆盖掉（这是它该有的样子，
+但值得知道）；`import "std/ctype"` 不会被报 "imported package is not used"，因为这个包只声明
+`comptime` 形式、没有任何能按名字引用的东西。
+
 ---
 
 ## comptime：内嵌 Lisp 引擎
@@ -1692,9 +1723,12 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 （表，`hash-map` 造）。两者都**读成"造它的那个调用"**，所以里面的表达式照常求值：
 `{"U" (if (= T "int64") "string" "int64")}` 就是它看起来的意思（加 `'` 才是原样数据）。
 打印成 `[10 20 30]` / `{"ann" 31}`，`=` 按内容比（表不看顺序）。**所有序列内建都接受向量**——
-它们都从 `TryToArray` 取元素，所以 `length`/`list-ref`/`map`/`filter`/`reverse`/`sort`/`take`… 一个不少；
-`vector?`/`map?` 与 `list?`（只认 cons 链）把它们分开。表只读：`(map-set m k v)` 回答一张**新**表，
-所以表可以当另一张表的键（键按 `=` 比）。
+它们都从 `TryToArray` 取元素，所以 `length`/`list-ref`/`map`/`filter`/`reverse`/`sort`/`take`… 一个不少，
+而且**答案保持问题的形状**：`(reverse [1 2 3])` 还是向量，`(reverse (list 1 2 3))` 还是 cons 链
+（`map` `filter` `sort` `take` `drop` `unique` `flatten` `zip` `member` `append` `push` 同理）。
+`vector?`/`map?` 与 `list?`（只认 cons 链）把它们分开。表和向量都是**只读**的：`(map-set m k v)`、
+`(push v x)`、`(set-at v i x)` 回答一个新的，所以表可以当另一张表的键（键按 `=` 比）。
+表还多两个：`(merge a b)`（后者覆盖）、`(map-filter (lambda (k v) …) m)`；`(in? x s)` 对序列和表都问得通。
 
 内建函数（节选）：
 
@@ -1704,7 +1738,7 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 | 数学 | `sqrt exp log sin cos tan`，常量 `pi` |
 | 比较 | `= != < <= > >= eq? eqv? equal? not`（`=`/`<` 对字符串也成立） |
 | 判定 | `null? pair? list? vector? map? boolean? symbol? string? number? integer? float? procedure? zero? even? odd?` |
-| 向量与表 | `vector to-vector get has-key? keys values hash-map map-set` |
+| 向量与表 | `vector to-vector get has-key? keys values hash-map map-set in? push set-at merge map-filter` |
 | 列表 | `cons car cdr caar cdar cddr caaar caadr cadar cdaar cdadr cddar cdddr cadr caddr list append reverse length list-ref list-tail member assoc map filter for-each foldl foldr range apply sort find take drop last flatten zip unique` |
 | 字符串 | `string-append concat format string-length string-ref substring string-contains? string-index string-prefix? string-suffix? string-split string-join string-repeat string-replace string-upcase string-downcase string-trim string->list list->string string->number number->string symbol->string string->symbol` |
 | 转换 | `to-string int float bool` |
@@ -1728,6 +1762,9 @@ if comptime (cond ((= N 5) #t) (else #f)) {
 | `(type-params "Box")` | 泛型类的类型参数名列表（非泛型返回 `()`） |
 | `(fields "Point")` | 存储成员（自动属性）的名字列表 |
 | `(methods "Point")` | 方法名列表 |
+| `(fields-of "Point")` | **一张表**：`{"x" "int64" "y" "int64"}` —— 一次问完名字和类型 |
+| `(methods-of "Point")` | **一张表**：`{"Sum" "() : int64"}` —— 方法名 → `(参数类型) : 返回类型` |
+| `(impls-of "Point")` | **向量**：这个类实现的全部 trait 名（含 supertrait；检查期问的是 impl 表，所以泛型 impl 也答得上来） |
 | `(field-type "Point" "x")` | 该存储成员的类型名，或 `#f` |
 | `(field-types "Point")` | 类型名列表（与 `(fields ...)` 一一对应） |
 | `(method-params "Point" "Sum")` | 方法参数类型名列表，或 `#f` |
